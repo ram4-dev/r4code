@@ -102,23 +102,21 @@ const recordTwentyEvents = Effect.gen(function* () {
 const analyticsLayerWith = (
   client: HttpClient.HttpClient,
   policy?: ManagedPolicyDocument,
-  telemetryEnv: { readonly T3CODE_TELEMETRY_ENABLED?: boolean } = {
+  telemetryEnv: {
+    readonly T3CODE_TELEMETRY_ENABLED?: boolean;
+    readonly T3CODE_TELEMETRY_KEY?: string;
+    readonly T3CODE_TELEMETRY_HOST?: string;
+  } = {
     T3CODE_TELEMETRY_ENABLED: true,
+    T3CODE_TELEMETRY_KEY: "test-key",
+    T3CODE_TELEMETRY_HOST: "http://localhost",
   },
 ) =>
   AnalyticsService.layer.pipe(
     Layer.provideMerge(
       ServerConfig.ServerConfig.layerTest(process.cwd(), { prefix: "t3-telemetry-retry-" }),
     ),
-    Layer.provide(
-      ConfigProvider.layer(
-        ConfigProvider.fromUnknown({
-          ...telemetryEnv,
-          T3CODE_TELEMETRY_KEY: "phc_test_key",
-          T3CODE_TELEMETRY_HOST: "http://localhost",
-        }),
-      ),
-    ),
+    Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(telemetryEnv))),
     Layer.provide(
       Layer.mergeAll(
         Layer.succeed(HostProcess.Platform, "win32"),
@@ -192,6 +190,56 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
       assert.deepEqual(
         batches.flat().map((event) => event.event),
         ["test.allowed"],
+      );
+    }),
+  );
+
+  it.effect("sends nothing without a telemetry destination", () =>
+    Effect.gen(function* () {
+      const requestedUrls: Array<string> = [];
+      const queued = yield* sendFor(
+        1,
+        (request) => {
+          requestedUrls.push(request.url);
+          return respondWithStatus(204)(request);
+        },
+        Effect.gen(function* () {
+          const analytics = yield* AnalyticsService.AnalyticsService;
+          assert.isFalse(yield* analytics.record("test.no-destination"));
+          yield* analytics.flush;
+        }),
+        undefined,
+        {},
+      ).pipe(Effect.provideService(HostProcess.Environment, {}));
+      assert.deepEqual(queued, []);
+      assert.deepEqual(requestedUrls, []);
+    }),
+  );
+
+  it.effect("sends to an explicit destination", () =>
+    Effect.gen(function* () {
+      const requestedUrls: Array<string> = [];
+      const batches = yield* sendFor(
+        0,
+        (request) => {
+          requestedUrls.push(request.url);
+          return respondWithStatus(204)(request);
+        },
+        Effect.gen(function* () {
+          const analytics = yield* AnalyticsService.AnalyticsService;
+          yield* analytics.record("test.explicit-destination");
+          yield* analytics.flush;
+        }),
+        undefined,
+        {
+          T3CODE_TELEMETRY_KEY: "fork-key",
+          T3CODE_TELEMETRY_HOST: "https://telemetry.example.test",
+        },
+      ).pipe(Effect.provideService(HostProcess.Environment, {}));
+      assert.deepEqual(requestedUrls, ["https://telemetry.example.test/batch/"]);
+      assert.deepEqual(
+        batches.flat().map((event) => event.event),
+        ["test.explicit-destination"],
       );
     }),
   );
@@ -286,7 +334,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
       const layerConfig = ConfigProvider.layer(
         ConfigProvider.fromUnknown({
           T3CODE_TELEMETRY_ENABLED: true,
-          T3CODE_TELEMETRY_KEY: "phc_test_key",
+          T3CODE_TELEMETRY_KEY: "test-key",
           T3CODE_TELEMETRY_HOST: "http://localhost",
           T3CODE_TELEMETRY_FLUSH_BATCH_SIZE: 20,
           // A name its user chose; only the family may leave the machine.
@@ -393,7 +441,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
       const layerConfig = ConfigProvider.layer(
         ConfigProvider.fromUnknown({
           T3CODE_TELEMETRY_ENABLED: false,
-          T3CODE_TELEMETRY_KEY: "phc_test_key",
+          T3CODE_TELEMETRY_KEY: "test-key",
           T3CODE_TELEMETRY_HOST: "http://localhost",
         }),
       );

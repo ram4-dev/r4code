@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { cliArchiveTarCommand, newestCliReleaseVersion, parseChecksums } from "./cliRelease.ts";
+import {
+  CLI_RELEASES_PAGE_URL,
+  cliArchiveTarCommand,
+  cliReleaseAssetUrl,
+  cliReleaseDownloadBaseUrl,
+  cliReleaseIndexPageUrl,
+  newestCliReleaseVersion,
+  parseChecksums,
+} from "./cliRelease.ts";
 
 describe("cliRelease", () => {
   it("parses sha256sum output including binary-mode markers", () => {
@@ -23,6 +31,22 @@ describe("cliRelease", () => {
       "D:\\Win\\System32\\tar.exe",
     );
     expect(cliArchiveTarCommand("win32", {})).toBe("C:\\Windows\\System32\\tar.exe");
+  });
+
+  it("downloads and lists releases from ram4-dev/r4code unless a mirror is set", () => {
+    expect(CLI_RELEASES_PAGE_URL).toBe("https://github.com/ram4-dev/r4code/releases");
+    expect(cliReleaseDownloadBaseUrl("0.0.2")).toBe(
+      "https://github.com/ram4-dev/r4code/releases/download/v0.0.2",
+    );
+    expect(cliReleaseAssetUrl("0.0.2", "SHA256SUMS")).toBe(
+      "https://github.com/ram4-dev/r4code/releases/download/v0.0.2/SHA256SUMS",
+    );
+    expect(cliReleaseIndexPageUrl(2)).toBe(
+      "https://api.github.com/repos/ram4-dev/r4code/releases?per_page=100&page=2",
+    );
+    expect(cliReleaseDownloadBaseUrl("0.0.2", "http://127.0.0.1:8765/")).toBe(
+      "http://127.0.0.1:8765/v0.0.2",
+    );
   });
 
   it("picks the newest non-draft release on the requested channel", () => {

@@ -125,7 +125,7 @@ D1 se cerró sin ensayo con cuenta por decisión del dueño. La [decisión de ca
 
 - [ ] Entregar primero el conector cuyo ensayo pruebe ida y vuelta. Reutilizar el compositor y la lista de conversaciones con una identidad remota vinculada. Mostrar historial confirmado, cursor, «enviando», «confirmado», «resultado incierto» y «reconectar cuenta». El proveedor conserva memoria y permisos. Los chats personales empiezan privados.
 - [ ] Incorporar el segundo proveedor con sus capacidades reales. Habilitar directorio automático, sincronización externa, adjuntos o llamada al bot sólo cuando el ensayo correspondiente los pruebe. Si únicamente se pueden enlazar bots individualmente, exponer «Vincular bot». Si el proveedor bloquea el retorno, esa entrega queda bloqueada.
-- [ ] Repetir el guion G1/D1 sobre el build distribuible, con eventos fuera de orden, dos cuentas y cierre de sesión. Medir ida y vuelta y retraso de sincronización. Exigir cero cruces de cuenta y cero mensajes duplicados en el escenario de reconexión.
+- [ ] Repetir el guion de G1 sobre el build distribuible, con eventos fuera de orden, dos cuentas y cierre de sesión. Medir ida y vuelta y retraso de sincronización. Exigir cero cruces de cuenta y cero mensajes duplicados en el escenario de reconexión.
 
 ### R1 · Validación del conjunto
 

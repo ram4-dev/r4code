@@ -11,6 +11,7 @@ import { posixLauncherScript } from "../cloud/pinnedRuntime.ts";
 import { resolveRootCliCommand, resolveServerInstallation } from "./invocation.ts";
 
 const CLI = Distribution.cliCommand;
+const SHIM_MARKER = `Written by ${Distribution.name}: runs the desktop app's bundled ${CLI} CLI.`;
 
 it.layer(NodeServices.layer)("root CLI commands", (it) => {
   const rootCommand = (input: {
@@ -70,6 +71,31 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
     }),
   );
 
+  it.effect("ignores a desktop launcher that T3 wrote", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const t3Shim = path.join(home, ".t3", "bin", "t3");
+      yield* fs.makeDirectory(path.dirname(t3Shim), { recursive: true });
+      yield* fs.writeFileString(
+        t3Shim,
+        "#!/bin/sh\n# Written by T3 Code: runs the desktop app's bundled t3 CLI.\n",
+        { mode: 0o755 },
+      );
+      const inherited = {
+        node: "/opt/R4Code/r4code",
+        entry: "/opt/R4Code/resources/app.asar/apps/server/dist/bin.mjs",
+        env: { T3CODE_CLI_PATH: t3Shim },
+      };
+
+      expect(yield* rootCommand(inherited)).toBe(`sudo env "PATH=$PATH" ${CLI} browser setup`);
+      expect(yield* rootCommand({ ...inherited, path: yield* pathWithCli })).toBe(
+        `sudo env "PATH=$PATH" ${CLI} browser setup`,
+      );
+    }),
+  );
+
   it.effect("names this install's launcher when its command is not on PATH", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -77,7 +103,7 @@ it.layer(NodeServices.layer)("root CLI commands", (it) => {
       const home = yield* fs.makeTempDirectoryScoped();
       const shim = path.join(home, ".local bin", CLI);
       yield* fs.makeDirectory(path.dirname(shim), { recursive: true });
-      yield* fs.writeFileString(shim, "#!/bin/sh\n", { mode: 0o755 });
+      yield* fs.writeFileString(shim, `#!/bin/sh\n# ${SHIM_MARKER}\n`, { mode: 0o755 });
       const desktop = {
         node: "/tmp/.mount_T3abc/t3code",
         entry: "/tmp/.mount_T3abc/resources/app.asar/apps/server/dist/bin.mjs",

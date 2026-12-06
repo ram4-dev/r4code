@@ -20,7 +20,7 @@ const PINNED_RUNTIME_ENTRY = /^(.*)\/runtime\/versions\/[^/]+\/t3$/;
 
 export type CliRunner = "npx" | "pnpm dlx" | "bunx";
 
-/** Detection is best-effort; callers must fail closed to the plain CLI command. */
+/** Detection is best-effort; callers must fail closed to a plain `t3` command. */
 export function detectCliRunner(entryPath: string): CliRunner | null {
   const path = entryPath.replaceAll("\\", "/");
   if (path.includes("/_npx/")) {
@@ -92,7 +92,7 @@ export const resolveServerInstallation = Effect.gen(function* () {
     const target = Option.isSome(link)
       ? path.resolve(path.dirname(launcher), link.value)
       : yield* readPosixLauncherTarget(launcher);
-    // Keep the home as the launcher spells it; `update` only repoints launchers into that spelling.
+    // Keep the home as the launcher spells it; `t3 update` only repoints launchers into that spelling.
     const linked = target === undefined ? null : PINNED_RUNTIME_ENTRY.exec(target);
     if (!linked || (yield* fs.realPath(linked[1] || "/")) !== (runtime[1] || "/")) return null;
     return {
@@ -164,20 +164,30 @@ const powershellWord = (value: string) =>
 export const hostShellWord = (platform: NodeJS.Platform, value: string) =>
   platform === "win32" ? powershellWord(value) : shellWord(value);
 
+// Matches the desktop's `DesktopCliShim.MARKER`. T3's shim sets the same variable, which
+// children of T3 inherit, so only a launcher this distribution wrote counts.
+const CLI_SHIM_MARKER = `Written by ${Distribution.name}: runs the desktop app's bundled ${Distribution.cliCommand} CLI.`;
+
+const resolveOwnCliShim = Effect.gen(function* () {
+  const shim = (yield* HostProcess.Environment).T3CODE_CLI_PATH?.trim();
+  if (!shim) return undefined;
+  const contents = yield* (yield* FileSystem.FileSystem)
+    .readFileString(shim)
+    .pipe(Effect.orElseSucceed(() => ""));
+  return contents.includes(CLI_SHIM_MARKER) ? shim : undefined;
+});
+
 /** Script installs have no single launcher; desktop shims and standalone binaries do. */
 const resolveInstallLauncher = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem;
-  const shim = (yield* HostProcess.Environment).T3CODE_CLI_PATH?.trim();
-  if (shim && (yield* fs.exists(shim).pipe(Effect.orElseSucceed(() => false)))) {
-    return Option.some(shim);
-  }
+  const shim = yield* resolveOwnCliShim;
+  if (shim !== undefined) return Option.some(shim);
   return (yield* HostProcess.IsExecutable)
     ? Option.some(yield* HostProcess.ExecutablePath)
     : Option.none<string>();
 });
 
 /**
- * Uses this install's command on PATH, the originating runner, or its absolute launcher path.
+ * Uses this install's `t3` on PATH, the originating runner, or its absolute launcher path.
  * Arguments are quoted for POSIX shells or PowerShell on Windows.
  */
 export const resolveHostCliCommand = Effect.fn("invocation.resolveHostCliCommand")(function* (
@@ -187,17 +197,17 @@ export const resolveHostCliCommand = Effect.fn("invocation.resolveHostCliCommand
 ) {
   const platform = yield* HostProcess.Platform;
   const withArgs = (prefix: string) =>
-    // An empty subcommand names the root command.
+    // An empty subcommand names the root `t3` command.
     [prefix.trimEnd(), ...args.map((arg) => hostShellWord(platform, arg))].join(" ");
   const command = yield* resolveCliCommand(subcommand);
   if (command !== `${Distribution.cliCommand} ${subcommand}`)
     return { command: withArgs(command), launcher: false };
   const onPath = yield* resolveCommandPath(Distribution.cliCommand);
   if (onPath !== null) {
-    const shim = (yield* HostProcess.Environment).T3CODE_CLI_PATH?.trim();
+    const shim = yield* resolveOwnCliShim;
     const fs = yield* FileSystem.FileSystem;
     const real = (file: string) => fs.realPath(file).pipe(Effect.orElseSucceed(() => null));
-    // Windows `.cmd` shims are text files that never realpath to the executable they run.
+    // Windows `t3.cmd` shims are text files that never realpath to the executable they run.
     const own = shim
       ? yield* real(shim)
       : platform !== "win32" && (yield* HostProcess.IsExecutable)
@@ -210,7 +220,7 @@ export const resolveHostCliCommand = Effect.fn("invocation.resolveHostCliCommand
     if (own === null || own === (yield* real(onPath))) {
       const path = yield* Path.Path;
       const searchPath = (yield* HostProcess.Environment).PATH ?? "";
-      // With an empty or relative PATH entry, the plain command depends on the directory it runs from.
+      // With an empty or relative PATH entry, plain `t3` depends on the directory it runs from.
       const cwdDependent =
         platform !== "win32" &&
         searchPath.length > 0 &&

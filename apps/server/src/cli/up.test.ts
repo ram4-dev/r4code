@@ -17,6 +17,7 @@ import { Command } from "effect/cli";
 import { afterEach, vi } from "vite-plus/test";
 
 import packageJson from "../../package.json" with { type: "json" };
+import { cli } from "../binCli.ts";
 import * as BootService from "../cloud/bootService.ts";
 import { upsertServiceEnv } from "./service.ts";
 import { connectEnabled, planRoutes, statusCommand, upCommand } from "./up.ts";
@@ -151,7 +152,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
     readonly reportStatus?: boolean;
     /** Runs as if in a terminal, answering each question with this text. */
     readonly answer?: string;
-    /** Lines the run prints, with `<baseDir>` standing for the test's home. */
+    /** Lines the run prints or fails with, with `<baseDir>` standing for the test's home. */
     readonly prints?: ReadonlyArray<string>;
     readonly omits?: string;
     readonly json?: object;
@@ -234,6 +235,17 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
       envAfter: "T3CODE_LAN=true\n",
     },
     {
+      label: "without a terminal a new machine must name its access",
+      prints: [`See \`${Distribution.cliCommand} up --help\`.`],
+      installed: false,
+      fails: true,
+      env: "",
+      args: [],
+      installs: 0,
+      restarts: 0,
+      envAfter: "",
+    },
+    {
       label: "the old default is kept",
       installed: true,
       env: "",
@@ -314,8 +326,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
           ),
         ),
       );
+      const failure = exit._tag === "Failure" ? [Cause.pretty(exit.cause)] : [];
       for (const line of input.prints ?? []) {
-        expect(lines.join("\n")).toContain(line.replace("<baseDir>", baseDir));
+        expect([...lines, ...failure].join("\n")).toContain(line.replace("<baseDir>", baseDir));
       }
       if (input.omits !== undefined) {
         expect(lines.join("\n")).not.toContain(input.omits);
@@ -334,6 +347,35 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
     }),
   );
 });
+
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))(
+  "CLI help",
+  (it) => {
+    it.effect("suggests this distribution's command", () =>
+      Effect.gen(function* () {
+        for (const command of [
+          ["up"],
+          ["connect"],
+          ["status"],
+          ["serve"],
+          ["start"],
+          ["environment", "link"],
+          ["environment", "unlink"],
+        ]) {
+          const help = yield* Command.runWith(cli, { version: packageJson.version })([
+            ...command,
+            "--help",
+          ]).pipe(
+            Effect.andThen(TestConsole.logLines),
+            Effect.map((lines) => lines.map(String).join("\n")),
+            Effect.provide(Layer.fresh(TestConsole.layer)),
+          );
+          expect(help).not.toMatch(/(^|[\s`"])t3 /m);
+        }
+      }),
+    );
+  },
+);
 
 it("rewrites only the named service.env keys and keeps the user's lines", () => {
   const before = ["# my settings", "T3CODE_PORT=4000", "export T3CODE_LAN=0", "T3CODE_LAN=1", ""];

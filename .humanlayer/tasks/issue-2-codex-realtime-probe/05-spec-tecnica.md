@@ -226,7 +226,7 @@ mkdir -p "$SP" && cd packages/effect-codex-app-server
 OPENAI_API_KEY=sk-fake pnpm exec vp run probe:realtime --mock ok --codex-bin /home/agents/.local/bin/codex --out "$SP/mock-ok.json"
 pnpm exec vp run probe:realtime --mock denied --codex-bin /home/agents/.local/bin/codex --out "$SP/mock-denied.json"
 jq -e '.verdicts.negotiate=="pass" and .verdicts.hangup=="pass" and (.attempts[]|select(.transport=="webrtc")|.offerAudioSections==1 and .negotiatedVersion=="v1" and .closedReason=="requested") and (.attempts[]|select(.transport=="websocket")|.message|test("requires API key auth"))' "$SP/mock-ok.json"
-jq -e '.verdicts.negotiate=="fail" and .verdicts.speak=="blocked" and .verdicts.hangup=="blocked" and (.attempts[]|select(.transport=="webrtc")|.outcome=="realtime-error" and .closedReason=="error")' "$SP/mock-denied.json"
+jq -e '.verdicts.negotiate=="fail" and .verdicts.speak=="blocked" and .verdicts.hangup=="blocked" and (.attempts[]|select(.transport=="webrtc")|.outcome=="realtime-error" and .closedReason==null)' "$SP/mock-denied.json"
 ! rg -n 'v=0|a=fingerprint|a=ice-ufrag|a=candidate|sk-|Bearer|eyJ|req_abc123|@|/home/|/Users/|8f00test' "$SP"/mock-*.json
 ```
 

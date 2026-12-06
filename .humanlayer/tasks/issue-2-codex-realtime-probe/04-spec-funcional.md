@@ -72,7 +72,7 @@ Hay dos grupos. Los **headless** los verifica un agente sin credenciales y cuent
 - Dado el mock que responde `403` en `/realtime/calls` con un cuerpo que incluye `Bearer sk-live-test`, `req_abc123`, un email y un header `cf-ray`,
   cuando el probe corre `--mock denied`,
   entonces termina con código 0 (un fallo de acceso es un hallazgo, no un error del probe) y el reporte tiene:
-  - el intento `webrtc` con `outcome: "realtime-error"`, `closedReason: "error"` y un `message` no vacío que no contiene `sk-`, `Bearer`, `req_abc123`, `@` ni el valor de `cf-ray`;
+  - el intento `webrtc` con `outcome: "realtime-error"`, `closedReason: null` (Codex 0.174.0 envía `error` y ningún `closed` cuando `/realtime/calls` rechaza la llamada; comprobado en la implementación) y un `message` no vacío que no contiene `sk-`, `Bearer`, `req_abc123`, `@` ni el valor de `cf-ray`;
   - `environment.codexVersion` y `account.authMode` presentes (fallo registrado por cuenta y versión);
   - `verdicts.negotiate: "fail"`; `speak`, `interrupt`, `tool-task` y `hangup` en `"blocked"`; `continue-text: "not-run"`.
 

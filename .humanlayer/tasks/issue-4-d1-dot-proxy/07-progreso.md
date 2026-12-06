@@ -8,4 +8,4 @@ Tamaño: completo (complexity:high, ensayo con decisiones de cuenta y permisos).
 | 1 Research | hecho     | 02a docs OpenAI, 02b preview/MCP, 02c convenciones; síntesis en 02. |
 | 2 Diseño   | pendiente |                                                                     |
 
-Próximo paso: architect en modo discusión sobre 02-research-dot-proxy.md.
+Próximo paso: un implementador con T1 y T2 de 05-spec.md.

@@ -3,7 +3,7 @@ task: issue-1-instalacion-paralela
 type: design-discussion
 repo: ram4-dev/r4code
 branch: agent/issue-1-f1-instalar-r4code-junto-a-t3-claude
-sha: 9757dfff2d9be43de398065260fa9baf835dc263
+sha: 5dcde1bbf (diseño actualizado tras Resolved Design Questions)
 ---
 
 # Design discussion · F1 instalación paralela de R4Code junto a T3
@@ -26,10 +26,11 @@ R4Code tiene que poder instalarse en la misma máquina y el mismo usuario que T3
 - **Escritorio R4Code**: se instala como "R4Code (Beta)" con ícono propio. Tiene appId `io.github.ram4dev.r4code`, ejecutable y paquete `r4code`, perfil `~/.config/r4code`, estado en `~/.r4code/userdata` y protocolo `r4code://`. Usa entrada `.desktop` y AUMID propios, y su caché de updater es `r4code-updater`. Busca updates en `ram4-dev/r4code`. Puede correr al mismo tiempo que T3, con ventanas, puertos e instancias separados.
 - **CLI R4Code**: comando `r4code` (shim del escritorio en `~/.r4code/bin/r4code` y launcher en `~/.local/bin/r4code`). Home por defecto `~/.r4code`, que se cambia con `R4CODE_HOME` o `--base-dir`. Servicio `r4code.service` (launchd `io.github.ram4dev.r4code.service`, tarea Windows `r4code-<DOMAIN>-<USER>`). `r4code update` baja de `ram4-dev/r4code`. `r4code uninstall` sólo quita lo de R4Code.
 - T3 y R4Code no leen las variables de identidad del otro, en ninguno de los dos sentidos.
-- R4Code no envía datos a servicios de T3 Tools (analítica, relay, Clerk). Ver Q3 y Q4.
+- R4Code no envía datos a servicios de T3 Tools (analítica, relay, Clerk). Ver Q3 A y Q4 A (D23, D29).
 - LICENSE (MIT, T3 Tools Inc.) intacta y empaquetada en todos los artefactos. Avisos de terceros sin cambios.
 - `docs/r4code/distribucion.md` registra la identidad, dónde viven los datos, cómo instalar y desinstalar R4Code, y las decisiones de dominio, relay, firma y móvil.
-- La administración de la instalación queda acotada a lo que diga Q2.
+- La administración de la instalación la hace el usuario del SO del host y las sesiones a las que él delega `environment:maintain`/`access:write` (Q2 A, D28).
+- En macOS el escritorio consulta su feed y avisa de las versiones nuevas, pero no se instala solo: ofrece la descarga (Q5 C, D21).
 
 ## What we're not doing
 
@@ -48,31 +49,65 @@ R4Code tiene que poder instalarse en la misma máquina y el mismo usuario que T3
 
 El cambio cruza escritorio (runtime y build), servidor/CLI, scripts y web. Hay dos formas posibles:
 
-**Forma A · módulo de identidad estático, un solo dueño** (elegida)
+**Forma A · módulo de identidad estático, un solo dueño** (elegida; forma final tras resolver Q1–Q7)
 
 ```ts
 // packages/shared/src/distribution.ts  (subpath @t3tools/shared/distribution; archivo nuevo, sin contraparte upstream)
-export const Distribution = {
+export interface DistributionIdentity {
+  readonly name: string;
+  readonly slug: string;
+  readonly cliCommand: string;
+  readonly homeDirName: string;
+  readonly env: {
+    readonly home: string;
+    readonly serviceUnit: string;
+    readonly serviceLauncherContext: string;
+  };
+  readonly envStripPrefix: string;
+  readonly reverseDns: string;
+  readonly desktopEntryId: string;
+  readonly userDataDir: { readonly production: string; readonly development: string };
+  readonly scheme: { readonly production: string; readonly development: string };
+  readonly legacyDesktopProfiles: ReadonlyArray<string>;
+  readonly releaseRepository: string;
+  readonly publisher: string;
+  readonly npmPackage: string | null;
+  readonly telemetry: { readonly host: string; readonly key: string } | null;
+  readonly macInstallsUpdates: boolean;
+  readonly attribution: string;
+}
+
+export const Distribution: DistributionIdentity = {
   name: "R4Code", // upstream: "T3 Code"
-  slug: "r4code", // ejecutable, paquete staged/deb, unidad, carpeta Windows
-  cliCommand: "r4code", // launcher en PATH y shim (upstream: "t3")
+  slug: "r4code", // ejecutable, paquete staged/deb, unidad systemd, carpeta Windows
+  cliCommand: "r4code", // launcher en PATH, shim y nombre del comando raíz (upstream: "t3")
   homeDirName: ".r4code", // upstream: ".t3"
   env: {
     home: "R4CODE_HOME", // upstream: T3CODE_HOME
     serviceUnit: "R4CODE_BOOT_SERVICE_UNIT", // upstream: T3_BOOT_SERVICE_UNIT
-    serviceLauncherContext: "R4CODE_SERVICE_LAUNCHER_CONTEXT",
+    serviceLauncherContext: "R4CODE_SERVICE_LAUNCHER_CONTEXT", // upstream: T3_SERVICE_LAUNCHER_CONTEXT
   },
-  envStripPrefix: "R4CODE_", // terminales lo filtran igual que T3CODE_
-  reverseDns: "io.github.ram4dev.r4code", // appId, AUMID, label launchd (+".service"), metainfo
+  envStripPrefix: "R4CODE_", // las terminales lo filtran además de T3CODE_
+  reverseDns: "io.github.ram4dev.r4code", // appId, AUMID, label launchd (+".service"), metainfo (Q4 A)
   desktopEntryId: "io.github.ram4dev.R4Code", // .desktop runtime y StartupWMClass
   userDataDir: { production: "r4code", development: "r4code-dev" },
   scheme: { production: "r4code", development: "r4code-dev" },
-  legacyDesktopProfiles: [], // no importar perfiles V1 de T3
+  legacyDesktopProfiles: [], // no importar perfiles V1 de T3 (D7)
   releaseRepository: "ram4-dev/r4code",
-  npmPackage: null, // sin publicación npm: no se consulta el registro
-  telemetryDestination: null, // según Q3
-} as const;
+  publisher: "ram4-dev", // author/maintainer del paquete staged y del deb
+  npmPackage: null, // sin publicación npm: no se consulta el registro (D12)
+  telemetry: null, // Q3 A: sin destino por defecto
+  macInstallsUpdates: false, // Q5 C: builds ad hoc; Squirrel.Mac rechaza instalarlos (D21)
+  attribution:
+    "Unofficial fork of T3 Code by T3 Tools Inc. Not affiliated with or endorsed by T3 Tools. MIT License.",
+};
+
+export const distributionReleasesUrl = `https://github.com/${Distribution.releaseRepository}/releases`;
+export const distributionReleasePageUrl = (version: string) =>
+  `${distributionReleasesUrl}/tag/v${encodeURIComponent(version)}`;
 ```
+
+La interfaz existe para que los campos anulables (`npmPackage`, `telemetry`) y el booleano de macOS tengan su tipo real: con `as const` TypeScript los fijaría a `null`/`false` y las ramas de quien llama quedarían como código muerto para el compilador.
 
 Cada sitio que hoy tiene un literal de identidad importa el campo. Las rutas siguen saliendo de sus resolvers actuales (`resolveBaseDir`, `resolveDesktopBaseDir/StateDir`, `resolveUserDataPath`), que son los dueños de las rutas. Sólo cambia de dónde toman el nombre. Los archivos que no son TS (`install.sh`, `install.ps1`, `installer.nsh`, metainfo XML) llevan literales y los cubren sus tests (`scripts/install.test.ts`, `build-desktop-artifact.test.ts`).
 
@@ -86,72 +121,94 @@ Los literales upstream quedan como defaults y se cambian con `DISTRIBUTION_JSON`
 
 ```mermaid
 flowchart LR
-  D[Distribution<br/>packages/shared] --> SRV[server/CLI<br/>os-jank, cli/config, serviceProtocol,<br/>bootService, install/uninstall, cliRelease,<br/>npmRelease, httpCors, terminal strip]
-  D --> DSK[desktop runtime<br/>StatePaths, UserData, Environment,<br/>AppIdentity, ElectronProtocol, CliShim,<br/>CliCommand, BackendConfiguration]
-  D --> BLD[build<br/>build-desktop-artifact: appId, productName,<br/>executable, staged name, schemes, publish repo,<br/>LICENSE, icons]
-  D --> WEB[web branding.ts<br/>nombre base, links]
+  D[Distribution<br/>packages/shared] --> SRV[server/CLI<br/>os-jank, cli/config, serviceProtocol,<br/>bootService, serviceLauncher, install/uninstall/update,<br/>npmRelease, httpCors, terminal strip,<br/>AnalyticsService, binCli/binMain]
+  D --> SH[shared<br/>cliRelease, codexAuthHandoff]
+  D --> DSK[desktop runtime<br/>StatePaths, UserData, Environment,<br/>AppIdentity, ElectronProtocol, CliShim,<br/>CliCommand, BackendConfiguration, Wsl,<br/>StartupRecovery, DesktopUpdates mac]
+  D --> BLD[build<br/>build-desktop-artifact: appId, productName,<br/>executable, staged name, schemes, publish repo,<br/>TCC strings, LICENSE; build-cli-archive LICENSE]
+  D --> WEB[web<br/>branding.ts, desktopUpdate.logic]
   D --> SCR[smoke-desktop-app, smoke-cli-archive]
-  LIT[literales verificados por tests<br/>install.sh/.ps1, installer.nsh, metainfo r4code]
+  LIT[literales verificados por tests<br/>install.sh/.ps1, installer.nsh, metainfo r4code,<br/>brand-assets, manifest]
 ```
 
 ### Identificadores T3 → R4Code
 
-| Qué                                                     | T3 (upstream)                                                    | R4Code                                                                 | Sitio (base `a8860fa47`)                                                                                     |
-| ------------------------------------------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| appId / bundle / GUID NSIS                              | `com.t3tools.t3code`                                             | `io.github.ram4dev.r4code`                                             | `scripts/build-desktop-artifact.ts:66`                                                                       |
-| productName                                             | `T3 Code (Beta)`                                                 | `R4Code (Beta)`                                                        | `apps/desktop/package.json:47`, build `:2793-2797`                                                           |
-| Nombre de paquete staged (deb, dir NSIS, caché updater) | `t3code`                                                         | `r4code`                                                               | build `:4091`                                                                                                |
-| Ejecutable Linux / artifactName                         | `t3code` / `T3-Code-…`                                           | `r4code` / `R4Code-…`                                                  | build `:2831,2973,2993-2996`                                                                                 |
-| `.desktop` runtime / StartupWMClass                     | `com.t3tools.T3Code[.Development]`                               | `io.github.ram4dev.R4Code[.Development]`                               | `DesktopEarlyElectronStartup.ts:33-34`, build `:2987`                                                        |
-| Metainfo                                                | `com.t3tools.t3code.metainfo.xml`                                | archivo nuevo `io.github.ram4dev.r4code.metainfo.xml`                  | build `:2998-3003`                                                                                           |
-| AUMID                                                   | `com.t3tools.t3code[.dev]`                                       | `io.github.ram4dev.r4code[.dev]`                                       | `DesktopEnvironment.ts:232-234`                                                                              |
-| userData                                                | `t3code-v2` / `t3code-dev` (+ legados)                           | `r4code` / `r4code-dev`, sin legados                                   | `DesktopUserData.ts:42-65`, `DesktopLegacyLocalStorage.ts:24`                                                |
-| Home / stateDir                                         | `~/.t3` / `userdata`                                             | `~/.r4code` / `userdata`                                               | `os-jank.ts:305`, `DesktopStatePaths.ts:19`                                                                  |
-| Variable de home                                        | `T3CODE_HOME`                                                    | `R4CODE_HOME`                                                          | lectores/escritores: ~35 sitios no-test (D3)                                                                 |
-| Variables de servicio                                   | `T3_BOOT_SERVICE_UNIT`, `T3_SERVICE_LAUNCHER_CONTEXT`            | `R4CODE_BOOT_SERVICE_UNIT`, `R4CODE_SERVICE_LAUNCHER_CONTEXT`          | `serviceProtocol.ts:14,19`, `serviceLauncher.ts:337-338`                                                     |
-| Protocolo / origen renderer                             | `t3code[-dev]`                                                   | `r4code[-dev]`                                                         | `ElectronProtocol.ts:16-17`, `httpCors.ts:13`, build `:2930,2981`                                            |
-| Procesos NSIS                                           | `T3 Code (Alpha\|Beta\|Nightly)`                                 | `R4Code (Beta)`                                                        | `apps/desktop/resources/installer.nsh:11-35`                                                                 |
-| Shim / PATH                                             | `<home>/bin/t3`, `~/.local/bin/t3`                               | `<home>/bin/r4code`, `~/.local/bin/r4code`                             | `DesktopCliShim.ts:13,142-147`, `DesktopCliCommand.ts:30-36`, `cli/install.ts:76-80`, `cli/uninstall.ts`     |
-| Servicio                                                | `t3code.service`, `com.t3tools.t3code.service`, `t3code-<D>-<U>` | `r4code.service`, `io.github.ram4dev.r4code.service`, `r4code-<D>-<U>` | `bootService.ts:61-71`, `serviceLauncher.ts:879`                                                             |
-| Repo de releases                                        | `pingdotgg/t3code`                                               | `ram4-dev/r4code`                                                      | `cliRelease.ts:6`, build `:2735-2759` (default), `DesktopStartupRecovery.ts:23`, `install.sh`, `install.ps1` |
-| Versión publicada (server)                              | npm `t3`                                                         | sin consulta (`npmPackage: null`)                                      | `npmRelease.ts:66,90`                                                                                        |
-| Íconos                                                  | `assets/{prod,nightly,dev}`                                      | `assets/r4code.{svg,ico}`, `r4code-1024.png` (del WIP)                 | `scripts/lib/brand-assets.ts`, `DesktopAssets.ts:63-74`                                                      |
+| Qué                                                     | T3 (upstream)                                                       | R4Code                                                                        | Sitio (base `a8860fa47`)                                                                                      |
+| ------------------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| appId / bundle / GUID NSIS                              | `com.t3tools.t3code`                                                | `io.github.ram4dev.r4code`                                                    | `scripts/build-desktop-artifact.ts:66`                                                                        |
+| productName                                             | `T3 Code (Beta)`                                                    | `R4Code (Beta)`                                                               | `apps/desktop/package.json:47`, build `:2793-2797`                                                            |
+| Nombre de paquete staged (deb, dir NSIS, caché updater) | `t3code`                                                            | `r4code`                                                                      | build `:4091`                                                                                                 |
+| Ejecutable Linux / artifactName                         | `t3code` / `T3-Code-…`                                              | `r4code` / `R4Code-…`                                                         | build `:2831,2973,2993-2996`                                                                                  |
+| `.desktop` runtime / StartupWMClass                     | `com.t3tools.T3Code[.Development]`                                  | `io.github.ram4dev.R4Code[.Development]`                                      | `DesktopEarlyElectronStartup.ts:33-34`, build `:2987`                                                         |
+| Metainfo                                                | `com.t3tools.t3code.metainfo.xml`                                   | archivo nuevo `io.github.ram4dev.r4code.metainfo.xml`                         | build `:2998-3003`                                                                                            |
+| AUMID                                                   | `com.t3tools.t3code[.dev]`                                          | `io.github.ram4dev.r4code[.dev]`                                              | `DesktopEnvironment.ts:232-234`                                                                               |
+| userData                                                | `t3code-v2` / `t3code-dev` (+ legados)                              | `r4code` / `r4code-dev`, sin legados                                          | `DesktopUserData.ts:42-65`, `DesktopLegacyLocalStorage.ts:24`                                                 |
+| Home / stateDir                                         | `~/.t3` / `userdata`                                                | `~/.r4code` / `userdata`                                                      | `os-jank.ts:305`, `DesktopStatePaths.ts:19`                                                                   |
+| Variable de home                                        | `T3CODE_HOME`                                                       | `R4CODE_HOME`                                                                 | lectores/escritores: ~35 sitios no-test (D3)                                                                  |
+| Variables de servicio                                   | `T3_BOOT_SERVICE_UNIT`, `T3_SERVICE_LAUNCHER_CONTEXT`               | `R4CODE_BOOT_SERVICE_UNIT`, `R4CODE_SERVICE_LAUNCHER_CONTEXT`                 | `serviceProtocol.ts:14,19`, `serviceLauncher.ts:337-338`                                                      |
+| Protocolo / origen renderer                             | `t3code[-dev]`                                                      | `r4code[-dev]`                                                                | `ElectronProtocol.ts:16-17`, `httpCors.ts:13`, build `:2930,2981`                                             |
+| Procesos NSIS                                           | `T3 Code (Alpha\|Beta\|Nightly)`                                    | `R4Code (Beta)`                                                               | `apps/desktop/resources/installer.nsh:11-35`                                                                  |
+| Shim / PATH                                             | `<home>/bin/t3`, `~/.local/bin/t3`                                  | `<home>/bin/r4code`, `~/.local/bin/r4code`                                    | `DesktopCliShim.ts:13,142-147`, `DesktopCliCommand.ts:30-36`, `cli/install.ts:76-80`, `cli/uninstall.ts`      |
+| Servicio                                                | `t3code.service`, `com.t3tools.t3code.service`, `t3code-<D>-<U>`    | `r4code.service`, `io.github.ram4dev.r4code.service`, `r4code-<D>-<U>`        | `bootService.ts:61-71`, `serviceLauncher.ts:879`                                                              |
+| Repo de releases                                        | `pingdotgg/t3code`                                                  | `ram4-dev/r4code`                                                             | `cliRelease.ts:6`, build `:2735-2759` (default), `DesktopStartupRecovery.ts:23`, `install.sh`, `install.ps1`  |
+| Versión publicada (server)                              | npm `t3`                                                            | sin consulta (`npmPackage: null`)                                             | `npmRelease.ts:66,90`                                                                                         |
+| Íconos                                                  | `assets/{prod,nightly,dev}`                                         | `assets/r4code.{svg,ico}`, `r4code-1024.png`, `assets/r4code/web/*` (del WIP) | `scripts/lib/brand-assets.ts` (builds). `DesktopAssets.ts:63-74` sólo aplica sin empaquetar y no cambia (D17) |
+| Handoff de auth de Codex                                | `t3code[-dev]://auth/codex`                                         | `r4code[-dev]://auth/codex`                                                   | `packages/shared/src/codexAuthHandoff.ts:68,78`                                                               |
+| Comando raíz de la CLI (`--help`)                       | `t3`                                                                | `r4code`                                                                      | `apps/server/src/binCli.ts:65,73,82`, `binMain.ts`                                                            |
+| Telemetría por defecto                                  | `ingest.t3.codes` + clave PostHog de T3                             | sin destino (`telemetry: null`)                                               | `apps/server/src/telemetry/AnalyticsService.ts:70-76`                                                         |
+| Metadatos staged / deb                                  | homepage `t3.codes`, author `T3 Tools`, maintainer `hello@t3.codes` | repo GitHub, `ram4-dev`                                                       | build `:2977,4099-4103`                                                                                       |
+| About                                                   | nombre + versión                                                    | nombre + versión + `Distribution.attribution` en `copyright`                  | `DesktopAppIdentity.ts:98-102`                                                                                |
+| Textos de permisos macOS (TCC)                          | "T3 Code lets commands…"                                            | "R4Code lets commands…"                                                       | build `:2895-2925`                                                                                            |
+| Web: nombre base, descarga, manifest, wordmark          | `T3 Code`, `t3.codes/download`, T3                                  | `R4Code`, releases de GitHub, R4                                              | `apps/web/src/branding.ts:22,33`, `public/manifest.webmanifest`, `T3Wordmark.tsx`, `T3AppIcon.tsx`            |
+| Repo de releases (web, fallback)                        | `pingdotgg/t3code`                                                  | `ram4-dev/r4code`                                                             | `apps/web/src/components/desktopUpdate.logic.ts` (`DEFAULT_DESKTOP_RELEASE_REPOSITORY`)                       |
+| Repo que clona el triage                                | `pingdotgg/t3code`                                                  | `ram4-dev/r4code`                                                             | `apps/server/src/triage/TriageService.ts:19`                                                                  |
 
-Se quedan igual a propósito: el binario interno y el archivo `t3-<v>-<plat>` dentro de `~/.r4code/runtime` y de nuestras releases (D11), la cookie de sesión (D9), los puertos (D15) y el resto de `T3CODE_*` (D3).
+Se quedan igual a propósito: el binario interno y el archivo `t3-<v>-<plat>` dentro de `~/.r4code/runtime` y de nuestras releases (D11), la cookie de sesión (D9), los puertos (D15), el resto de `T3CODE_*` (D3), las claves de localStorage `t3code:*` (cada origen `r4code://app` tiene su propio storage) y la prosa "T3 Code" dentro de catálogos (Q1 A).
+
+### Actualización del escritorio en macOS sin firma (Q5 C)
+
+Comportamiento actual, verificado en el código: un build sin `--signed` sale firmado ad hoc (`build-desktop-artifact.ts:2837-2838`, `CSC_IDENTITY_AUTO_DISCOVERY=false` en `:4213-4220`). `DesktopUpdates` no distingue ese caso (`getAutoUpdateDisabledReason`, `DesktopUpdates.ts:351-375`). El `MacUpdater` de electron-updater 6.8.9 baja el zip, emite `update-downloaded` y recién en `quitAndInstall` le pasa el archivo a Squirrel.Mac (`MacUpdater.js:205-255`). Squirrel exige que el bundle nuevo cumpla el requisito designado del que corre, y en una firma ad hoc ese requisito es el cdhash, así que falla siempre. Resultado actual en una Mac: el usuario baja cientos de MB, toca "Reiniciar e instalar", `install` detiene los backends y los túneles SSH (`DesktopUpdates.ts:975-1000`), Squirrel emite `error`, `recoverFailedInstall` los vuelve a levantar y la UI muestra un error de firma con "reintentar". Es un bucle sin salida.
+
+Comportamiento mínimo correcto (D21), con un solo punto de decisión en `DesktopUpdates`:
+
+- `isManualMacInstall = environment.platform === "darwin" && !Distribution.macInstallsUpdates`.
+- **Buscar** no cambia: consulta su feed (`app-update.yml` con `ram4-dev/r4code`, la política o el mock) y muestra la versión disponible y sus notas.
+- **Descargar** no llama a electron-updater. Abre `distributionReleasePageUrl(availableVersion)` con `ElectronShell.openExternal` y devuelve `{ accepted: true, completed: false, state: { ...state, message } }` con el mensaje `This Mac build can't install updates by itself. Download R4Code <v> from <url> and replace the app.` El estado sigue en `available`, así que el botón vuelve a ofrecer la descarga. La web ya muestra ese `message` como toast (`getDesktopUpdateActionError`, `desktopUpdate.logic.ts:221-226`). El menú "Buscar actualizaciones…" (`DesktopApplicationMenu.ts:105`) y la pantalla de recuperación (`DesktopStartupRecovery.ts:234`) llaman al mismo `download`, así que heredan el comportamiento sin cambios.
+- **Instalar** no se alcanza: `downloadedVersion` nunca se llena y `install` ya rechaza sin descarga instalable (`DesktopUpdates.ts:956-960`).
+- **Clientes remotos**: `canInstallUpdates` pasa a `Option.isNone(disabledReason) && !isManualMacInstall` (`DesktopUpdates.ts:1410`). Ese valor llega como capacidad `desktopAppUpdate` del bootstrap (`DesktopBackendConfiguration.ts:882`) y la web y las dos apps móviles ya ocultan la actualización remota del escritorio cuando es `false` (`apps/mobile/src/features/settings/environment-maintenance.ts:29-33`, `apps/mobile-nitro/src/features/settings/EnvironmentSections.tsx:156-160`). Así ningún dispositivo remoto dispara un navegador en la Mac.
+- Sin cambios de contrato, de web ni de catálogos. El mensaje es inglés plano, igual que los demás `message` que emite `DesktopUpdates`.
+- Si `openExternal` falla, el resultado es el mismo y el mensaje ya trae la URL.
+
+Cómo se comprueba en el criterio: R4Code `0.0.1` instalado en la Mac se abre con `T3CODE_DESKTOP_MOCK_UPDATES=1` y un mock que sirve `latest-mac.yml` de `0.0.2`. "Buscar actualizaciones" muestra `0.0.2`. "Descargar" abre `…/releases/tag/v0.0.2` (puede dar 404 hasta R1, lo que importa es la URL), aparece el toast, no se crea `~/Library/Caches/r4code-updater/pending` y ningún backend se reinicia. Después se actualiza a mano reemplazando el `.app` por el de `0.0.2` y se comprueba versión y datos.
 
 ### Qué pasa con el commit WIP `b0b4bb2ea`
 
 Se revierte entero con `git revert` y se rehace lo mínimo. La simulación sin tocar el working tree (`git merge-tree --write-tree --merge-base=b0b4bb2ea HEAD 8e1bc4c8d`) sale sin conflictos, y el árbol resultante es idéntico a `a8860fa47` salvo `.humanlayer/`.
 
-| Parte del WIP                                                                                     | Destino                                                     | Motivo                                                                                                                            |
-| ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| Íconos `assets/r4code.svg`, `r4code-1024.png`, `r4code.ico`                                       | **Conservar** (se vuelven a agregar después del revert)     | Son archivos nuevos y no generan conflicto. Cualquier opción de Q1 necesita ícono propio por TRADEMARK.md. Sirven de placeholder. |
-| Idea de `distribution.ts`                                                                         | **Rehacer** como objeto único con todos sus consumidores    | En el WIP sólo 6 archivos lo usaban, el resto eran literales y `HOME_ENV_VAR` no tenía consumidores.                              |
-| Home, userData, appId, scheme, CLI, unidades de servicio, repo de releases                        | **Rehacer** vía `Distribution`                              | En el WIP estaban a medias. Por ejemplo, el test de Lifecycle seguía en `T3CODE://` y la validación WSL esperaba `r4code`.        |
-| Renombre del paquete server `t3`→`r4code` y `--filter` en workflows                               | **Revertir**                                                | Rompe las claves deterministas `t3/…` (12 errores de typecheck, 246 archivos) y no hace falta para el paralelismo.                |
-| Borrado de la migración de localStorage V1 y de perfiles                                          | **Revertir** (se reemplaza por `legacyDesktopProfiles: []`) | Borrar ~600 líneas crea conflictos de modify/delete en cada merge. Con una lista vacía se logra lo mismo.                         |
-| `installationOwner.ts` y el filtro en `AuthSessions.ts:192`                                       | **Revertir**. Rehacer sólo si Q2 elige B o C                | Es una decisión de permisos abierta. El filtrado retroactivo de sesiones persistidas se descarta en cualquier caso.               |
-| Cookie `r4code_session`                                                                           | **Revertir**                                                | El nombre ya va con el puerto o el hash del entorno (`auth/utils.ts:17-45`).                                                      |
-| Recortes de `release.yml`/`release-desktop.yml` (relay, web, marketing, Discord) y tests borrados | **Revertir**                                                | En el fork no corren (gate de pingdotgg) y suman 743 líneas de conflicto. La publicación queda para Q5/R1.                        |
-| `packaging/aur` renombrado (pkgver 0.0.0, sha vacíos)                                             | **Revertir**                                                | No se publica AUR (Q5) y el workflow está condicionado.                                                                           |
-| Catálogos i18n regenerados y prosa "T3 Code"→"R4Code" en ~250 archivos                            | **Revertir**                                                | Depende de Q1. Además cambia los hashes de mensajes en 11 idiomas.                                                                |
-| `R4CODE_*` parciales en scripts y workflows (CHANNEL, VERSION, APPLE_TEAM_ID…)                    | **Revertir**                                                | Sólo cambian de nombre las variables de identidad (D3).                                                                           |
+| Parte del WIP                                                                                                                                     | Destino                                                     | Motivo                                                                                                                         |
+| ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Íconos `assets/r4code.svg`, `r4code-1024.png`, `r4code.ico`                                                                                       | **Conservar** (se vuelven a agregar después del revert)     | Son archivos nuevos y no generan conflicto. Q1 A necesita ícono propio por TRADEMARK.md. Sirven de placeholder.                |
+| Favicons web del WIP (`apps/web/public/{favicon.ico,favicon-16x16.png,favicon-32x32.png,apple-touch-icon.png,icon-192x192.png,icon-512x512.png}`) | **Conservar como archivos nuevos** en `assets/r4code/web/`  | Q1 A incluye favicon y manifest. Reubicados no pisan `apps/web/public` de upstream; el build los aplica vía `brand-assets.ts`. |
+| Trazado R4 en `T3Wordmark.tsx` e import de `assets/r4code.svg` en `T3AppIcon.tsx`                                                                 | **Rehacer** (mismo contenido, después del revert)           | Son 2 archivos chicos de identidad visible (Q1 A).                                                                             |
+| Idea de `distribution.ts`                                                                                                                         | **Rehacer** como objeto único con todos sus consumidores    | En el WIP sólo 6 archivos lo usaban, el resto eran literales y `HOME_ENV_VAR` no tenía consumidores.                           |
+| Home, userData, appId, scheme, CLI, unidades de servicio, repo de releases                                                                        | **Rehacer** vía `Distribution`                              | En el WIP estaban a medias. Por ejemplo, el test de Lifecycle seguía en `T3CODE://` y la validación WSL esperaba `r4code`.     |
+| Renombre del paquete server `t3`→`r4code` y `--filter` en workflows                                                                               | **Revertir**                                                | Rompe las claves deterministas `t3/…` (12 errores de typecheck, 246 archivos) y no hace falta para el paralelismo.             |
+| Borrado de la migración de localStorage V1 y de perfiles                                                                                          | **Revertir** (se reemplaza por `legacyDesktopProfiles: []`) | Borrar ~600 líneas crea conflictos de modify/delete en cada merge. Con una lista vacía se logra lo mismo.                      |
+| `installationOwner.ts` y el filtro en `AuthSessions.ts:192`                                                                                       | **Revertir** (Q2 A: no se rehace)                           | Es una decisión de permisos abierta. El filtrado retroactivo de sesiones persistidas se descarta en cualquier caso.            |
+| Cookie `r4code_session`                                                                                                                           | **Revertir**                                                | El nombre ya va con el puerto o el hash del entorno (`auth/utils.ts:17-45`).                                                   |
+| Recortes de `release.yml`/`release-desktop.yml` (relay, web, marketing, Discord) y tests borrados                                                 | **Revertir**                                                | En el fork no corren (gate de pingdotgg) y suman 743 líneas de conflicto. La publicación queda para Q5/R1.                     |
+| `packaging/aur` renombrado (pkgver 0.0.0, sha vacíos)                                                                                             | **Revertir**                                                | No se publica AUR (Q5) y el workflow está condicionado.                                                                        |
+| Catálogos i18n regenerados y prosa "T3 Code"→"R4Code" en ~250 archivos                                                                            | **Revertir**                                                | Depende de Q1. Además cambia los hashes de mensajes en 11 idiomas.                                                             |
+| `R4CODE_*` parciales en scripts y workflows (CHANNEL, VERSION, APPLE_TEAM_ID…)                                                                    | **Revertir**                                                | Sólo cambian de nombre las variables de identidad (D3).                                                                        |
 
-### Cómo se prueba en este host (para el tester)
+### Cómo se prueba (Q7: Mac primero, Linux en bwrap)
 
-El agente no tiene sudo, y T3 corre en vivo como `t3code.service` del usuario `agents`. Probado acá: con `bwrap` y un HOME falso, `~/.t3` no se ve y las escrituras quedan en el sandbox. Prototipo en `/tmp/claude-1001/-home-agents--t3-worktrees-r4code-agent-issue-1-f1-instal-67205905eec91a07/e917b8d0-c021-4ba0-aa0b-d3cd5906352a/scratchpad/bwrap-proto`: dentro del sandbox `ls ~/.t3` falla, `~/.r4code/probe` se crea en el sandbox y no en `/home/agents`, y `systemctl --user` no llega al bus real.
+Las recetas exactas, con comandos y evidencia esperada, están en `05-spec-tecnica.md` ("Tabla CA → test"). Acá va la forma.
 
-1. **Builds.** T3 sale de un worktree hermano en `a8860fa47`. R4Code sale de esta rama. Ambos con `node scripts/build-desktop-artifact.ts --platform linux --target AppImage --arch x64 --build-version <v> --mock-updates --mock-update-server-port <p> --output-dir <out>`, para R4Code en `0.0.1` y `0.0.2`. Para la CLI: `node apps/server/scripts/cli.ts build-exe` y `node scripts/build-cli-archive.ts … --version <v>`. Los artefactos van fuera de `/home/agents` o se montan con `--ro-bind`, porque el worktree vive bajo `~/.t3/worktrees`.
-2. **Sandbox (un "usuario" con ambas variantes).** `bwrap --dev-bind / / --bind $SBX/home /home/agents --bind $SBX/tmp /tmp --ro-bind <artefactos> /opt/artifacts`, quitando todas las variables `T3*`, `R4CODE_*` y `VITE_*`, además de `XDG_RUNTIME_DIR` y `DBUS_SESSION_BUS_ADDRESS`. Adentro se usa `xvfb-run -a`.
-3. **Recorrido.** Abrir T3, crear proyecto (`t3 project …` o la UI por CDP como en `scripts/smoke-desktop-app.ts`). Abrir R4Code al mismo tiempo y crear otro proyecto con `r4code project …`. Después verificar:
-   - `~/.t3/userdata/statev2.sqlite` contra `~/.r4code/userdata/statev2.sqlite`, y `~/.config/t3code-v2` contra `~/.config/r4code`.
-   - Entradas en `~/.local/share/applications` y `xdg-mime query default x-scheme-handler/{t3code,r4code}`.
-   - `~/.local/bin/{t3,r4code}` y `~/.cache/{t3code,r4code}-updater`.
-   - Que `find ~/.t3 -newer <marca>` quede vacío después de cada operación de R4Code.
-4. **Update.** Escritorio: `vp run start:mock-update-server` sirviendo la salida de `0.0.2`, con R4Code `0.0.1` abierto. CLI: `T3CODE_RELEASE_BASE_URL=http://127.0.0.1:<p>` con un mirror local y `r4code update`. Comprobar que T3 queda intacto.
-5. **Desinstalación.** Borrar el AppImage y las entradas de R4Code, correr `r4code uninstall --yes`, y comprobar que `~/.t3`, `~/.local/bin/t3` y las entradas de T3 siguen iguales y que `~/.r4code/userdata` se conserva (comportamiento actual de uninstall).
-6. **Servicio systemd y `.deb`.** No se pueden aislar con bwrap (necesitan el gestor de usuario o root). Ver Q7.
-7. **Arranque en frío.** 5 corridas por variante, cada una con HOME de sandbox nuevo (perfil y estado vacíos). Escritorio: tiempo desde el spawn hasta que el renderer muestra el thread del fixture, envolviendo `smoke-desktop-app.ts` con timestamps en un script del scratchpad. CLI: desde el spawn de `serve` hasta el primer HTTP 200 en `/`. Se reporta mediana y máximo. Sin root no se puede vaciar el page cache del SO: se registra como "perfil frío, caché de disco tibia". Mismo host, mismo fixture, builds del mismo commit base.
+**Recorrido real en la Mac de Ramiro (lo ejecuta el coordinador en la Mac vinculada).** Cuenta propia de Ramiro, junto al T3 real abierto. Los builds `.app`/`.dmg` y el archivo de la CLI para `darwin-arm64` se hacen en la Mac, desde un checkout de esta rama. Antes de instalar se toma un snapshot de `~/.t3`, `~/Library/Application Support` y `~/Library/LaunchAgents`, y se repite después de cada etapa: instalar R4Code `0.0.1`, crear un proyecto en cada app, instalar la CLI y el servicio launchd de R4Code, comprobar la actualización (D21), actualizar a mano a `0.0.2`, desinstalar la CLI y el servicio, y borrar la app y los datos. Como T3 sigue vivo y escribe en `~/.t3`, el snapshot de `~/.t3` compara nombres y no fechas, y la prueba fuerte es otra: el título del proyecto de R4Code no aparece en la base de T3, `lsof` de los procesos de R4Code no muestra nada bajo `~/.t3`, y el PID de T3 y del servicio de T3 no cambian. `~/Library/LaunchAgents` se compara por hash y al final tiene que quedar idéntico al inicial.
+
+**Linux en este host (automatizable, con bwrap).** El agente no tiene sudo, y T3 corre en vivo como `t3code.service` del usuario `agents`. Ya se probó acá: con `bwrap` y un HOME falso, `~/.t3` no se ve, las escrituras quedan en el sandbox y `systemctl --user` no llega al bus real (prototipo en el scratchpad de la sesión de diseño). Ahí se corren los E2E del AppImage y de la CLI de las dos variantes, con T3 compilado desde `a8860fa47` en el worktree hermano `issue1-base-a8860fa` y R4Code desde esta rama. Se lanza `bwrap --dev-bind / / --bind $SBX/home /home/agents --bind $SBX/tmp /tmp --ro-bind <artefactos> /opt/artifacts` sin variables `T3*`, `R4CODE_*`, `VITE_*`, `XDG_RUNTIME_DIR` ni `DBUS_SESSION_BUS_ADDRESS`, y adentro `xvfb-run -a`. El AppImage corre con `APPIMAGE_EXTRACT_AND_RUN=1`, porque en el sandbox no hay FUSE. Ni el servicio systemd ni el `.deb` se prueban en Linux: los cubren los tests de render (`bootService.test.ts`, `build-desktop-artifact.test.ts`), y el servicio real se prueba con launchd en la Mac. Nada de usuario `r4test`, y no se toca `~/.t3` ni `t3code.service` de `agents`.
+
+**Arranque en frío.** En Linux con bwrap, 5 corridas por variante (T3 y R4Code) del escritorio y de la CLI, cada una con un HOME de sandbox nuevo. Escritorio: tiempo de pared de `smoke-desktop-app.ts` (spawn → thread del fixture visible por CDP), usando el script de cada worktree. CLI: desde el spawn del servidor hasta el primer HTTP 200 en `/`. Se reportan mediana y máximo. Como sin root no se puede vaciar el page cache, se registra como "perfil frío, caché de disco tibia". En la Mac se agrega, como dato, el primer arranque de R4Code. T3 no se mide en la Mac, porque abrir otro T3 con el real abierto sólo enfoca la instancia viva y no se debe tocar su perfil.
 
 ## Decisiones tomadas
 
@@ -166,7 +223,7 @@ El agente no tiene sudo, y T3 corre en vivo como `t3code.service` del usuario `a
 - **D9 · La cookie de sesión no cambia.** Ya incluye puerto o hash de entorno (`apps/server/src/auth/utils.ts:15-45`).
 - **D10 · `apps/server/package.json` sigue llamándose `t3`, y los paquetes `@t3tools/*` no cambian.** El WIP rompió `effect(deterministicKeys)` al renombrarlo. Sólo es identidad de workspace y nadie lo ve.
 - **D11 · Binario y archivos internos siguen como `t3`.** Viven dentro de `~/.r4code/runtime` y en nuestras propias releases, así que no colisionan. Sólo se renombran el launcher en PATH, el shim y el nombre del programa en `binCli.ts`/`binMain.ts`. Eso evita tocar `cliRelease.ts:14-43`, `build-cli-archive.ts` y los tests WSL que fallaron en el WIP.
-- **D12 · Canales de update.** El escritorio usa por defecto `Distribution.releaseRepository` también en builds locales (sigue ganando `T3CODE_DESKTOP_UPDATE_REPOSITORY`/`GITHUB_REPOSITORY`, y `--mock-updates` para pruebas). La CLI saca repo y API de `Distribution` (`cliRelease.ts:6`). La consulta npm queda desactivada (`npmPackage: null` → sin release), así no se consulta el paquete `t3` de T3 ni un nombre que un tercero pueda ocupar. Consecuencia: en R4Code la UI no ofrece "actualizar servidor" hasta que se decida publicar (Q5). `r4code update` y el update del escritorio sí funcionan.
+- **D12 · Canales de update.** El escritorio usa por defecto `Distribution.releaseRepository` también en builds locales (sigue ganando `T3CODE_DESKTOP_UPDATE_REPOSITORY`/`GITHUB_REPOSITORY`, y `--mock-updates` para pruebas). La CLI saca repo y API de `Distribution` (`cliRelease.ts:6`). La consulta npm queda desactivada (`npmPackage: null` → sin release), así no se consulta el paquete `t3` de T3 ni un nombre que un tercero pueda ocupar. Consecuencia: en R4Code la UI no ofrece "actualizar servidor" vía npm. `r4code update` funciona, y el update del escritorio funciona solo en Linux y Windows; en macOS es manual (D21). El orden del feed en build pasa a ser: `T3CODE_DESKTOP_UPDATE_REPOSITORY`/`GITHUB_REPOSITORY` > `--mock-updates` > `Distribution.releaseRepository`, porque si el default ganara al mock, `--mock-updates` dejaría de funcionar.
 - **D13 · Workflows y AUR sin cambios.** Evidencia: `release.yml:56` y `publish-aur.yml:40` exigen `pingdotgg/t3code`. Al agente le está prohibido publicar.
 - **D14 · MIT y avisos.** `LICENSE` queda textual. Hoy sólo la empaqueta el deb: se agrega la LICENSE raíz a los recursos del escritorio en todas las plataformas y al archivo de la CLI, porque MIT exige el aviso en las copias redistribuidas. `third-party-licenses.json` y `TRADEMARK.md` no cambian.
 - **D15 · Puertos sin cambio.** El escritorio y la CLI buscan un puerto libre desde 3773 (`DesktopApp.ts:255-263`, `cli/config.ts:470-476`).
@@ -175,28 +232,41 @@ El agente no tiene sudo, y T3 corre en vivo como `t3code.service` del usuario `a
   - helper de dispositivo SSH `~/.t3/device` en hosts remotos;
   - caché de compilación V8 `<cache>/t3code` (direccionada por contenido);
   - prefijo del socket `t3code-<uid>` (el hash del stateDir difiere);
-  - localStorage del navegador por origen si dos servidores intercambian puertos entre reinicios.
+  - localStorage del navegador por origen si dos servidores intercambian puertos entre reinicios;
+  - directorio de recuperación de backends `<appData>/t3code-backend-recovery`, compartido pero con registros separados por scope (`DesktopBackendRecovery.ts:20,199-286`);
+  - políticas gestionadas (`ManagedPolicy`, `DesktopUpdatePolicy`) con las claves de T3: si un administrador definiera una política de T3 en la máquina, R4Code también la aplicaría (incluido un `feedUrl` de mirror). En la Mac de Ramiro no hay políticas;
+  - textos traducidos que sugieren comandos `t3 …` (por ejemplo `DesktopHomeOwner.ts:99-122`). Siguen así hasta el pase de prosa de R1 (Q1 A). En R4Code el comando es `r4code`, y `docs/r4code/distribucion.md` lo advierte. Los mensajes en inglés de la CLI de administración sí cambian (D22).
 
-  Ninguna afecta datos de instalación, actualizador ni desinstalación. Se corrigen si el tester las observa.
+  Ninguna afecta datos de instalación, actualizador ni desinstalación en la configuración real de F1. Se documentan y se corrigen si el tester las observa.
 
 - **D17 · Tooling de desarrollo sin cambios.** `devHome` `<wt>/.t3`, `dev-runner`, el bundle id dev de `electron-launcher.mjs` y `setup-worktree` son sólo de desarrollo y siguen las convenciones de AGENTS.md.
 - **D18 · Documentación.** Va en `docs/r4code/distribucion.md` y se enlaza desde F1 en `plan.md`. `docs/user` de upstream no se toca (costo de merge).
 - **D19 · Recetas de prueba y medición.** Las de la sección anterior. Se compara contra T3 compilado desde el mismo commit base para que la única diferencia sea la identidad.
-- **D20 · macOS y Windows se verifican por configuración.** Se cubren con `scripts/build-desktop-artifact.test.ts` (appId, productName, schemes, nombre staged) y `bootService.test.ts` (render de plist/tarea). No hay hardware acá. La prueba real en la Mac depende de Q5.
+- **D20 · macOS con recorrido real y Windows por configuración.** macOS se prueba de verdad en la Mac de Ramiro (Q7). Windows se cubre con `scripts/build-desktop-artifact.test.ts` (appId, productName, nombre staged, NSIS), `bootService.test.ts` (render de la tarea) e `install.test.ts` (`install.ps1`). No hay hardware Windows disponible.
+
+- **D21 · Update del escritorio en macOS manual y honesto (Q5 C).** Ver "Actualización del escritorio en macOS sin firma". Evidencia: firma ad hoc en `build-desktop-artifact.ts:2837-2838`, Squirrel sólo en `MacUpdater.quitAndInstall`, y el bucle actual de install → error → recover en `DesktopUpdates.ts:975-1000,1243-1262`. Motivo: es lo mínimo que consulta el feed propio, no baja nada que no pueda instalar, no corta el trabajo en curso y le dice al usuario qué hacer. Se descartó detectar la firma en runtime (`codesign`): Q5 C dice que nunca se firma, así que el dato es estático y su dueño es `Distribution`.
+- **D22 · Los mensajes de la CLI de administración nombran `r4code`.** Los comandos que el código arma para que el usuario los copie en `cli/service.ts`, `cli/uninstall.ts`, `cli/update.ts`, `cli/install.ts`, `cloud/bootService.ts`, `cloud/servicePreflight.ts`, `cloud/pinnedRuntime.ts`, `serverOwnership.ts` y `serviceLauncher.ts` usan `Distribution.cliCommand`. Motivo: en esa máquina `t3 service uninstall` existe y actúa sobre el T3 real, así que una sugerencia `t3 …` en R4Code lleva a tocar la otra instalación. Son strings en inglés del servidor, sin catálogos. El resto de la prosa de la CLI queda para R1 (Q1 A).
+- **D23 · Telemetría sin destino por defecto (Q3 A).** `ingestKey`/`ingestHost` pasan a ser opcionales con default `Distribution.telemetry`. Si falta alguno, `telemetryEnabled` da `false`. Quien quiera enviar a su propio PostHog puede definir explícitamente `T3CODE_TELEMETRY_HOST` y `T3CODE_TELEMETRY_KEY`. Desaparecen del código la clave y el host de T3.
+- **D24 · Atribución en About, en inglés y sin traducir.** `Distribution.attribution` va en el `copyright` de `setAboutPanelOptions`. Es un aviso legal, como `LICENSE` y los avisos de terceros, que tampoco se traducen. No agrega mensajes a los catálogos (Q1 A).
+- **D25 · Textos de permisos de macOS con el nombre propio.** Los `NS*UsageDescription` del build (`build-desktop-artifact.ts:2895-2925`) usan `Distribution.name`. macOS los muestra en el diálogo de permiso, y con Q5 C ese diálogo vuelve a aparecer en cada build: un prompt que dice "T3 Code" en la app R4Code confunde justo en una decisión de permisos. Viven en el build y no en catálogos.
+- **D26 · Íconos.** `brand-assets.ts` apunta las entradas de escritorio (mac, linux, windows) y web de `production` y `nightly` a `assets/r4code*`. Las de `development` y las de iOS/Android no cambian (D17, Q6). `apps/web/public` tampoco cambia: en `vp dev` se ve el favicon de T3, y en builds (escritorio y archivo de la CLI) se aplica el de R4Code.
+- **D27 · Scripts E2E en la carpeta de la tarea.** `linux-parallel.sh`, `cold-start.sh`, `sandbox.sh` y `mac-snapshot.sh` van en `.humanlayer/tasks/issue-1-instalacion-paralela/e2e/`, no en `scripts/`. Son pruebas de este host y de esta entrega, y no cumplen la vara de test permanente de `15_testing.md`.
+- **D28 · Q2 A sin código.** "Sólo el dueño administra" ya se cumple con el modelo vigente: los RPC de mantenimiento exigen `environment:maintain`, el pairing exige `access:write`, y los comandos de instalación sólo los puede correr el usuario del SO (y se niegan bajo `sudo` como root). Se documenta y se cubre con los tests existentes. `installationOwner.ts` del WIP se revierte.
+- **D29 · Sin dominio, relay ni Clerk (Q4 A), y sin app móvil propia (Q6 A).** Los builds de R4Code salen sin `T3CODE_RELAY_URL`/`CLERK_*`, así que Connect queda apagado. No se usa `.env` con valores de `.env.example`, y un check sobre el bundle del servidor confirma que no aparecen `relay.t3.codes`, `clerk.t3.codes` ni `ingest.t3.codes`. La app móvil de T3 se conecta al servidor de R4Code por LAN o Tailscale con `r4code pair`.
 
 ### Recorrido de superficies (AGENTS.md "Hit every surface")
 
-| Superficie                                  | Decisión                                                                                              |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| Puntos de entrada (chat, Settings, palette) | Sin cambios de comportamiento. Cambian el nombre y el ícono según Q1.                                 |
-| Clientes                                    | Escritorio y web servida localmente: identidad. Móvil: sin cambios (Q6). Prosa de client-runtime: Q1. |
-| Proveedores                                 | Sin cambios. Los hijos heredan `R4CODE_HOME` igual que hoy heredan `T3CODE_HOME` (paridad).           |
-| Agentes / MCP                               | Sin capacidades nuevas.                                                                               |
-| Contratos                                   | Sin cambios de wire (salvo que Q2 elija B o C).                                                       |
-| Estados reversibles                         | Instalar/desinstalar (escritorio, CLI, servicio) y actualizar: cada uno con su prueba.                |
-| Modos de conexión                           | Local, LAN y Tailscale sin cambios. Relay apagado (Q4).                                               |
-| Idiomas                                     | Sin copy nuevo en la UI en F1 (Q1 A).                                                                 |
-| Docs                                        | `docs/r4code/distribucion.md`.                                                                        |
+| Superficie                                  | Decisión                                                                                                                                                                                                                  |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Puntos de entrada (chat, Settings, palette) | Sin cambios de comportamiento. Cambian el nombre y el ícono (Q1 A). El update del escritorio en macOS sigue D21 en los tres puntos: botón de la web, menú y pantalla de recuperación.                                     |
+| Clientes                                    | Escritorio y web servida localmente: identidad. Móvil: sin cambios de código (Q6 A). Ya oculta la actualización remota del escritorio cuando `desktopAppUpdate` es `false`, y eso cubre D21. Prosa de client-runtime: R1. |
+| Proveedores                                 | Sin cambios. Los hijos heredan `R4CODE_HOME` igual que hoy heredan `T3CODE_HOME` (paridad).                                                                                                                               |
+| Agentes / MCP                               | Sin capacidades nuevas.                                                                                                                                                                                                   |
+| Contratos                                   | Sin cambios de wire (Q2 A, D21 usa campos existentes).                                                                                                                                                                    |
+| Estados reversibles                         | Instalar/desinstalar (escritorio, CLI, servicio) y actualizar: cada uno con su prueba.                                                                                                                                    |
+| Modos de conexión                           | Local, LAN y Tailscale sin cambios. Relay apagado (Q4).                                                                                                                                                                   |
+| Idiomas                                     | Sin copy nuevo en catálogos (Q1 A). El mensaje de D21, la atribución (D24) y los textos TCC (D25) son strings fuera de catálogo.                                                                                          |
+| Docs                                        | `docs/r4code/distribucion.md`.                                                                                                                                                                                            |
 
 ## Design Questions
 

@@ -102,7 +102,16 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
       defaultId: 0,
       cancelId: 1,
     });
-    if (response === 0) yield* updates.download;
+    if (response === 0) {
+      const download = yield* updates.download;
+      if (!download.completed && download.state.message !== null) {
+        yield* electronDialog.showMessageBox({
+          type: "info",
+          message: download.state.message,
+          buttons: [m(msg("OK"))],
+        });
+      }
+    }
   } else if (updateState.status === "downloading") {
     yield* electronDialog.showMessageBox({
       type: "info",

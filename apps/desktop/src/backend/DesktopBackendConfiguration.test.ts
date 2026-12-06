@@ -252,6 +252,13 @@ describe("DesktopBackendConfiguration", () => {
         assert.isUndefined(first.env.T3CODE_PORT);
         assert.isUndefined(first.env.T3CODE_MODE);
         assert.isUndefined(first.env.T3CODE_DESKTOP_LAN_HOST);
+        // An undefined value unsets the inherited variable in the child.
+        assert.deepInclude(first.env, {
+          T3CODE_HOME: undefined,
+          T3_BOOT_SERVICE_UNIT: undefined,
+          T3_SERVICE_LAUNCHER_CONTEXT: undefined,
+          [Distribution.env.home]: environment.baseDir,
+        });
 
         assert.equal(first.bootstrap.mode, "desktop");
         assert.equal(first.bootstrap.noBrowser, true);

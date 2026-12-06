@@ -12,6 +12,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopState from "./DesktopState.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
+import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
@@ -105,6 +106,10 @@ it.effect.each([
                 }),
             } as unknown as ElectronApp.ElectronApp["Service"]),
             Layer.succeed(
+              ElectronDialog.ElectronDialog,
+              {} as ElectronDialog.ElectronDialog["Service"],
+            ),
+            Layer.succeed(
               ElectronShell.ElectronShell,
               {} as ElectronShell.ElectronShell["Service"],
             ),
@@ -195,6 +200,10 @@ it.effect("installs the build the update action downloaded, not the one it offer
               on: () => Effect.void,
             } as unknown as ElectronApp.ElectronApp["Service"]),
             Layer.succeed(
+              ElectronDialog.ElectronDialog,
+              {} as ElectronDialog.ElectronDialog["Service"],
+            ),
+            Layer.succeed(
               ElectronShell.ElectronShell,
               {} as ElectronShell.ElectronShell["Service"],
             ),
@@ -233,6 +242,84 @@ it.effect("installs the build the update action downloaded, not the one it offer
   ).pipe(Effect.provide(DesktopState.layer)),
 );
 
+it.effect("shows the manual update notice when the download cannot install", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const notice = yield* Deferred.make<Electron.MessageBoxOptions>();
+      const shown = yield* Deferred.make<void>();
+      let navigate: ((event: { preventDefault: () => void }, url: string) => void) | undefined;
+      const recovery = {
+        isDestroyed: () => false,
+        loadURL: () => Promise.resolve(),
+        once: () => {},
+        webContents: {
+          setWindowOpenHandler: () => {},
+          on: (_event: string, listener: typeof navigate) => {
+            navigate = listener;
+            Deferred.doneUnsafe(shown, Effect.void);
+          },
+        },
+      } as unknown as Electron.BrowserWindow;
+      const offered = updateState({ status: "available", availableVersion: "0.1.4" });
+      const message =
+        "This Mac build can't install updates by itself. Download R4Code 0.1.4 from https://example.invalid and replace the app.";
+      const state = yield* DesktopState.DesktopState;
+      yield* listen.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            FileSystem.layerNoop({ readFileString: () => Effect.succeed("0.1.3") }),
+            Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+              appVersion: "0.1.3",
+              stateDir: "/task/state",
+              logDir: "/task/logs",
+              path: { join: (...parts: string[]) => parts.join("/") },
+            } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]),
+            Layer.succeed(ElectronApp.ElectronApp, {
+              on: () => Effect.void,
+            } as unknown as ElectronApp.ElectronApp["Service"]),
+            Layer.succeed(ElectronDialog.ElectronDialog, {
+              showMessageBox: (options: Electron.MessageBoxOptions) =>
+                Deferred.succeed(notice, options).pipe(
+                  Effect.as({ response: 0, checkboxChecked: false }),
+                ),
+            } as unknown as ElectronDialog.ElectronDialog["Service"]),
+            Layer.succeed(
+              ElectronShell.ElectronShell,
+              {} as ElectronShell.ElectronShell["Service"],
+            ),
+            Layer.succeed(ElectronTheme.ElectronTheme, {
+              shouldUseDarkColors: Effect.succeed(false),
+            } as ElectronTheme.ElectronTheme["Service"]),
+            Layer.succeed(ElectronWindow.ElectronWindow, {
+              main: Effect.succeedNone,
+              create: () => Effect.succeed(recovery),
+            } as unknown as ElectronWindow.ElectronWindow["Service"]),
+            Layer.succeed(DesktopUpdates.DesktopUpdates, {
+              subscribe: Effect.succeed({ latest: offered, changes: Stream.empty }),
+              check: () => Effect.void,
+              getState: Effect.succeed(offered),
+              download: Effect.succeed({
+                accepted: true,
+                completed: false,
+                state: { ...offered, message },
+              }),
+            } as unknown as DesktopUpdates.DesktopUpdates["Service"]),
+          ),
+        ),
+      );
+      yield* SubscriptionRef.set(state.primaryBackendStartup, {
+        _tag: "Failing",
+        reason: "Server failed before readiness",
+        managedPolicy: false,
+        output: "Failure details",
+      });
+      yield* Deferred.await(shown);
+      navigate!({ preventDefault: () => {} }, "https://startup-recovery.invalid/update");
+      expect((yield* Deferred.await(notice)).message).toBe(message);
+    }),
+  ).pipe(Effect.provide(DesktopState.layer)),
+);
+
 it.effect("opens this distribution's releases page", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -266,6 +353,10 @@ it.effect("opens this distribution's releases page", () =>
             Layer.succeed(ElectronApp.ElectronApp, {
               on: () => Effect.void,
             } as unknown as ElectronApp.ElectronApp["Service"]),
+            Layer.succeed(
+              ElectronDialog.ElectronDialog,
+              {} as ElectronDialog.ElectronDialog["Service"],
+            ),
             Layer.succeed(ElectronShell.ElectronShell, {
               openExternal: (url: string) => Deferred.succeed(opened, url),
             } as unknown as ElectronShell.ElectronShell["Service"]),

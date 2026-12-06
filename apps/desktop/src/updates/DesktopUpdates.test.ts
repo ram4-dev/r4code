@@ -803,7 +803,9 @@ describe("DesktopUpdates under a managed policy", () => {
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
+});
 
+describe("DesktopUpdates install route by platform", () => {
   const offeringNextRelease = (options: {
     platform: NodeJS.Platform;
     env?: Record<string, string>;

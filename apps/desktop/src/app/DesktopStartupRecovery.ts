@@ -11,6 +11,7 @@ import type * as Electron from "electron";
 import { msg } from "gt-i18n";
 
 import * as ElectronApp from "../electron/ElectronApp.ts";
+import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
@@ -162,6 +163,7 @@ export const listen: Effect.Effect<
   | DesktopUpdates.DesktopUpdates
   | DesktopEnvironment.DesktopEnvironment
   | ElectronApp.ElectronApp
+  | ElectronDialog.ElectronDialog
   | ElectronShell.ElectronShell
   | ElectronTheme.ElectronTheme
   | ElectronWindow.ElectronWindow
@@ -172,6 +174,7 @@ export const listen: Effect.Effect<
   const updates = yield* DesktopUpdates.DesktopUpdates;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const electronApp = yield* ElectronApp.ElectronApp;
+  const electronDialog = yield* ElectronDialog.ElectronDialog;
   const electronShell = yield* ElectronShell.ElectronShell;
   const electronTheme = yield* ElectronTheme.ElectronTheme;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
@@ -232,7 +235,17 @@ export const listen: Effect.Effect<
         if (downloadedVersion === null) {
           // The download re-checks first, so it can fetch a newer build than the one offered.
           const download = yield* updates.download;
-          if (!download.completed) return;
+          if (!download.completed) {
+            const message = download.state.message;
+            if (message !== null) {
+              const window = yield* Ref.get(windowRef);
+              yield* electronDialog.showMessageBox(
+                { type: "info", message, buttons: [m(msg("OK"))] },
+                Option.getOrUndefined(window),
+              );
+            }
+            return;
+          }
           downloadedVersion = download.state.downloadedVersion;
         }
         if (downloadedVersion === null) return;

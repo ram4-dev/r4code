@@ -9,4 +9,4 @@ Tamaño: completo (complexity:high). Coordinador Opus; subagentes según perfil 
 
 Contexto: el commit `b0b4bb2ea` (wip de Codex, 418 archivos) está sin revisar; el research lo describe y el diseño decide qué se conserva.
 
-Próximo paso: research (01 preguntas, 02 síntesis).
+Próximo paso: architect en modo discusión.

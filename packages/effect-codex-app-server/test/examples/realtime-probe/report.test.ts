@@ -21,6 +21,11 @@ describe("sanitizeMessage", () => {
     ["jwt", "token eyJhbGciOi.eyJzdWIi.sig-_x expired", "token <redacted> expired"],
     ["request id", "see req_abc123 for details", "see <redacted> for details"],
     [
+      "realtime id",
+      "rtc_mock123 and call_A1 and sess_9Zx and thread_B2 and resp_77",
+      "<redacted> and <redacted> and <redacted> and <redacted> and <redacted>",
+    ],
+    [
       "uuid",
       "thread not found: 0199a2b4-1c2d-7e3f-8a9b-0c1d2e3f4a5b",
       "thread not found: <redacted>",
@@ -28,6 +33,7 @@ describe("sanitizeMessage", () => {
     ["email", "account owner@example.com has no plan", "account <redacted> has no plan"],
     ["cf-ray header", "blocked cf-ray: 8f00test-EZE upstream", "blocked <redacted> upstream"],
     ["linux path", "cannot read /home/someone/.codex/auth.json", "cannot read <redacted>"],
+    ["mac path", "cannot read /Users/someone/r4code-v1/codex-home", "cannot read <redacted>"],
   ])("redacts a %s", (_label, raw, expected) => {
     expect(sanitizeMessage(raw)).toBe(expected);
   });

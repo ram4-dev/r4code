@@ -113,6 +113,12 @@ const resolveTarget = Effect.fn("RealtimeProbe.resolveTarget")(function* (option
   if (!fromRepo.startsWith("..") && !path.isAbsolute(fromRepo)) {
     return yield* new ProbeUsageError({ message: "--out tiene que quedar fuera del repo" });
   }
+  const outInfo = yield* fs.stat(out).pipe(Effect.option);
+  if (Option.isSome(outInfo) && outInfo.value.type === "Directory") {
+    return yield* new ProbeUsageError({
+      message: `--out tiene que ser un archivo, no una carpeta: ${out}`,
+    });
+  }
   const outDir = path.dirname(out);
   if (Result.isFailure(yield* fs.access(outDir, { writable: true }).pipe(Effect.result))) {
     return yield* new ProbeUsageError({
@@ -623,7 +629,8 @@ export const runProbe = Effect.fn("RealtimeProbe.run")(function* (options: Probe
             HttpServerResponse.text(pageHtml, { contentType: "text/html; charset=utf-8" }),
           ),
         ),
-        HttpRouter.add("POST", "/offer", handleOffer),
+        // A closed tab must not cut a claimed negotiation short: the hangup awaits `offerHandled`.
+        HttpRouter.add("POST", "/offer", handleOffer, { uninterruptible: true }),
         HttpRouter.add("POST", "/events", handleEvents),
         HttpRouter.add("POST", "/hangup", handleHangup),
       ),

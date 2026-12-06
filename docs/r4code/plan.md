@@ -1,6 +1,6 @@
 # Diseño de R4Code
 
-**Estado:** propuesta para revisión, previa a publicar issues. La base local incorpora el historial de T3 en `797fc4471c1c` y el commit inicial de R4Code. El paquete pstack proviene de [ram4-dev/pstack, cfe7e1b](https://github.com/ram4-dev/pstack/tree/cfe7e1b6130c680b41867eedf64eb6e44c6ac67d/pstack). Las skills se descubren desde el proyecto. Su [guía de diseño](../../tooling/pstack/docs/guide/04-design.md) y el [playbook por fases](../../tooling/pstack/skills/poteto-mode/playbooks/multi-phase-plan.md) guían las entregas.
+**Estado:** diseño general aprobado. Las 16 entregas están abiertas en el [backlog de R4Code](https://github.com/ram4-dev/r4code/issues). La base local incorpora el historial de T3 en `797fc4471c1c` y el commit inicial de R4Code. El paquete pstack proviene de [ram4-dev/pstack, cfe7e1b](https://github.com/ram4-dev/pstack/tree/cfe7e1b6130c680b41867eedf64eb6e44c6ac67d/pstack). Las skills se descubren desde el proyecto. Su [guía de diseño](../../tooling/pstack/docs/guide/04-design.md) y el [playbook por fases](../../tooling/pstack/skills/poteto-mode/playbooks/multi-phase-plan.md) guían las entregas.
 
 ## Qué debería poder hacer Ramiro
 
@@ -8,25 +8,25 @@ Desde la Mac elegís un proyecto alojado en tu servidor. Un PR de GitHub inicia 
 
 ## Etapas y dependencias
 
-Los identificadores son locales al plan. Cada fila define una futura unidad de entrega o investigación. La columna «base» indica qué debe estar verificado antes de integrar el cambio. Los prototipos V1, G1 y D1 pueden empezar por separado desde el fork auditado, con estado aislado. Cada uno termina con una decisión escrita de capacidad, aunque el proveedor no ofrezca la operación.
+Los identificadores enlazan a las issues de implementación o investigación del fork. La columna «base» indica qué debe estar verificado antes de integrar el cambio. Los prototipos V1, G1 y D1 pueden empezar por separado desde el fork auditado, con estado aislado. Cada uno termina con una decisión escrita de capacidad, aunque el proveedor no ofrezca la operación.
 
 | ID | Entrega | Base | Resultado verificable |
 |---|---|---|---|
-| F1 | Identidad de distribución y entorno de ensayo | fork | Instalación paralela a T3 con datos y actualizador propios |
-| V1 | Ensayo de voz de Codex en el thread existente | fork | Llamada real, interrupción y continuación por texto |
-| G1 / D1 | Dos ensayos independientes de proxy, uno por proveedor | fork | Identidad, ida y vuelta, alcance de historial y soporte de llamada documentados por cuenta |
-| H1 | Host predeterminado por proyecto | F1 | Un segundo cliente observa trabajo durante la suspensión real de la Mac |
-| A1 | Actores y acceso por proyecto | F1 | Dos usuarios y un agente tienen permisos comprobables en el servidor |
-| B1 | Board y menciones | H1, A1 | Humanos coordinan con agentes sin duplicar entregas |
-| Q1 | Decisiones asíncronas | H1, A1 | Dos clientes ven la misma pregunta mientras avanza un trabajo independiente |
-| W1 | Automatización de GitHub | H1, A1 | Un PR obtiene una revisión del SHA vigente y un fallo genera una única issue |
-| N1 | Respuesta desde el notch | Q1 | Una respuesta en macOS cierra la misma decisión en web |
-| V2 | Llamada nativa desde R4Code | V1, H1, A1 | Audio bidireccional con el proveedor desde un thread autorizado |
-| V3 | Voz de un proveedor sobre otro harness | V2 | El mismo cliente conversa mientras el harness de texto ejecuta |
-| T1 | Bots propios por proyecto | A1, B1 | Crear, invocar, pausar y revocar un bot con permisos acotados |
-| P1 | Chat proxy nativo para el primer proveedor viable | G1 o D1, H1, A1 | Un mensaje llega al bot real y su respuesta literal aparece en R4Code |
-| P2 | Segundo proveedor y paridad por capacidad | P1 y ensayo del proveedor | La UI muestra lo que esa cuenta puede hacer y dónde se conserva la conversación |
-| R1 | Recorrido integrado y distribución | entregas habilitadas | Un usuario completa el recorrido y recupera el proyecto tras una desconexión |
+| [F1](https://github.com/ram4-dev/r4code/issues/1) | Identidad de distribución y entorno de ensayo | fork | Instalación paralela a T3 con datos y actualizador propios |
+| [V1](https://github.com/ram4-dev/r4code/issues/2) | Ensayo de voz de Codex en el thread existente | fork | Llamada real, interrupción y continuación por texto |
+| [G1](https://github.com/ram4-dev/r4code/issues/3) / [D1](https://github.com/ram4-dev/r4code/issues/4) | Dos ensayos independientes de proxy, uno por proveedor | fork | Identidad, ida y vuelta, alcance de historial y soporte de llamada documentados por cuenta |
+| [H1](https://github.com/ram4-dev/r4code/issues/5) | Host predeterminado por proyecto | F1 | Un segundo cliente observa trabajo durante la suspensión real de la Mac |
+| [A1](https://github.com/ram4-dev/r4code/issues/6) | Actores y acceso por proyecto | F1 | Dos usuarios y un agente tienen permisos comprobables en el servidor |
+| [B1](https://github.com/ram4-dev/r4code/issues/7) | Board y menciones | H1, A1 | Humanos coordinan con agentes sin duplicar entregas |
+| [Q1](https://github.com/ram4-dev/r4code/issues/8) | Decisiones asíncronas | H1, A1 | Dos clientes ven la misma pregunta mientras avanza un trabajo independiente |
+| [W1](https://github.com/ram4-dev/r4code/issues/9) | Automatización de GitHub | H1, A1 | Un PR obtiene una revisión del SHA vigente y un fallo genera una única issue |
+| [N1](https://github.com/ram4-dev/r4code/issues/10) | Respuesta desde el notch | Q1 | Una respuesta en macOS cierra la misma decisión en web |
+| [V2](https://github.com/ram4-dev/r4code/issues/11) | Llamada nativa desde R4Code | V1, H1, A1 | Audio bidireccional con el proveedor desde un thread autorizado |
+| [V3](https://github.com/ram4-dev/r4code/issues/12) | Voz de un proveedor sobre otro harness | V2 | El mismo cliente conversa mientras el harness de texto ejecuta |
+| [T1](https://github.com/ram4-dev/r4code/issues/13) | Bots propios por proyecto | A1, B1 | Crear, invocar, pausar y revocar un bot con permisos acotados |
+| [P1](https://github.com/ram4-dev/r4code/issues/14) | Chat proxy nativo para el primer proveedor viable | G1 o D1, H1, A1 | Un mensaje llega al bot real y su respuesta literal aparece en R4Code |
+| [P2](https://github.com/ram4-dev/r4code/issues/15) | Segundo proveedor y paridad por capacidad | P1 y ensayo del proveedor | La UI muestra lo que esa cuenta puede hacer y dónde se conserva la conversación |
+| [R1](https://github.com/ram4-dev/r4code/issues/16) | Recorrido integrado y distribución | entregas habilitadas | Un usuario completa el recorrido y recupera el proyecto tras una desconexión |
 
 ## Límites de arquitectura
 
@@ -130,9 +130,9 @@ En cada entrega marcar cinco casillas: dependencia verificada, alcance de archiv
 - [ ] Desde el servidor desplegable ejecutar PR → revisión → mención → pregunta → respuesta en otro dispositivo. Reiniciar, reconectar, comprobar visibilidad, actividad y estado de la decisión. Ejecutar el recorrido de voz y la prueba por bot en sus cuentas de ensayo.
 - [ ] Por cambio correr unitarias e integración afectadas, typecheck, lint, build y E2E por la entrada desplegable. Para UI, evidencia en el cliente real y revisión de Ramiro antes de merge. Medir sobre la misma carga que en trunk, con p95 y tasa de error. Documentar migración, restauración desde backup, revocación, desactivación por capacidad y vuelta a la última versión compatible. [Runbook](../operations/00_development.md) · [Pruebas de T3](../internals/15_testing.md)
 
-## Paso siguiente: convertir el plan en issues
+## Seguimiento en GitHub
 
-Al aprobar el diseño, abrir en el fork una issue por identificador de entrega. G1/D1, V2/V3 y P1/P2 tendrán issues separadas. Cada issue referenciará dependencias, módulos, contrato, permiso, estados visibles, escenario E2E y evidencia que permite cerrarla. Las investigaciones se cierran con una matriz de capacidad y una decisión. Una prueba fallida conserva bloqueado el entregable de producto que depende de ella. Las estimaciones para voz, notch y proxies se asignan después del ensayo correspondiente.
+Cada entrega tiene una issue con su alcance, módulos, permisos, dependencias y evidencia de cierre. Las relaciones obligatorias figuran como bloqueos en GitHub. Para P1 alcanza con un ensayo de proveedor viable. P2 requiere el ensayo del proveedor restante. En R1 se agregan las pruebas de las capacidades incluidas en el release. Las investigaciones registran el resultado por capacidad y las limitaciones observadas antes de habilitar el trabajo de producto.
 
 ## Decisiones de la revisión con Codex
 

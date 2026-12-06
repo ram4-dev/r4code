@@ -155,3 +155,9 @@ Read the matching doc before changing code in that area; code review enforces th
 - No continuously repainting animations; they peg the GPU on high-refresh displays.
 - Security matters, but do not over-index on dev-mode or maintainer-only features. Read [SECURITY.md](SECURITY.md) before auditing or triaging reports.
 - If a rule here fights the task in front of you, say so loudly and get a human sign-off before breaking it.
+
+## Desarrollo de R4Code con pstack
+
+Para cambios propios de R4Code, seguir el playbook de `.agents/skills/poteto-mode`. Para planes por etapas usar `playbooks/multi-phase-plan.md`. El diseño de producto y las pruebas de aceptación están en [el plan del fork](docs/r4code/plan.md).
+
+En este proyecto usar exclusivamente el proveedor Codex para todos los roles de pstack. Esta selección local tiene precedencia sobre los modelos de ejemplo de las skills y las preferencias de Cursor del usuario. Para arquitectura, revisión, rendimiento y problemas complejos usar `gpt-6.2-astra`; para implementación acotada y exploración usar `gpt-6.2-sol`. Usar razonamiento `high` para subagentes. Arena e Interrogate pueden combinar Astra y Sol en intentos independientes. Omitir el juez externo que Arena reserva a otro proveedor y documentarlo. Si falta un modelo, usar el otro modelo Codex disponible con el mismo esfuerzo; si falta el proveedor, informar el bloqueo. Esta regla gobierna el desarrollo del fork. Los proveedores de voz, harnesses y bots disponibles en el producto se definen en sus respectivos contratos.

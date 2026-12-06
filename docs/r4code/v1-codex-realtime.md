@@ -1,6 +1,6 @@
 # V1 · Decisión de capacidad: voz realtime de Codex
 
-**Estado:** plano de control probado sin credenciales. La llamada real queda `pendiente del dueño`: cada fila pendiente indica el campo del reporte que la completa. El reporte se publica en la [issue #2](https://github.com/ram4-dev/r4code/issues/2). Las decisiones numeradas citan la [discusión de diseño][diseño].
+**Estado:** plano de control probado sin credenciales. La llamada real queda `pendiente del dueño`: cada fila pendiente indica el campo del reporte que la completa. El reporte se publica en la [issue #2](https://github.com/ram4-dev/r4code/issues/2). Las filas probadas manejan `codex app-server` 0.174.0 por stdio, con el entorno sin credenciales de la tabla siguiente.
 
 ## Entorno
 
@@ -15,27 +15,27 @@ El dueño del fork autorizó por escrito el 2026-12-06 usar su cuenta personal d
 
 ## Matriz
 
-| #   | Capacidad                                                                    | Transporte | Cuenta   | Estado                                | Evidencia o campo que lo llena                             |
-| --- | ---------------------------------------------------------------------------- | ---------- | -------- | ------------------------------------- | ---------------------------------------------------------- |
-| 1   | `initialize` sin `experimentalApi` rechaza `thread/realtime/*` (`-32600`)    | —          | ninguna  | probado                               | prototipo, decisión 1                                      |
-| 2   | `start` responde `{}` siempre; el resultado llega por notificación           | ambos      | ninguna  | probado                               | decisión 2                                                 |
-| 3   | Thread inexistente: `-32600 thread not found` síncrono                       | —          | ninguna  | probado                               | decisión 2                                                 |
-| 4   | Websocket sin API key: `requires API key auth`, sin tocar red                | websocket  | ninguna  | probado, `blocked`                    | decisión 3; `--mock ok` (CA-3)                             |
-| 5   | Websocket con la cuenta del dueño                                            | websocket  | personal | pendiente del dueño                   | `attempts[websocket].outcome/message`                      |
-| 6   | `POST /realtime/calls` sin auth: `401` de `api.openai.com`                   | webrtc     | ninguna  | probado                               | decisión 4                                                 |
-| 7   | `POST /realtime/calls` (SDP) con la cuenta del dueño                         | webrtc     | personal | pendiente del dueño                   | `attempts[webrtc].outcome/startToSdpMs/message`, `account` |
-| 8   | Sideband contra mock: `stop` → `ended`/`requested`; caída → `failed`/`error` | webrtc     | ninguna  | probado                               | decisión 5; `--mock ok`                                    |
-| 9   | Sideband real                                                                | webrtc     | personal | pendiente del dueño                   | `attempts[webrtc].sessionOutcome/closedReason`             |
-| 10  | Versión: `v2` rechazada en webrtc, default `v1`                              | webrtc     | ninguna  | probado                               | decisión 6; `negotiatedVersion`                            |
-| 11  | Oferta de Chromium: una `m=audio`, opus/48000                                | webrtc     | ninguna  | probado headless                      | decisiones 8–9; `offerAudioSections`                       |
-| 12  | Media bidireccional real                                                     | webrtc     | personal | pendiente del dueño                   | `verdicts.speak`                                           |
-| 13  | Fin de habla → primer audio                                                  | webrtc     | personal | pendiente del dueño                   | `measurements.endOfSpeechSummary`                          |
-| 14  | Interrupción → silencio                                                      | webrtc     | personal | pendiente del dueño                   | `measurements.bargeInSummary`                              |
-| 15  | Tarea con herramienta durante la llamada                                     | webrtc     | personal | pendiente del dueño                   | `continuity.toolTurnDuringCall/toolItemTypes`              |
-| 16  | Colgar                                                                       | webrtc     | personal | mock `pass`; real pendiente del dueño | `verdicts.hangup`                                          |
-| 17  | Seguir escribiendo en el mismo thread                                        | —          | personal | pendiente del dueño                   | `continuity.textTurnAfterHangup`                           |
-| 18  | Ítems de transcripción persistidos en el thread                              | —          | personal | pendiente del dueño                   | `continuity.transcriptItemsInThread/threadItemTypes`       |
-| 19  | Plan de la cuenta que habilita la voz                                        | —          | personal | pendiente del dueño                   | `account.planType` + `verdicts.negotiate`                  |
+| #   | Capacidad                                                                                   | Transporte | Cuenta   | Estado                                | Evidencia o campo que lo llena                                                                                                                                                                                          |
+| --- | ------------------------------------------------------------------------------------------- | ---------- | -------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | `initialize` sin `experimentalApi` rechaza `thread/realtime/*` (`-32600`)                   | —          | ninguna  | probado                               | sin la capacidad, `start`, `stop` y `listVoices` responden `-32600 … requires experimentalApi capability`                                                                                                               |
+| 2   | `start` responde `{}` siempre; el resultado llega por notificación                          | ambos      | ninguna  | probado                               | responde `{}` aun cuando falla; después llegan `started` + `sdp` o `realtime/error`                                                                                                                                     |
+| 3   | Thread inexistente: `-32600 thread not found` síncrono                                      | —          | ninguna  | probado                               | `start` con un `threadId` que no existe responde `-32600 "thread not found: <id>"`                                                                                                                                      |
+| 4   | Websocket sin API key: `requires API key auth`, sin tocar red                               | websocket  | ninguna  | probado, `blocked`                    | `start` con y sin `transport: websocket` da `realtime/error "realtime conversation requires API key auth"`; `--mock ok` lo registra                                                                                     |
+| 5   | Websocket con la cuenta del dueño                                                           | websocket  | personal | pendiente del dueño                   | `attempts[websocket].outcome/message`                                                                                                                                                                                   |
+| 6   | `POST /realtime/calls` sin auth: `401` de `api.openai.com`                                  | webrtc     | ninguna  | probado                               | el app-server envía `POST /v1/realtime/calls?intent=quicksilver&architecture=avas` con `sdp` y `session` multipart; llega `realtime/error` con `401 … You didn't provide an API key` y ningún `closed`                  |
+| 7   | `POST /realtime/calls` (SDP) con la cuenta del dueño                                        | webrtc     | personal | pendiente del dueño                   | `attempts[webrtc].outcome/startToSdpMs/message`, `account`                                                                                                                                                              |
+| 8   | Sideband contra mock: `stop` → `ended`/`requested`; caída tras `started` → `failed`/`error` | webrtc     | ninguna  | probado                               | `--mock ok`: `stop` da `realtimeSessionClosed{outcome:"ended"}` y `closed{reason:"requested"}`. Con un mock que corta el sideband tras `started` llegan `realtime/error`, `outcome:"failed"` y `closed{reason:"error"}` |
+| 9   | Sideband real                                                                               | webrtc     | personal | pendiente del dueño                   | `attempts[webrtc].sessionOutcome/closedReason`                                                                                                                                                                          |
+| 10  | Versión: `v2` rechazada en webrtc, default `v1`                                             | webrtc     | ninguna  | probado                               | `version: "v2"` da `realtime/error "AVAS realtime calls require realtime v1 or v3"`; el default emite `started{version:"v1"}`; `negotiatedVersion`                                                                      |
+| 11  | Oferta de Chromium: una `m=audio`, opus/48000                                               | webrtc     | ninguna  | probado headless                      | Chromium con dispositivos falsos ofrece opus/48000 y el app-server la reenvía intacta al mock; `addTrack` más una transceiver `recvonly` producía dos `m=audio`; `offerAudioSections`                                   |
+| 12  | Media bidireccional real                                                                    | webrtc     | personal | pendiente del dueño                   | `verdicts.speak`                                                                                                                                                                                                        |
+| 13  | Fin de habla → primer audio                                                                 | webrtc     | personal | pendiente del dueño                   | `measurements.endOfSpeechSummary`                                                                                                                                                                                       |
+| 14  | Interrupción → silencio                                                                     | webrtc     | personal | pendiente del dueño                   | `measurements.bargeInSummary`                                                                                                                                                                                           |
+| 15  | Tarea con herramienta durante la llamada                                                    | webrtc     | personal | pendiente del dueño                   | `continuity.toolTurnDuringCall/toolItemTypes`                                                                                                                                                                           |
+| 16  | Colgar                                                                                      | webrtc     | personal | mock `pass`; real pendiente del dueño | `verdicts.hangup`                                                                                                                                                                                                       |
+| 17  | Seguir escribiendo en el mismo thread                                                       | —          | personal | pendiente del dueño                   | `continuity.textTurnAfterHangup`                                                                                                                                                                                        |
+| 18  | Ítems de transcripción persistidos en el thread                                             | —          | personal | pendiente del dueño                   | `continuity.transcriptItemsInThread/threadItemTypes`                                                                                                                                                                    |
+| 19  | Plan de la cuenta que habilita la voz                                                       | —          | personal | pendiente del dueño                   | `account.planType` + `verdicts.negotiate`                                                                                                                                                                               |
 
 ## Veredicto por operación
 
@@ -67,7 +67,9 @@ Si la negociación falla por acceso, se registra por cuenta y versión: `account
 ## Reglas de protocolo para V2
 
 - `initialize` envía `experimentalApi: true`.
-- La respuesta de `thread/realtime/start` no confirma nada: esperar `started` + `sdp`, o `error` + `closed`.
+- La respuesta de `thread/realtime/start` no confirma nada: esperar `started` + `sdp`, o `error`.
+- Cuando `/realtime/calls` rechaza la llamada, 0.174.0 envía `thread/realtime/error` y ningún `thread/realtime/closed`. Para el cliente, `error` es terminal; un `closed` posterior sólo aparece si el cliente llama a `stop` (`reason: "requested"`).
+- Si el sideband cae después de `started`, llegan `error`, `realtimeSessionClosed{outcome:"failed"}` y `closed{reason:"error"}`.
 - Websocket exige API key. Con una cuenta ChatGPT el camino es webrtc.
 - Webrtc negocia `v1` por defecto y rechaza `v2`.
 - La página usa una sola transceiver `sendrecv`: `addTrack(mic)` sin otra transceiver de recepción.
@@ -76,7 +78,32 @@ Si la negociación falla por acceso, se registra por cuenta y versión: `account
 
 ## Cómo repetir
 
-El probe vive en [`realtime-probe/main.ts`](../../packages/effect-codex-app-server/test/examples/realtime-probe/main.ts) y corre con `vp run probe:realtime` desde `packages/effect-codex-app-server`. El guion de la corrida real está en el [procedimiento del dueño][procedimiento]. V2 repite el mismo guion para comparar p95.
+El probe vive en [`realtime-probe/main.ts`](../../packages/effect-codex-app-server/test/examples/realtime-probe/main.ts) y corre con `vp run probe:realtime` desde `packages/effect-codex-app-server`. V2 repite la corrida del dueño para comparar p95.
 
-[diseño]: ../../.humanlayer/tasks/issue-2-codex-realtime-probe/03-design-discussion-codex-realtime.md#decisiones-tomadas
-[procedimiento]: ../../.humanlayer/tasks/issue-2-codex-realtime-probe/05-spec-tecnica.md#procedimiento-del-dueño
+## Corrida del dueño
+
+En la Mac, con Chrome, parlantes (no auriculares) y un checkout de la rama con `pnpm install` hecho.
+
+```sh
+# 1. Codex fijado en un prefijo propio
+mkdir -p ~/r4code-v1/codex-home
+npm install --prefix ~/r4code-v1/codex @openai/codex@0.174.0
+~/r4code-v1/codex/node_modules/.bin/codex --version          # codex-cli 0.174.0
+
+# 2. Login en el CODEX_HOME del ensayo (nunca ~/.codex)
+CODEX_HOME=~/r4code-v1/codex-home ~/r4code-v1/codex/node_modules/.bin/codex login
+
+# 3. Probe
+cd <checkout>/packages/effect-codex-app-server
+pnpm exec vp run probe:realtime --codex-home ~/r4code-v1/codex-home \
+  --codex-bin ~/r4code-v1/codex/node_modules/.bin/codex --out ~/r4code-v1/report.json
+```
+
+4. Abrir en Chrome la URL `http://127.0.0.1:<puerto>/` que imprime el probe y permitir el micrófono.
+5. Con «Siguiente ronda»: 5 `ask` (pregunta corta, esperar la respuesta completa), 3 `barge-in` (pedir algo largo, p. ej. «contame en detalle la historia de Unix», y hablar encima apenas empiece) y 1 `tool-task` («listá los archivos de esta carpeta», esperar la respuesta). Después, «Colgar».
+6. Esperar «Reporte escrito» en la página y el resumen en la terminal. Si la negociación falla, seguir igual con 7–9: es un resultado válido.
+7. Revisar el reporte. Este comando no debe imprimir nada:
+   `grep -nE 'v=0|a=fingerprint|a=candidate|sk-|Bearer|eyJ|@|/Users/' ~/r4code-v1/report.json`
+8. Publicar en la issue #2:
+   `{ printf '```json\n'; cat ~/r4code-v1/report.json; printf '\n```\n'; } | gh issue comment 2 --repo ram4-dev/r4code --body-file -`
+9. Limpiar: `CODEX_HOME=~/r4code-v1/codex-home ~/r4code-v1/codex/node_modules/.bin/codex logout`. Conservar `~/r4code-v1/codex-home` en la Mac, sin adjuntarlo ni commitearlo.

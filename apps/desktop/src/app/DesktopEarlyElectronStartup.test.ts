@@ -1,10 +1,12 @@
 // @effect-diagnostics nodeBuiltinImport:off - tests use POSIX path joining to match the Linux startup boundary.
 import * as NodePath from "node:path";
 import { assert, describe, it } from "@effect/vitest";
+import { Distribution } from "@t3tools/shared/distribution";
 
 import {
   restoreEarlyLinuxDeviceScaleFactor,
   resolveEarlyLinuxPasswordStorePreference,
+  resolveLinuxDesktopEntryName,
   resolveLinuxDisableFeaturesSwitch,
 } from "./DesktopEarlyElectronStartup.ts";
 
@@ -13,16 +15,24 @@ describe("DesktopEarlyElectronStartup", () => {
 
   it("reads the persisted linux password-store preference before Electron is ready", () => {
     const preference = resolveEarlyLinuxPasswordStorePreference({
-      env: { T3CODE_HOME: "/home/user/.t3-test" },
+      env: { T3CODE_HOME: "/home/user/.t3", [Distribution.env.home]: "/home/user/.r4-test" },
       homeDirectory: "/home/user",
       joinPath,
       readFileString: (path) => {
-        assert.equal(path, "/home/user/.t3-test/userdata/desktop-settings.json");
+        assert.equal(path, "/home/user/.r4-test/userdata/desktop-settings.json");
         return JSON.stringify({ linuxPasswordStore: "kwallet6" });
       },
     });
 
     assert.equal(preference, "kwallet6");
+  });
+
+  it("names its own desktop entry", () => {
+    assert.equal(resolveLinuxDesktopEntryName(false), `${Distribution.desktopEntryId}.desktop`);
+    assert.equal(
+      resolveLinuxDesktopEntryName(true),
+      `${Distribution.desktopEntryId}.Development.desktop`,
+    );
   });
 
   it("falls back to auto when the early settings document is missing or invalid", () => {
@@ -78,7 +88,7 @@ describe("DesktopEarlyElectronStartup", () => {
 
 describe("Linux device scale persistence failures", () => {
   const input = {
-    env: { T3CODE_HOME: "/isolated" },
+    env: { [Distribution.env.home]: "/isolated" },
     homeDirectory: "/home/user",
     joinPath: NodePath.posix.join,
   };

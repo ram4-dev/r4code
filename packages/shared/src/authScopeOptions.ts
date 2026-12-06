@@ -21,7 +21,11 @@ import {
 import { mFallback, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
-export const AUTH_SCOPE_OPTIONS = [
+export const AUTH_SCOPE_OPTIONS: ReadonlyArray<{
+  readonly scope: AuthGrantScope;
+  readonly title: string;
+  readonly description: string;
+}> = [
   {
     scope: AuthOrchestrationReadScope,
     title: msg("View environment"),
@@ -109,15 +113,7 @@ export const AUTH_SCOPE_OPTIONS = [
       "Set up or replace T3 Connect, including its trusted pairing credential issuer.",
     ),
   },
-] as const satisfies ReadonlyArray<{
-  readonly scope: AuthGrantScope | typeof AuthEnvironmentMaintainScope;
-  readonly title: string;
-  readonly description: string;
-}>;
-
-export const PAIRING_SCOPE_OPTIONS = AUTH_SCOPE_OPTIONS.filter(
-  (option) => option.scope !== AuthEnvironmentMaintainScope,
-);
+];
 
 /** Shown instead of the granted scopes while they are unknown, so every surface says the same thing. */
 export function sessionPermissionsUnavailableMessage(

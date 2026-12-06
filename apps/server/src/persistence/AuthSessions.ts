@@ -1,4 +1,3 @@
-import { installationScopes } from "../auth/installationOwner.ts";
 import * as Context from "effect/Context";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
@@ -189,7 +188,7 @@ function toAuthSessionRecord(row: typeof AuthSessionDbRow.Type): AuthSessionReco
   return {
     sessionId: row.sessionId,
     subject: row.subject,
-    scopes: installationScopes(row.subject, row.scopes),
+    scopes: row.scopes,
     method: row.method,
     client: {
       label: row.clientLabel,

@@ -1,4 +1,3 @@
-import { CLI_NAME } from "@t3tools/shared/distribution";
 import { enableCliCompileCache } from "./cliCompileCache.ts";
 
 // Packaged builds load this graph with require(esm): top-level await anywhere in it breaks them.
@@ -49,7 +48,7 @@ export async function runCliCommand() {
       import("effect/cli"),
       import("../package.json", { with: { type: "json" } }),
     ]);
-    Command.run(Command.make(CLI_NAME), { version: packageJson.default.version }).pipe(
+    Command.run(Command.make("t3"), { version: packageJson.default.version }).pipe(
       Effect.provide(NodeServices.layer),
       NodeRuntime.runMain,
     );

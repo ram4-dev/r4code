@@ -3,10 +3,6 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./distribution": {
-      "types": "./src/distribution.ts",
-      "import": "./src/distribution.ts"
-    },
     "./formatBytes": {
       "types": "./src/formatBytes.ts",
       "import": "./src/formatBytes.ts"

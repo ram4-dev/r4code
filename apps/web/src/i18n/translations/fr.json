@@ -1719,66 +1719,6 @@
       }
     ]
   ],
-  "aef5df95b3f3c660": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Serveurs MCP vérifiés ", ["count"], " fois"],
-        "other": ["Serveurs MCP vérifiés ", ["count"], " fois"]
-      }
-    ]
-  ],
-  "888e374f90f72c5c": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Tentative de vérification des serveurs MCP ", ["count"], " fois"],
-        "other": ["Tentative de vérification des serveurs MCP ", ["count"], " fois"]
-      }
-    ]
-  ],
-  "e9b9f9db57cc859f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["", ["count"], " serveur MCP configuré"],
-        "other": ["", ["count"], " serveurs MCP configurés"]
-      }
-    ]
-  ],
-  "f80b4b6d124f8863": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Tentative de configuration de ", ["count"], " serveur MCP"],
-        "other": ["Tentative de configuration de ", ["count"], " serveurs MCP"]
-      }
-    ]
-  ],
-  "b4bd920198f2446f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["", ["count"], " serveur MCP retiré"],
-        "other": ["", ["count"], " serveurs MCP retirés"]
-      }
-    ]
-  ],
-  "b9a1b086b2f18ed6": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Tentative de retrait de ", ["count"], " serveur MCP"],
-        "other": ["Tentative de retrait de ", ["count"], " serveurs MCP"]
-      }
-    ]
-  ],
   "615176df27d7c853": [
     [
       "count",
@@ -5399,48 +5339,6 @@
       }
     ]
   ],
-  "51963f5d0bd9ccdf": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "Serveurs MCP listés",
-        "declined": "Liste des serveurs MCP refusée",
-        "failed": "Impossible de lister les serveurs MCP",
-        "inProgress": "Liste des serveurs MCP en cours",
-        "other": "Liste des serveurs MCP en cours",
-        "stopped": "Liste des serveurs MCP arrêtée"
-      }
-    ]
-  ],
-  "e6cda34a73899236": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "Serveur MCP configuré",
-        "declined": "Configuration d'un serveur MCP refusée",
-        "failed": "Impossible de configurer un serveur MCP",
-        "inProgress": "Configuration d'un serveur MCP",
-        "other": "Configuration d'un serveur MCP",
-        "stopped": "Configuration d'un serveur MCP arrêtée"
-      }
-    ]
-  ],
-  "5ab61492f25b40ff": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "Serveur MCP retiré",
-        "declined": "Retrait d'un serveur MCP refusé",
-        "failed": "Impossible de retirer un serveur MCP",
-        "inProgress": "Retrait d'un serveur MCP",
-        "other": "Retrait d'un serveur MCP",
-        "stopped": "Retrait d'un serveur MCP arrêté"
-      }
-    ]
-  ],
   "18b653ce619754d2": [
     [
       "status",
@@ -5870,9 +5768,6 @@
   "4dd1e2dd1d52ded5": "Mettre à jour les préférences de l’environnement",
   "ed540e076c53684e": "Lire les thèmes",
   "d2adc348f98c2ee6": "Définir le thème",
-  "97c5edf5963a188d": "Lister les serveurs MCP",
-  "eb9a5eca00ab1289": "Configurer un serveur MCP",
-  "8c543c73a3b7c3f5": "Retirer un serveur MCP",
   "5d0073f8f89c6872": "Lancer un fil de projet",
   "4409a4deca3eda41": "Lister les projets",
   "f9e808763f69d497": "Lire un projet",
@@ -6242,7 +6137,7 @@
   "6d29eb163aa86dc7": ["Expire dans ", ["duration"]],
   "33097b99f6ffff3b": "Le fichier n’est pas disponible sur cet ordinateur.",
   "5e082ee6394012c0": "Impossible de faire glisser le fichier",
-  "2001190e99088b54": "Versions incompatibles. Essayez d’aligner le client et le serveur sur la même version de R4Code.",
+  "e053282fe38fdc95": "Versions incompatibles. Essayez d’aligner le client et le serveur sur la même version de T3 Code.",
   "5a9071da109c45cb": "Ce fichier de thème n’est pas un JSON valide.",
   "891e0ec4c7b45484": "Thème VS Code",
   "a7bcc4ed3e4e3383": "Ce thème VS Code n’a pas de couleur « editor.background » ; impossible d’en dériver une palette.",
@@ -6317,8 +6212,8 @@
   "71ef516a6e88d519": "Impossible de charger la clé de preuve DPoP.",
   "3f9563182b529c14": "Impossible de signer la preuve DPoP.",
   "ff1dd4ea3170126c": "Impossible de vérifier la disponibilité du client relais.",
-  "188e6232bc5c11a2": [
-    "R4Code ne peut pas installer automatiquement le client relais sur ",
+  "a70625f38285bc8f": [
+    "T3 Code ne peut pas installer automatiquement le client relais sur ",
     ["platform"],
     "-",
     ["arch"],
@@ -6640,11 +6535,10 @@
   "a3bf0c85c10be78d": "Les discussions annexes ne peuvent pas lancer de discussions annexes.",
   "809d0e3585ae77f9": "Les fils de sous-agents ne peuvent pas lancer de discussions annexes.",
   "2bf8fbd744403f7e": "Les discussions annexes ne sont pas encore prêtes. Réessayez dans un instant.",
-  "daff2eb7aa324b48": "Mettez à jour le serveur R4Code de cet environnement pour utiliser les discussions annexes.",
+  "d8eefaa63f4e7c6d": "Mettez à jour le serveur T3 Code de cet environnement pour utiliser les discussions annexes.",
   "04c97ae61f290b83": "Les discussions annexes sont disponibles après le premier message.",
   "48b6684ebd5e0190": "Disponible une fois le worktree du fil configuré.",
   "f8abce94738017ae": "Échec du compactage du contexte.",
-  "b5c3bd0f05b3cde3": "La discussion n’est pas prête à recevoir une saisie pour le moment.",
   "a4207f6bc2774754": [
     [
       "count",
@@ -6706,7 +6600,7 @@
   "7ad1ff3a368cfe88": "Nouveau fil dans...",
   "571ffaa4bc0b1432": "Nouveau fil sans projet",
   "9a9813c9ac981d18": "Trier un ticket",
-  "d0610d72b81b90c0": "Un agent examine un problème de R4Code et vous aide à ouvrir un ticket",
+  "e11e974339bb75ad": "Un agent examine un problème de T3 Code et vous aide à ouvrir un ticket",
   "f6386ab1adfc0f0a": "Rechercher dans le fil actuel",
   "0a11016604287688": "Rechercher dans la page du navigateur",
   "1e4799a24780496c": "Copier le lien du prompt",
@@ -6724,7 +6618,7 @@
   "5e80a98bcdfca4b7": "Ouvrir un dossier WSL",
   "62b66356b58cb841": "Ouvrir les pull requests",
   "6e63446be265174c": "Ouvrir les tickets",
-  "1282a2f1ddbb721d": "Utiliser R4Code dans une autre app (MCP)",
+  "c239ef746faef305": "Utiliser T3 Code dans une autre app (MCP)",
   "c4a57796810f295b": "Ouvrir les workflows",
   "cb786d50180baabf": "Ouvrir l’utilisation",
   "43bf8f748f083289": "Activer la zone de travail suivante",
@@ -7038,7 +6932,7 @@
   "2c7dd1701c1e4878": "Le fournisseur a enregistré le contenu du fichier sans diff.",
   "7af7238975f15a8f": "Chargement du code...",
   "0b9f7b7a24d4faf3": ["Machine, ", ["label"]],
-  "c3edec1ddeae5a71": "Environnement R4Code",
+  "6d1ddb14a32cd331": "Environnement T3 Code",
   "6f06b922ea9c03e7": "Machine absente de cette app",
   "ad68fc61081a248e": "VM cloud",
   "4d1054ac404cc03d": "Linux/WSL",
@@ -7371,9 +7265,9 @@
   "809d74fd98dd8b0f": "Basculer sur une branche de fonctionnalité et continuer",
   "cfb1a85746fe42a4": "Ajout de l’étoile…",
   "567b7f461cf778d0": "Merci pour l’étoile !",
-  "43105e5c9ead96cb": "Ça aide vraiment R4Code à grandir.",
+  "db949852ac5b4c41": "Ça aide vraiment T3 Code à grandir.",
   "3c5be802ccc64b05": "Ouvrir GitHub",
-  "827bd498ec9d066c": "Vous aimez R4Code ?",
+  "dd3a8796f47ecdb8": "Vous aimez T3 Code ?",
   "99020a2649fd8ba8": "Donnez-nous une étoile sur GitHub pour nous le faire savoir !",
   "0bd1b8f50cb4b363": "Mettre une étoile sur GitHub",
   "a9c009ddc444e832": "Ignorer",
@@ -7381,7 +7275,7 @@
   "ae659281075cedc6": "Aucun ordinateur connecté",
   "3ad17519c118edf8": "Rallumez-le ou connectez un autre ordinateur.",
   "1fa714c0c7855545": "Vos agents tournent sur votre ordinateur.",
-  "24ff30a955c07626": "Vos agents tournent sur votre ordinateur. Lancez d’abord R4Code dessus.",
+  "5ba39b13f1bfe4f5": "Vos agents tournent sur votre ordinateur. Lancez d’abord T3 Code dessus.",
   "0e2f68b7c6915c72": "Ouvrir Environnements",
   "6b4bbecf3df324fa": "Réessayer la connexion",
   "83be7aade7ff6360": "Connecté",
@@ -7391,19 +7285,19 @@
   "bc8ab792af1d656f": "Exécutez sur votre ordinateur :",
   "0ba14e4e920cfa00": "Ou téléchargez l’app desktop",
   "0e79b7a6508a6286": "Puis",
-  "2d0001814e520dbb": [
+  "363b9991fa23d36b": [
     "Ignorez l’installation si vous avez déjà ",
     {
       "t": "code",
       "i": 1,
-      "c": "r4code"
+      "c": "t3"
     },
     ". Si",
     " ",
     {
       "t": "code",
       "i": 2,
-      "c": "r4code"
+      "c": "t3"
     },
     " est introuvable après l’installation, ajoutez à votre PATH le dossier indiqué par l’installateur."
   ],
@@ -7729,7 +7623,7 @@
   "d71dae2d1974f886": ["Appuyez à nouveau sur ", ["shortcut"], " pour quitter"],
   "95edd468c7119d8f": "Impossible de rouvrir la vue",
   "158a785cabe10dda": "Panneau de l’espace de travail",
-  "4ff4a036fe1fe61a": "Les aperçus du navigateur ne sont disponibles que dans l’app desktop R4Code.",
+  "bd64f274f3a7c225": "Les aperçus du navigateur ne sont disponibles que dans l’app desktop T3 Code.",
   "0391227db64b87f9": "Les terminaux ne sont disponibles que depuis un fil de projet.",
   "102c7f0fb471514a": "Les fichiers ne sont disponibles que lorsqu’un projet est ouvert.",
   "f50dec606ae09c8d": "Le diff n’est disponible que pour les fils de serveur dans des dépôts Git.",
@@ -7839,36 +7733,36 @@
   "ec8df24926ead85a": ["Échec de la mise à jour de ", ["serverLabel"]],
   "29a18fcd5f9d57b0": [["serverLabel"], " mis à jour"],
   "4b827101f8a6eebf": ["App desktop relancée en version ", ["version"], "."],
-  "d9a026e328e413b8": ["Reconnecté sur r4code@", ["version"], "."],
+  "a3bb3a0a88263cca": ["Reconnecté sur t3@", ["version"], "."],
   "90d7f42565532a9d": "L’API Presse-papiers n’est pas disponible pour copier la commande de mise à jour.",
   "a44c52a5872e5f6a": "Impossible de copier la commande de mise à jour dans le presse-papiers.",
   "d301890d58e8e79d": "L’API Presse-papiers n’est pas disponible pour copier la commande de relance.",
   "2bf4d5fc40e2f0fa": "Impossible de copier la commande de relance dans le presse-papiers.",
-  "6b728f71d4f338a4": [
-    "Mettre à jour les apps desktop R4Code sur ",
+  "5212684812814585": [
+    "Mettre à jour les apps desktop T3 Code sur ",
     ["servers"],
     " ? Elles vont se fermer et se relancer sur ces machines."
   ],
   "4b615738deb70c94": "Tout mettre à jour",
   "fcd997c4fbc229c5": "Commande de mise à jour copiée",
   "8b21f11b7c0996f8": "Commande de relance copiée",
-  "3cb7c79c16f3d943": [
+  "9aebed060b7e8b35": [
     "Exécutez `",
     ["command"],
     "` sur ",
     ["serverLabel"],
-    ", puis redémarrez r4code avec vos options habituelles."
+    ", puis redémarrez t3 avec vos options habituelles."
   ],
-  "399ded22a390970c": [
-    "Arrêtez r4code sur ",
+  "966bdcf0e0beaf09": [
+    "Arrêtez t3 sur ",
     ["serverLabel"],
     ", puis relancez-le avec `",
     ["command"],
-    "` en utilisant la même sous-commande et les mêmes options. Cela ne met pas à jour une commande r4code installée."
+    "` en utilisant la même sous-commande et les mêmes options. Cela ne met pas à jour une commande t3 installée."
   ],
   "bb3c0629dd10fa7b": "Impossible de copier la commande de mise à jour",
-  "8e7d875258f90e3f": [
-    "Mettre à jour l’app desktop R4Code qui fait tourner ",
+  "1b9a7ec8537ef018": [
+    "Mettre à jour l’app desktop T3 Code qui fait tourner ",
     ["serverLabel"],
     " ? Elle va se fermer et se relancer sur cette machine."
   ],
@@ -8531,9 +8425,9 @@
   "d8b012879dd4aea8": ["Image jointe, ", ["name"], ", ", ["size"]],
   "c8cd74c7315ff2e9": ["Contexte indisponible, ", ["label"]],
   "37f1cbba3275d771": "Cette installation utilise la bonne architecture.",
-  "48a0682d1b491654": "Ce Mac est équipé d’Apple Silicon, mais R4Code exécute encore la version Intel sous Rosetta. Téléchargez la mise à jour disponible pour passer à la version native Apple Silicon.",
-  "7562654b0f2c2c54": "Ce Mac est équipé d’Apple Silicon, mais R4Code exécute encore la version Intel sous Rosetta. Redémarrez pour installer la version Apple Silicon téléchargée.",
-  "3e324f843f8f2a67": "Ce Mac est équipé d’Apple Silicon, mais R4Code exécute encore la version Intel sous Rosetta. La prochaine mise à jour de l’app la remplacera par la version native Apple Silicon.",
+  "0a9ab095e055f9f1": "Ce Mac est équipé d’Apple Silicon, mais T3 Code exécute encore la version Intel sous Rosetta. Téléchargez la mise à jour disponible pour passer à la version native Apple Silicon.",
+  "f7fa423b8e364a86": "Ce Mac est équipé d’Apple Silicon, mais T3 Code exécute encore la version Intel sous Rosetta. Redémarrez pour installer la version Apple Silicon téléchargée.",
+  "8f474b265b1c1c18": "Ce Mac est équipé d’Apple Silicon, mais T3 Code exécute encore la version Intel sous Rosetta. La prochaine mise à jour de l’app la remplacera par la version native Apple Silicon.",
   "58403ab5a809153d": [
     "La mise à jour ",
     ["version"],
@@ -8562,12 +8456,12 @@
   "da7dbb06eb0521bc": "À jour",
   "1d45e88138b4a837": "Mise à jour prête à être téléchargée",
   "f44a122983fb1952": "Mise à jour prête à être installée",
-  "c5d4ebc13848957d": [
+  "3ac5c5f3a546423a": [
     "Installer la mise à jour ",
     ["version"],
-    " et redémarrer R4Code ?\n\nToutes les tâches en cours seront interrompues. Assurez-vous d’être prêt avant de continuer."
+    " et redémarrer T3 Code ?\n\nToutes les tâches en cours seront interrompues. Assurez-vous d’être prêt avant de continuer."
   ],
-  "19dfd8c4a5d8b0b4": "Installer la mise à jour et redémarrer R4Code ?\n\nToutes les tâches en cours seront interrompues. Assurez-vous d’être prêt avant de continuer.",
+  "3675d866837f3ca0": "Installer la mise à jour et redémarrer T3 Code ?\n\nToutes les tâches en cours seront interrompues. Assurez-vous d’être prêt avant de continuer.",
   "592fa6b64e637926": "Les mises à jour automatiques ne sont pas disponibles dans cette version.",
   "21f3082feec7a4a3": "Mises à jour indisponibles",
   "785d723afe13e35d": "Rechercher des mises à jour",
@@ -8694,9 +8588,9 @@
     ["label"],
     ", une autre machine. Ajoutez-la plutôt comme environnement à part entière."
   ],
-  "8b0046322ee3db3f": [
+  "5931f5f876e1383d": [
     ["label"],
-    " exécute R4Code ",
+    " exécute T3 Code ",
     ["serverVersion"],
     ", mais cette app desktop est en ",
     ["appVersion"],
@@ -8877,7 +8771,7 @@
     ["error"],
     " Il apparaîtra dans la barre latérale une fois ce client synchronisé."
   ],
-  "44e37598612529cd": "R4Code n’a pas pu ajouter le projet.",
+  "d2c9a067a5175e4c": "T3 Code n’a pas pu ajouter le projet.",
   "fb68ae7ea4686b5e": "Connectez l’environnement sélectionné et réessayez.",
   "12c17fc60b42a941": ["Connectez ", ["environment"], " et réessayez."],
   "03a98c96b3759e56": [["title"], " sur l’environnement actuel"],
@@ -8920,7 +8814,7 @@
     ["command"],
     " dans un terminal sur cette machine."
   ],
-  "eb70adbb45c5403a": "R4Code n’a pas pu ouvrir de nouveau fil.",
+  "540d71acaee1e158": "T3 Code n’a pas pu ouvrir de nouveau fil.",
   "6e01e12de3f3f856": "Cette machine ne peut pas démarrer de fils sans projet.",
   "2154e532c4f5d9e7": "Lancement du tri…",
   "73a5d7d37a9886ae": "Actions sur le fil indisponibles",
@@ -9151,7 +9045,7 @@
     " pour modifier ses paramètres."
   ],
   "886648d451e3a22e": "L’aperçu est réservé à l’app desktop",
-  "e2b8cb77c0b47aad": "Ouvrez R4Code dans l’app desktop pour utiliser l’aperçu intégré.",
+  "5941315e5a7107f4": "Ouvrez T3 Code dans l’app desktop pour utiliser l’aperçu intégré.",
   "ea57f4b5a0a6b25f": [
     [
       "mode",
@@ -9322,13 +9216,13 @@
   ],
   "c54cc9c75db9dc58": "N’approuvez qu’une connexion que vous venez de lancer.",
   "e9f4b93c4ec30453": "Code de connexion",
-  "c5ff5aee5fa75365": [
-    "Obtenez-en un via Utiliser R4Code dans une autre app (MCP), Paramètres → Partage et accès, ou",
+  "33194f3e1b80f838": [
+    "Obtenez-en un via Utiliser T3 Code dans une autre app (MCP), Paramètres → Partage et accès, ou",
     " ",
     {
       "t": "code",
       "i": 1,
-      "c": "r4code auth pairing create"
+      "c": "t3 auth pairing create"
     },
     " sur cette machine."
   ],
@@ -9847,8 +9741,6 @@
   "ddb7e6f8ce99e657": "Seule une personne autorisée à exécuter des agents sur cette machine peut l'envoyer ou le refuser.",
   "03c1eb603c112f47": "Ne pas envoyer",
   "653405e4ed498d9f": "Envoyer",
-  "a2d36524ccd2b5fb": ["Lignes ", ["lineStart"], "–", ["lineEnd"]],
-  "f63fb71a692af97e": "Contenu du fichier",
   "a74ff7b09cc64019": [
     [
       "count",
@@ -10077,10 +9969,8 @@
       "v": "v"
     }
   ],
-  "247271111f0b1553": ["Se connecter à ", ["server"]],
   "03266c0790a8be16": ["Connecté à ", ["server"]],
-  "9925026c0ee9c437": [["server"], " nécessite une connexion dans R4Code"],
-  "40444c5493b45927": "L'agent a besoin de cette connexion pour utiliser le serveur. Vous la terminerez dans votre navigateur.",
+  "247271111f0b1553": ["Se connecter à ", ["server"]],
   "8aecbd38f1facf71": "Autorisez l’accès dans votre navigateur. Il ouvre ensuite une page qui peut ne pas se charger : copiez l’adresse de cette page et collez-la ici.",
   "2281dc87b05d4a4c": "Démarrage de la connexion…",
   "f91296e641fed934": "Ouvrir la page de connexion",
@@ -10372,13 +10262,13 @@
   "0a390286be34ef82": "Enregistrement",
   "aa48b4d278b7fae5": "Modification dans la zone de saisie",
   "49414ffb9aed57ab": "Retirer de la file d’attente",
-  "53426923f9ef9d61": "Envoyé par R4Code",
+  "de5c52c3f47ff209": "Envoyé par T3 Code",
   "ded43a280aed9f20": "Ouvrir le fil",
   "7635dd64bbbe10ec": "Ouvrir l’automatisation",
   "6f0e108a57a89d78": "Pull requests indisponibles",
-  "c0f9b0fec6f558fe": "Mettez à jour le serveur R4Code de cet environnement pour parcourir les pull requests.",
+  "41a63028636d3638": "Mettez à jour le serveur T3 Code de cet environnement pour parcourir les pull requests.",
   "9d4dd7d1d3c2c1bf": "Tickets indisponibles",
-  "17be4473d3afc168": "Mettez à jour le serveur R4Code de cet environnement pour parcourir les tickets.",
+  "c9036646186708d6": "Mettez à jour le serveur T3 Code de cet environnement pour parcourir les tickets.",
   "d11234c744676a1e": ["Afficher ", ["label"]],
   "993dcd04611f9571": "Enregistrer de façon sécurisée",
   "c4e024a0269050de": ["Supprimer la discussion annexe « ", ["title"], " » ?"],
@@ -10412,6 +10302,7 @@
   "80c1884a08d542b2": "interrompu",
   "a004925201ea5f96": ["Extrait du terminal, ", ["label"]],
   "f983c86e40757526": ["Ligne ", ["lineStart"]],
+  "a2d36524ccd2b5fb": ["Lignes ", ["lineStart"], "–", ["lineEnd"]],
   "5ab46cb99970414f": "Sortie du terminal capturée",
   "557a3ede45db441c": ["Extrait du terminal, ", ["label"], ", expiré"],
   "ebd68575d384a0ee": [
@@ -10554,7 +10445,7 @@
   "2a38ecc77815d9a8": "Les agents attendent sans cesse que le système libère de la mémoire.",
   "b4d3e3d43fd03323": "Disque",
   "76e2fbdd0af19a6b": [["free"], " libres"],
-  "fd490a346c57d089": "Là où R4Code conserve ses données et ses worktrees",
+  "b1f5101e4ce5006d": "Là où T3 Code conserve ses données et ses worktrees",
   "8ab1235557b08956": "Choisir ce qui s’affiche",
   "f3e7ef7251a8e6f4": "Ajouté à la zone de saisie",
   "14f9582ca9470f21": "La tâche est dans la zone de saisie. Relisez-la, puis envoyez.",
@@ -11107,7 +10998,7 @@
   "75cdbffdefbbae3a": "Mode Ultrafast activé",
   "79c3a186139f8c86": "Mode Fast activé",
   "a772b49a38a3db40": "Qu’est-ce qui n’a pas marché ?",
-  "e7f6b67ae89e12dc": "L’agent lit ici les journaux et le code source de R4Code, et demande avant d’appliquer un correctif ou de publier quoi que ce soit.",
+  "0cb5a221e9e13a4e": "L’agent lit ici les journaux et le code source de T3 Code, et demande avant d’appliquer un correctif ou de publier quoi que ce soit.",
   "b29e1856c4aab31f": "Cette machine",
   "275a97b4af3c6482": "Copier la commande, pour un terminal",
   "e7588632064e0364": "Copié",
@@ -11664,7 +11555,7 @@
   "491887c4084c9d9a": "Impossible de déconnecter le serveur",
   "edf6969e56e3b571": "Échec de la déconnexion.",
   "bc57fdef2cf44507": ["Serveur ", ["environment"]],
-  "96b980bff72670a7": "serveur",
+  "b83f5703f97a76a1": "serveur",
   "d64269d2c1506700": "Masquer les fils de ce serveur. Réactivez-le dans Environnements.",
   "b06850d51cab5711": [["environment"], " attend d’approuver cet appareil"],
   "a6528cf818473317": [["environment"], " se reconnecte"],
@@ -11717,7 +11608,7 @@
   "5f22769ea6e0ca23": "Clients mobiles",
   "e3fdf96d0915cc82": "Appareils mobiles qui reçoivent les notifications de vos environnements.",
   "fe4e834cd36123fe": "Aucun client mobile",
-  "568c9b8fd67a215f": "Installez R4Code sur votre téléphone et connectez-vous à T3 Connect pour recevoir les notifications push et les Activités en direct.",
+  "3260726e13a6882b": "Installez T3 Code sur votre téléphone et connectez-vous à T3 Connect pour recevoir les notifications push et les Activités en direct.",
   "de111af2fe5653a6": "Impossible de charger les clients mobiles",
   "789f6d23627d33da": "Paramètres T3 Connect",
   "095fd3460c161958": "Il ne figure plus sur votre compte T3 Connect.",
@@ -11870,7 +11761,7 @@
   "c246e33dafd359cc": "Ajouter",
   "6e9c8c936d00accd": "Demande d’autorisation",
   "574d77de110f6229": "Ce lien de connexion est incomplet",
-  "69aed77599cd1a3f": "Il manque la demande d’autorisation dans le lien. Relancez `r4code connect` dans votre terminal et ouvrez l’URL qui vient d’être affichée.",
+  "44a4ac4b96c80f53": "Il manque la demande d’autorisation dans le lien. Relancez `t3 connect` dans votre terminal et ouvrez l’URL qui vient d’être affichée.",
   "07f8d431b51259fc": "Autorisation dans le navigateur",
   "4875506ed308b0d1": "Connexion de votre terminal",
   "1bde34f41322fad2": "Redirection pour autoriser T3 Connect pour votre CLI…",
@@ -11900,14 +11791,14 @@
   "cc1b93a186ef9ecd": "Validation de l’exécutable",
   "3d8d39f959fa89d0": "Activation de l’installation",
   "3b60fb128c3c1e17": "Installer le client relais ?",
-  "5e1d9babfe0b1403": "R4Code prépare cet environnement pour un accès sécurisé via T3 Connect.",
-  "97a04b6819383fc2": "R4Code a besoin du client relais pour rendre cet environnement disponible via T3 Connect.",
+  "cf6558acffa20924": "T3 Code prépare cet environnement pour un accès sécurisé via T3 Connect.",
+  "c9916e8ceda11dc2": "T3 Code a besoin du client relais pour rendre cet environnement disponible via T3 Connect.",
   "6ea64dac7a097177": [["step"], " sur ", ["total"]],
   "8ad71d41ce8a808e": "Progression de l’installation du client relais",
-  "d2673b44214d781c": "Gardez R4Code ouvert pendant l’installation du client relais.",
+  "2eadb8e0944eeee6": "Gardez T3 Code ouvert pendant l’installation du client relais.",
   "0932e0330e2f409d": "Client relais géré",
-  "66bdf1430377a125": [
-    "R4Code va télécharger et installer la version",
+  "09e245b0d699fee4": [
+    "T3 Code va télécharger et installer la version",
     " ",
     {
       "i": 1,
@@ -11959,7 +11850,7 @@
   "be40f211fbbc30c2": "Échec de la demande de vérification SSH.",
   "525b4957642458df": "Cette demande de vérification SSH a expiré. Essayez de vous reconnecter.",
   "f76ea65218a25f9f": "Vérification SSH requise",
-  "5a0e4b3ce59c9aae": [
+  "cfbb06329c48922a": [
     "Saisissez le mot de passe ou le code de vérification demandé par",
     " ",
     {
@@ -11970,7 +11861,7 @@
         "v": "v"
       }
     },
-    ". R4Code transmet votre réponse au processus SSH local et la garde en mémoire pour la réutiliser avec cet hôte. R4Code ne l’écrit pas sur le disque."
+    ". T3 Code transmet votre réponse au processus SSH local et la garde en mémoire pour la réutiliser avec cet hôte. T3 Code ne l’écrit pas sur le disque."
   ],
   "1c26f62937f27d39": "Des clés SSH peuvent remplacer un mot de passe, mais votre serveur peut toujours exiger un code de vérification.",
   "542ef10ed251b050": "Délai dépassé pour la commande de pliage.",
@@ -12258,6 +12149,7 @@
   "6c987c36a20ce867": "Veuillez réessayer.",
   "e274c08be3f8a92b": "Impossible de charger l’audio.",
   "54e576947cb7f528": "Impossible de charger la vidéo.",
+  "cc9dd50b81f36873": "Impossible de charger l’image.",
   "516b62bc2668a2d5": "Pièce jointe",
   "2986641f41a54a69": "Désactiver le retour à la ligne",
   "cd5b9b44450869c0": "Activer le retour à la ligne",
@@ -12380,6 +12272,7 @@
   "9b06e8601b5b3727": "Copier la mention",
   "b0e67819483ba238": "Échec de la copie de la mention",
   "95acc5776c80a51d": "Ouvrez une discussion pour ce projet et réessayez.",
+  "b5c3bd0f05b3cde3": "La discussion n’est pas prête à recevoir une saisie pour le moment.",
   "da538f16f19de0d3": "Chargement…",
   "4a60f865b23293c1": ["Rechercher dans les fichiers de ", ["projectName"]],
   "2a318dcf1e4415f9": [["error"], " Cliquez pour réessayer."],
@@ -12391,7 +12284,6 @@
   "6e121d73fc197357": "Redimensionner l’explorateur de fichiers",
   "d4f11bddd5433567": "Mot de passe du fichier",
   "51cbb1c3dc221ce0": "Déverrouiller",
-  "d3712f31ab236465": "Ce fichier n’est pas disponible.",
   "7cf00bd57f039338": "Fichier",
   "d78cfeb7477ba03b": "Cette connexion ne peut pas lire les fichiers de l’hôte.",
   "9fff0b93f46f5dc7": "Ouvrir le fichier dans le navigateur d’aperçu",
@@ -12407,6 +12299,7 @@
       }
     ]
   ],
+  "f63fb71a692af97e": "Contenu du fichier",
   "ae286e68c57057fb": "Impossible de lire le fichier",
   "ef170ae189520528": "Impossible de charger l’aperçu du fichier.",
   "bc03e11dd5872fd5": "Impossible de charger l’image de l’espace de travail.",
@@ -12490,6 +12383,7 @@
   ],
   "d999fe8cc29e31e4": "Sorties enregistrées uniquement. Le code n’est jamais exécuté.",
   "c0dcfa827c8c6fc1": "Ce notebook est vide.",
+  "f1437ead1647b865": "Impossible de charger le fichier. Fermez-le et réessayez.",
   "a58519defb2dad1b": "L’aperçu de ce document a pris trop de temps. Ouvrez-le dans une autre app.",
   "5ae735fc2dd948da": "Impossible de charger la visionneuse Office. Fermez le fichier et réessayez.",
   "59328be299fd24dc": [["error"], " Enregistrez-le ou ouvrez-le dans une autre app."],
@@ -12559,7 +12453,6 @@
   "d97b3b273277772c": "Ajuster l’image",
   "ad44ecf88755e999": "Taille réelle de l’image",
   "e45372c7581bd054": ["Zoomer sur ", ["name"]],
-  "cc9dd50b81f36873": "Impossible de charger l’image.",
   "7d1e0ed3a3316d2c": "Recherche des fichiers de l’espace de travail…",
   "a0badd802045c16c": "Indexation des fichiers de l’espace de travail…",
   "496930dfc50ced50": "Aucun fichier correspondant.",
@@ -12580,8 +12473,8 @@
   "18f26fa9b4f77e2a": "Impossible d’accéder au dossier de l’espace de travail.",
   "623482ca8f86ccef": "Impossible d’accéder au fichier ou de le lire. Il est peut-être absent ou inaccessible.",
   "ae5369a4ed8ad286": "Chargement du fichier",
+  "d3712f31ab236465": "Ce fichier n’est pas disponible.",
   "e94ce5cca0d498b3": "Charger quand même",
-  "f1437ead1647b865": "Impossible de charger le fichier. Fermez-le et réessayez.",
   "ff043b6f11a3c75e": "Ce fichier est trop volumineux pour l’aperçu.",
   "f4e1658ddcf4dca4": "Impossible d’afficher l’aperçu de ce fichier.",
   "cdf83c4264ef2b11": "Impossible d’analyser ce fichier.",
@@ -12900,7 +12793,7 @@
     ". Chaque app nécessite toujours votre approbation."
   ],
   "0433d09e488ada99": ["Connectez-vous d’abord à ", ["environment"], "."],
-  "8660a3d04ba8ed3a": ["Mettez à jour R4Code sur ", ["environment"]],
+  "dfeb121b3d5b58c6": ["Mettez à jour T3 Code sur ", ["environment"]],
   "77270e69fabec88c": [
     "Cet appareil a besoin de l’autorisation Voir le relais sur ",
     ["environment"],
@@ -12942,8 +12835,8 @@
   "9ec433045537acfc": "Vérifier à nouveau",
   "88f60e3d23ebcdd8": "Vérification de T3 Connect…",
   "5492129175e04f8d": "Votre compte T3 Connect n’a plus de tunnels.",
-  "35163a5382da5378": [
-    "Redémarrez R4Code sur ",
+  "303d2bfe3f92dfd1": [
+    "Redémarrez T3 Code sur ",
     {
       "i": 1,
       "v": "v"
@@ -13037,7 +12930,7 @@
   "4c55f95d7bf70897": "Impossible de lire les paramètres",
   "a88b5d1676f9a308": "Connexion en cours",
   "a57764994115b134": "Impossible de charger vos paramètres enregistrés.",
-  "49583d1672a63114": "R4Code n’a pas pu confirmer cet espace de travail.",
+  "ea18b97c64846a15": "T3 Code n’a pas pu confirmer cet espace de travail.",
   "cc423ba542c74378": "Recharger",
   "d3552539c76d387a": "Limite d’analyse atteinte. Certains projets ou certaines conversations peuvent manquer.",
   "27e2c59b9e59f246": "Cette connexion ne peut pas importer de projets ni d’historique de fils.",
@@ -13120,7 +13013,7 @@
   ],
   "7f07dbeb56cf7789": ["Impossible de vérifier à nouveau les projets. ", ["error"]],
   "37594e7aadec2c39": "Téléphone",
-  "a422696b3db9ff7a": "App R4Code pour iPhone et Android",
+  "a561dea696a57dbd": "App T3 Code pour iPhone et Android",
   "d555ef79e7e50037": "Vérifier T3 Connect",
   "13cf23e550bff7c3": "T3 Connect est activé, mais l’app ne parvient pas à joindre cet ordinateur.",
   "2a87380f9cfca8b4": "Connecté. Partagez cet ordinateur pour que l’app puisse le joindre.",
@@ -13171,7 +13064,7 @@
     ]
   ],
   "e91952ce5869d80c": "maintenant",
-  "de9bd95c17b252b1": "Bienvenue dans R4Code",
+  "edf393ff951b533a": "Bienvenue dans T3 Code",
   "85e54785ad23f0a9": [
     "Configuration de",
     " ",
@@ -13187,8 +13080,8 @@
   ],
   "216ab7514aea1d61": "Commencer sans agent",
   "501ce2d99da8bfd1": "Configurez un agent pour commencer.",
-  "32c09946b94fb515": [
-    "R4Code collecte des données d’utilisation du produit pseudonymisées pour améliorer l’app. Pour vous désinscrire, consultez la",
+  "b089e0792d542bed": [
+    "T3 Code collecte des données d’utilisation du produit pseudonymisées pour améliorer l’app. Pour vous désinscrire, consultez la",
     " ",
     {
       "t": "a",
@@ -13220,8 +13113,8 @@
   "41c978af6006ea19": "Plus d’agents dans l’ACP Registry",
   "2e2db5059c528f47": "Parcourir",
   "53d6f3510e1d2505": "Importez vos projets",
-  "9445a79271915fb6": [
-    "R4Code peut lire votre historique de sessions ",
+  "01c6bbc1f4d6794d": [
+    "T3 Code peut lire votre historique de sessions ",
     {
       "i": 1,
       "v": "v"
@@ -13245,7 +13138,7 @@
       "v": "v"
     }
   ],
-  "f4b033554386169c": "Utilisez R4Code sur votre téléphone",
+  "0070a15f6b693068": "Utilisez T3 Code sur votre téléphone",
   "37c66042ce1906da": "Scannez avec votre téléphone pour obtenir l’app.",
   "1b4364ef89b07f35": "Impossible de vérifier T3 Connect.",
   "7b10d40dd15938e5": "Votre téléphone peut joindre cet ordinateur. Connectez-vous à l’app avec le même compte.",
@@ -13268,7 +13161,7 @@
     "dans ce terminal."
   ],
   "9d9b9624c7bd95df": "Autres dossiers",
-  "a81023e6aad91d6c": [
+  "cf0f6af764c149e2": [
     "Ajouté à ",
     {
       "i": 1,
@@ -13279,16 +13172,16 @@
     {
       "t": "code",
       "i": 2,
-      "c": "r4code"
+      "c": "t3"
     },
     "."
   ],
-  "c058d8e1cc6abe6f": [
+  "aa11fcec9c893353": [
     "Utilisez ",
     {
       "t": "code",
       "i": 1,
-      "c": "r4code"
+      "c": "t3"
     },
     " depuis n’importe quel terminal. Ajoute une ligne à",
     " ",
@@ -13350,7 +13243,7 @@
   ],
   "ea8745cfdf25286d": "Effacer les cookies",
   "2f7b5572591cd41e": "Vider le cache",
-  "05d0697a8e4259f5": "L’aperçu n’est disponible que dans l’app desktop R4Code.",
+  "08f60905277199d4": "L’aperçu n’est disponible que dans l’app desktop T3 Code.",
   "4c3c081c81a78125": "Appairez à nouveau ce client avec l’accès à l’aperçu pour contrôler les aperçus du navigateur.",
   "62b5ae473fdf126c": ["Retirer ", ["url"], " de l’historique"],
   "88520f583bd9918c": "Masquer les détails",
@@ -13419,7 +13312,7 @@
   "b0a1af4e89b4e8f3": "Impossible de capturer l’élément sélectionné",
   "41ac21fdaa637d6d": "L’annotation a été conservée sans la capture d’écran.",
   "9549a160004549ab": "La page ne s’est pas chargée. La sélection est indisponible tant que la page n’est pas affichée",
-  "f37373bfaf19bbe4": "Cet onglet est ouvert dans l’app desktop R4Code.",
+  "770d6036de8dbcb7": "Cet onglet est ouvert dans l’app desktop T3 Code.",
   "f106196e1bc1a00a": "Impossible de détacher l’aperçu",
   "0e3e43dd1a4b9723": "Aperçu flottant du navigateur",
   "8e68e7854bab1b9f": "Fermer l’aperçu détaché",
@@ -13450,23 +13343,23 @@
   "38227f5b6b4c543f": "Ouvrir ce prompt",
   "167cf684e9d85641": "Il s’ouvre en brouillon. Rien ne s’exécute tant que vous n’appuyez pas sur Envoyer.",
   "7c0f0bd5e505a698": "Ouvrir ce fil",
-  "fa12adcf8db1bdba": "Il s’ouvre dans R4Code si vous êtes connecté à la machine sur laquelle il tourne.",
+  "f66c1ed8d17e4dd5": "Il s’ouvre dans T3 Code si vous êtes connecté à la machine sur laquelle il tourne.",
   "cbc73ea0c2e9b6cb": "Ouvre l’un de vos fils.",
   "368639f5fb5b6e49": ["Pull request ", ["pullRequest"]],
   "b70691c3397cbb6f": ["Dépôt ", ["repository"]],
   "cd186c9e57ca07aa": ["Modèle ", ["model"]],
-  "5505ff4b4e00754b": [
+  "69ece49dd9a80d0f": [
     [
       "count",
       "plural",
       {
         "one": [
-          "R4Code a supprimé ",
+          "T3 Code a supprimé ",
           ["count"],
           " caractère caché. Lisez le prompt avant de l’envoyer."
         ],
         "other": [
-          "R4Code a supprimé ",
+          "T3 Code a supprimé ",
           ["count"],
           " caractères cachés. Lisez le prompt avant de l’envoyer."
         ]
@@ -13477,7 +13370,7 @@
   "60abb7032bfcfda5": "Ouvrir dans l’app desktop",
   "74da45ffb53c3ab1": "Ce prompt contenait des caractères cachés, il est peut-être malveillant",
   "2053d7c11214c657": "Continuer ici",
-  "2fda2da7c2a3da1e": "Obtenir R4Code",
+  "5765f408ae142259": "Obtenir T3 Code",
   "d2e48075c05360e5": "Mémoriser mon choix",
   "f3498c9e655a4498": [
     "Le lien demandait ",
@@ -13492,7 +13385,7 @@
     " ne propose pas ici ; son modèle par défaut est donc utilisé."
   ],
   "4b20f4873b1cf837": "Aucune de vos machines ne peut démarrer de fil sans projet pour le moment.",
-  "02ae7b88cd1fa350": "Cette machine ne peut pas cloner depuis un lien. Mettez-y R4Code à jour, ou clonez le dépôt depuis la palette de commandes.",
+  "fb8af8e37b486a3b": "Cette machine ne peut pas cloner depuis un lien. Mettez-y T3 Code à jour, ou clonez le dépôt depuis la palette de commandes.",
   "d15324f768b3e25e": "Le clonage a démarré, mais son projet n’est pas apparu.",
   "59be9c259fa76f57": ["Clonage de ", ["repository"]],
   "1fe57bd1a1dcff23": "Ouvrez à nouveau ce lien une fois le clonage terminé.",
@@ -15174,7 +15067,7 @@
   "a29603c0eaad2794": "Rechercher des pull requests, ou label:bug",
   "15ee8bc75c1646fe": "Sélectionnez d’abord une pull request",
   "73b5306b70c02abc": "Chargement des pull requests…",
-  "8916f924b7afde8c": "Mettez à jour vos serveurs R4Code pour parcourir les pull requests.",
+  "7b70b87449bbc2ac": "Mettez à jour vos serveurs T3 Code pour parcourir les pull requests.",
   "afacf4f25b6a2a2a": [["error"], " Affichage des dernières pull requests chargées."],
   "0dbb6316a2cd3f42": "Mise à jour des pull requests",
   "46980a32845968e2": "Chargement d’autres éléments",
@@ -15630,10 +15523,10 @@
   "5cfe84c84ebab779": ["Se connecter à ", ["environment"]],
   "92d06a062c5b5236": "Ajouter un environnement",
   "57523972fdd8efe5": "Appairez à nouveau cette machine via une autre adresse, comme son nom Tailscale. Elle rejoint les routes existantes au lieu d’ajouter une deuxième machine.",
-  "95841da1aa542c05": [
+  "063bcb497a48e505": [
     "Créez un code d’appairage sur ",
     ["environment"],
-    ", dans ses Paramètres → Partage et accès ou avec `r4code auth pairing create`, puis saisissez-le ici."
+    ", dans ses Paramètres → Partage et accès ou avec `t3 auth pairing create`, puis saisissez-le ici."
   ],
   "b8202934a70c3f04": "Appairez un autre environnement à ce client.",
   "6376c778fad07067": "Saisissez un hôte de backend et un code d’appairage.",
@@ -15948,8 +15841,8 @@
   "cd5e05a529847cb4": "Impossible d’ouvrir les Réglages Système. Réessayez Autoriser.",
   "47fc369e9a4a7dd4": "Accès complet au disque",
   "a7d90441942c4c42": ["Lire les cookies de ", ["browser"], " pour cet import."],
-  "04c37368acce6590": "L’accès est toujours requis. Quittez et rouvrez R4Code si vous venez de l’autoriser, puis relancez l’import.",
-  "5223140d3a57a755": "Si l’accès ne se met pas à jour après l’avoir autorisé, quittez et rouvrez R4Code, puis relancez l’import.",
+  "77251d338cdf52b3": "L’accès est toujours requis. Quittez et rouvrez T3 Code si vous venez de l’autoriser, puis relancez l’import.",
+  "21e392c4f60f319d": "Si l’accès ne se met pas à jour après l’avoir autorisé, quittez et rouvrez T3 Code, puis relancez l’import.",
   "e4955b221bd7c8ed": "Vous avez atteint la limite de profils. Choisissez un profil existant dans lequel importer.",
   "85ad4f28189b521f": "Depuis",
   "d61bde17529b8cf1": "Vers",
@@ -16026,20 +15919,20 @@
     " est ouvert, ses cookies ne peuvent donc pas encore être lus. Quittez-le, puis continuez."
   ],
   "33e46d95a6e43975": "Je l’ai quitté",
-  "40cf9362cc43284a": [
-    "Autoriser R4Code à lire les cookies de ",
+  "9623c035979e93f8": [
+    "Autoriser T3 Code à lire les cookies de ",
     {
       "i": 1,
       "v": "v"
     }
   ],
-  "ba4ff92c3a4a8609": [
+  "a3129436abe86cbd": [
     "Pour importer les cookies de ",
     {
       "i": 1,
       "v": "v"
     },
-    ", R4Code a besoin de l’accès complet au disque. Activez-le dans les Réglages Système, puis revenez terminer l’import. Vous pourrez le révoquer une fois l’import terminé."
+    ", T3 Code a besoin de l’accès complet au disque. Activez-le dans les Réglages Système, puis revenez terminer l’import. Vous pourrez le révoquer une fois l’import terminé."
   ],
   "defcbc970d66a405": [
     "Importer depuis ",
@@ -16094,7 +15987,7 @@
   "23c1cb8450787fa4": "Préparation des modifications…",
   "e5303c69b96c06dc": "Vérifier les modifications",
   "c2ab637b0bf64772": "Connexion à votre bureau…",
-  "44cfb5066690b71f": "Redémarrez R4Code pour terminer la connexion de votre raccourci.",
+  "a0b6b4d806b5ec1a": "Redémarrez T3 Code pour terminer la connexion de votre raccourci.",
   "85474a0da7454f91": "Utilisez le fichier de paramètres des raccourcis de votre bureau. Un --config personnalisé ou NIRI_CONFIG peut changer son emplacement.",
   "b62fb1454a000d47": "Utilisez le fichier de paramètres des raccourcis de votre bureau. Sous Omarchy, utilisez votre propre fichier de raccourcis, pas celui par défaut.",
   "1fea9b88e86bfcea": ["Sauvegarde : ", ["path"]],
@@ -16108,10 +16001,10 @@
   "256a718904049152": "Raccourci",
   "8e69f303e7e62311": "Appuyez sur votre raccourci. Esc pour annuler.",
   "8ab8ef3dc5c9ccbe": "Seules ces modifications seront enregistrées. Nous conserverons une sauvegarde.",
-  "14ac951dbd9ef5b4": "Autorisez R4Code à lire les paramètres de votre bureau. Vous vérifierez ici toute modification avant de l’enregistrer.",
+  "95e47bf4ef6fd9ca": "Autorisez T3 Code à lire les paramètres de votre bureau. Vous vérifierez ici toute modification avant de l’enregistrer.",
   "0f3ce8b38a3b806f": "Dépannage",
   "b472a7b2482b54bf": "Fichier de paramètres",
-  "501aa12876d233ab": "R4Code lit aussi tous les fichiers inclus par ce fichier.",
+  "09015c1f17899798": "T3 Code lit aussi tous les fichiers inclus par ce fichier.",
   "527020f2ae8b43af": [
     "Lié à ",
     {
@@ -16124,8 +16017,8 @@
   "e1fcc4b74faaae02": "Supprimer le raccourci…",
   "efa55bbb1d3aa45e": "Vérifier les modifications",
   "3e02b74615e20d82": "Configuration manuelle",
-  "93a5bde8ff4aa9a6": [
-    "Désactivez la capture dans R4Code pour l’arrêter. Supprimez le raccourci de ",
+  "5d5c589966c37d41": [
+    "Désactivez la capture dans T3 Code pour l’arrêter. Supprimez le raccourci de ",
     {
       "i": 1,
       "v": "v"
@@ -16141,7 +16034,7 @@
   "647aa17e2ff223b1": "Supprimer la connexion",
   "182883a609f139c2": "Continuer avec ChatGPT",
   "6b9b6ebc5d641bc1": "Votre forfait ChatGPT est connecté",
-  "e9ae95c204eafefe": "L’utilisation éligible dans R4Code passe par votre forfait ChatGPT. Gérez votre utilisation partagée et vos paramètres de crédits dans ChatGPT.",
+  "8eadb8b01f860f30": "L’utilisation éligible dans T3 Code passe par votre forfait ChatGPT. Gérez votre utilisation partagée et vos paramètres de crédits dans ChatGPT.",
   "9fab133b45263f32": [
     {
       "i": 1,
@@ -16153,15 +16046,15 @@
       "v": "v"
     }
   ],
-  "640465f1ee24c69d": "Impossible d’installer r4code",
-  "6fb893bbb5a201f0": "Impossible de supprimer r4code",
-  "5730b1b63153a5aa": "Impossible d’ajouter r4code au PATH",
-  "2d84cf8925ed27bf": [
-    "Un autre r4code situé à ",
+  "e2965944edd98775": "Impossible d’installer t3",
+  "53d25c6a8148e181": "Impossible de supprimer t3",
+  "c5e4d388ae5d901d": "Impossible d’ajouter t3 au PATH",
+  "c194e14b8355cfd1": [
+    "Un autre t3 situé à ",
     ["path"],
-    " passe en premier dans un nouveau terminal. Supprimez-le pour utiliser celui de R4Code."
+    " passe en premier dans un nouveau terminal. Supprimez-le pour utiliser celui de T3 Code."
   ],
-  "9c20d57e350445dd": "Exécutez la CLI de R4Code sous le nom `r4code` depuis n’importe quel terminal.",
+  "003d296d65c98d09": "Exécutez la CLI de T3 Code sous le nom `t3` depuis n’importe quel terminal.",
   "497204e7b2dfae2d": ["Installé dans ", ["path"], ". Ouvrez un nouveau terminal pour l’utiliser."],
   "08a21c563e58a6e1": [
     "Installé dans ",
@@ -16171,13 +16064,13 @@
     ". Ouvrez un nouveau terminal pour l’utiliser."
   ],
   "0f4950bf5da43e32": ["Installé dans ", ["path"], ", qui n’est pas encore dans votre PATH."],
-  "a49638bd57e35c13": [
+  "06d1d1d6663b2bf2": [
     "Installé dans ",
     ["path"],
-    ", qui n’est pas encore dans votre PATH. Ajoutez son dossier à votre PATH pour exécuter `r4code`."
+    ", qui n’est pas encore dans votre PATH. Ajoutez son dossier à votre PATH pour exécuter `t3`."
   ],
-  "575847d2b5bf3a9d": "Supprimer",
-  "855140038bfd46f4": "Installer",
+  "9fcba6ab75be131d": "Supprimer",
+  "5a7141d30e272792": "Installer",
   "73076e4b1abe7154": "Modèle OpenRouter",
   "3dd684fce2f7fd48": "Rechercher des modèles de transcription",
   "d6a83a50104ff552": "Impossible d’enregistrer cette modification. Vérifiez votre connexion et réessayez.",
@@ -16283,10 +16176,10 @@
   "73e395d4cb08ad28": "Installation de Codex.",
   "2d911c334e9f2a0d": "Vérification de Codex.",
   "cbbe7293960a5d6f": ["Utilise votre Codex installé · v", ["version"], "."],
-  "890e91692e1cbe3d": ["Géré par R4Code · v", ["version"], "."],
+  "8ab39dcbb580141d": ["Géré par T3 Code · v", ["version"], "."],
   "ce84e0c74d921247": "Utilise votre Codex installé.",
-  "3415d7b5d4ffca9f": "Géré par R4Code.",
-  "21e2f94487f1fa95": "R4Code télécharge et gère Codex pour vous.",
+  "971ac9e4c3a1fbad": "Géré par T3 Code.",
+  "76b43259ce12e1d7": "T3 Code télécharge et gère Codex pour vous.",
   "66f98835467ce801": "Finalisation de la connexion...",
   "222f13f4adfb81ed": ["Continuez en tant que ", ["email"], " sur OpenAI."],
   "ba40572040ee5f0f": "Terminez la connexion dans votre navigateur.",
@@ -16306,7 +16199,7 @@
   "9556324c52e143d4": "Configuration de Codex",
   "564d9e9e3de4ea8d": "Impossible de lire l’état de la configuration de Codex. Reconnectez-vous et réessayez.",
   "9a12ec418f919ea5": "Chemin du binaire",
-  "536c1b01c02e303b": "Sélectionné par R4Code.",
+  "1e1898a41b16669f": "Sélectionné par T3 Code.",
   "5154ad8f04662671": "Chemin du binaire Codex",
   "3dade534f028d632": "Impossible de lire le chemin du runtime",
   "9fe8ab688d5a67b8": "Chemin CODEX_HOME",
@@ -16332,7 +16225,7 @@
   "71adc93e24141120": "Vérification...",
   "adb02e7b08c65a4a": "Continuer avec ChatGPT",
   "ad6392ce4488c5dc": "Utiliser la CLI existante",
-  "8a9abbcb7b16f6f1": "Si la connexion ne revient pas à R4Code, collez l’URL de la dernière page localhost.",
+  "631ca7968ee42f73": "Si la connexion ne revient pas à T3 Code, collez l’URL de la dernière page localhost.",
   "90f46dbf8782cfde": "Se connecter",
   "2c2103f711ffceb5": "Essayer la connexion dans votre navigateur",
   "f2400365e53495c3": "Autres moyens de connexion",
@@ -16476,7 +16369,7 @@
   "4b3ae2362abf9fda": "Backend WSL",
   "40054beb65cb31c5": "(par défaut)",
   "d239ed7c6e542da6": "WSL uniquement",
-  "a6fb9c0c9ea635c7": "Exécuter uniquement le backend WSL. R4Code redémarre quand ce paramètre change.",
+  "b9afdfa7a2a0bdc8": "Exécuter uniquement le backend WSL. T3 Code redémarre quand ce paramètre change.",
   "ba3bf51fa2a6ae22": "Exécuter uniquement WSL",
   "6a8d63ab52d247dd": "Utiliser Tailscale Serve pour exposer ce backend via une URL HTTPS MagicDNS.",
   "98d6a6eacdf5ff2b": "Activer Tailscale HTTPS",
@@ -16503,8 +16396,8 @@
   "a353886ba6693ab7": "Clients autorisés",
   "320abbac2c297ca3": "Activer l’accès réseau ?",
   "e3f8e8aa11137a18": "Désactiver l’accès réseau ?",
-  "3bc52b923d2fdcc2": "Permettez à vos autres appareils de se connecter à R4Code via le réseau. Appairez des appareils pour leur donner accès. R4Code va redémarrer.",
-  "47084e2a71f58c9a": "Les appareils connectés via votre réseau local seront déconnectés. Les tunnels existants, comme T3 Connect ou Tailscale HTTPS, continuent de fonctionner. R4Code va redémarrer.",
+  "3b8f7de77090e308": "Permettez à vos autres appareils de se connecter à T3 Code via le réseau. Appairez des appareils pour leur donner accès. T3 Code va redémarrer.",
+  "c54e82dfb776c756": "Les appareils connectés via votre réseau local seront déconnectés. Les tunnels existants, comme T3 Connect ou Tailscale HTTPS, continuent de fonctionner. T3 Code va redémarrer.",
   "cbe80eca0e698d0a": "Redémarrer et activer",
   "2628614d596fcd69": "Redémarrer et désactiver",
   "a2d5eb6f5a1d67ea": "Désactiver WSL et revenir à Windows ?",
@@ -16513,12 +16406,12 @@
   "25514bc3306419ab": "Démarrer le backend WSL",
   "05274816cd0b8669": "Exécuter uniquement le backend WSL ?",
   "c3e67c8230a47a12": "Réactiver le backend Windows ?",
-  "0c31598142e9784f": "R4Code va redémarrer sur le backend Windows. Les fils et projets ouverts dans WSL restent en sécurité dans la distribution et redeviennent disponibles quand vous réactivez WSL.",
-  "469b69bd43c2c1aa": "Le backend WSL va s’arrêter. Les fils et projets ouverts dans WSL restent en sécurité dans la distribution, mais ils seront indisponibles dans R4Code jusqu’à ce que vous réactiviez WSL.",
-  "9cd2046eae2f0573": "R4Code va redémarrer le backend WSL sur la nouvelle distribution. Les sessions encore en cours sur la distribution actuelle seront interrompues.",
+  "3cc29418bc44d000": "T3 Code va redémarrer sur le backend Windows. Les fils et projets ouverts dans WSL restent en sécurité dans la distribution et redeviennent disponibles quand vous réactivez WSL.",
+  "fe18ba9e7509e759": "Le backend WSL va s’arrêter. Les fils et projets ouverts dans WSL restent en sécurité dans la distribution, mais ils seront indisponibles dans T3 Code jusqu’à ce que vous réactiviez WSL.",
+  "fbf7274fe7a1fbfe": "T3 Code va redémarrer le backend WSL sur la nouvelle distribution. Les sessions encore en cours sur la distribution actuelle seront interrompues.",
   "bf5ef5a44a36a059": "Exécuter le backend WSL en parallèle du backend Windows, ou arrêter le backend Windows et utiliser uniquement WSL ? Vous pourrez changer cela plus tard dans les Paramètres.",
-  "3427ec709bd657fa": "R4Code va redémarrer et lancer uniquement le backend WSL. Vos projets côté Windows ne seront pas accessibles tant que vous n’aurez pas désactivé cette option.",
-  "547f81fe421b3446": "R4Code va redémarrer et relancer le backend Windows en parallèle de WSL.",
+  "0255a98cce960cf6": "T3 Code va redémarrer et lancer uniquement le backend WSL. Vos projets côté Windows ne seront pas accessibles tant que vous n’aurez pas désactivé cette option.",
+  "1014abcc6eb046f1": "T3 Code va redémarrer et relancer le backend Windows en parallèle de WSL.",
   "033c5775e5fb5b00": "Utiliser uniquement WSL",
   "c920939b5c6dd8af": "Exécuter les deux backends",
   "81c78109f4ae0e38": "Passer à Windows",
@@ -16547,10 +16440,10 @@
   "5efa21c55ba2ac54": "Cette connexion peut créer des liens d’accès, mais ne peut pas voir les clients autorisés.",
   "40335d08877bc746": "Application…",
   "84fc63fcbcce915e": "Désactiver Tailscale HTTPS ?",
-  "2fff4306f9b8566e": "R4Code va redémarrer le backend local sans Tailscale Serve.",
+  "ffc4349140138783": "T3 Code va redémarrer le backend local sans Tailscale Serve.",
   "336b538d6e55ed78": "Redémarrage…",
   "cd7ad8d91a063d09": "Configurer Tailscale HTTPS ?",
-  "feb77d64e159a230": "R4Code va redémarrer le backend local avec Tailscale Serve activé et demander à Tailscale de relayer le trafic HTTPS vers ce backend.",
+  "fba4061567111460": "T3 Code va redémarrer le backend local avec Tailscale Serve activé et demander à Tailscale de relayer le trafic HTTPS vers ce backend.",
   "2a0148ea9068a814": "Port HTTPS",
   "7f4f2ba57d3d1c76": "Saisissez un port entre 1 et 65535.",
   "82af9c66caf2f40c": "Point de terminaison HTTPS",
@@ -16582,10 +16475,10 @@
   "60edca873aeab5aa": "Ces bases de données occupent encore l’espace libéré par le nettoyage de l’historique. Lancez la commande sur chaque machine pour le récupérer. Elle redémarre le service en arrière-plan. Quittez d’abord l’app de bureau si elle héberge l’environnement.",
   "63e94f9165c2d8be": [["amount"], " sur ", ["environment"]],
   "5e566004b35a229c": ["Récupération de ", ["amount"], " sur ", ["environment"]],
-  "6cdbe8aa424be078": ["R4Code y redémarre et revient dans environ ", ["minutes"], " min."],
+  "b1212aaa86cd9e37": ["T3 Code y redémarre et revient dans environ ", ["minutes"], " min."],
   "891e6a0042a5823d": ["Impossible de récupérer l’espace sur ", ["environment"]],
-  "9186c68c26a80284": [
-    "Redémarre R4Code sur cette machine. Il sera hors ligne pendant environ ",
+  "ef19ce3a31623053": [
+    "Redémarre T3 Code sur cette machine. Il sera hors ligne pendant environ ",
     ["minutes"],
     " min."
   ],
@@ -16605,8 +16498,8 @@
     },
     " ?"
   ],
-  "efbce7b378ed6ec0": [
-    "R4Code sur ",
+  "40864ced7f2450e1": [
+    "T3 Code sur ",
     {
       "i": 1,
       "v": "v"
@@ -17212,9 +17105,9 @@
   "82af8a0e0d14fc69": "URL de recherche personnalisée",
   "31d7676b713825e4": "Utilisez %s à l’emplacement des termes de recherche.",
   "a34a786b38317a5a": "Saisissez une URL http ou https contenant %s. En attendant, les recherches utilisent DuckDuckGo.",
-  "f66ec2ac7b759bad": "Un clic sur un lien de pull request l’ouvre dans R4Code. Désactivez cette option pour ouvrir ces liens comme les autres, sur votre hébergeur git.",
-  "9be26e802006d6fd": "Réinitialiser l’ouverture des pull requests dans R4Code à la valeur par défaut",
-  "9bf3e9c08764ad63": "Ouvrir les pull requests dans R4Code",
+  "990d57f287b68a18": "Un clic sur un lien de pull request l’ouvre dans T3 Code. Désactivez cette option pour ouvrir ces liens comme les autres, sur votre hébergeur git.",
+  "7db68e9926f245ec": "Réinitialiser l’ouverture des pull requests dans T3 Code à la valeur par défaut",
+  "90aa1603550454ad": "Ouvrir les pull requests dans T3 Code",
   "62017ef7b25bf4cd": "Paramètres des appareils non enregistrés dans tous les environnements",
   "1fa14cc049b3d8bc": ["Impossible de mettre à jour ", ["environments"], "."],
   "b54d5742ca89d371": "Mettre à jour",
@@ -17436,7 +17329,7 @@
   "0d1271defa812dae": "Ouvrir keybindings.json",
   "ba861fd9cbf4595e": "Connectez un environnement pour modifier les raccourcis clavier.",
   "d2579ef5c9a5da83": "Cette connexion peut afficher les raccourcis clavier mais pas les modifier.",
-  "3c2aafece852b91e": "R4Code ne reconnaît pas encore cette condition. Vous pouvez l’enregistrer, mais elle ne correspondra peut-être pas, sauf si l’environnement d’exécution la fournit.",
+  "64b7e0256ef5677d": "T3 Code ne reconnaît pas encore cette condition. Vous pouvez l’enregistrer, mais elle ne correspondra peut-être pas, sauf si l’environnement d’exécution la fournit.",
   "be1f3ea0fa490562": "Le raccourci correspondant le plus récent l’emporte quand les deux conditions peuvent s’appliquer.",
   "bc73d7a0c9ccc021": "Corrigez l’expression ci-dessus pour continuer l’édition visuelle.",
   "7189314b73d9fe61": "Non attribué",
@@ -17448,8 +17341,8 @@
   "67b629d0f2dcabdb": "À ma demande",
   "7649181bd2173f19": "Automatique",
   "a0027242afc82925": "Les agents n'envoient aucun retour à l'équipe T3.",
-  "da446b2ec6a3095c": "À votre demande, les agents vous présentent un court rapport sur R4Code et l'envoient à l'équipe T3 si vous l'approuvez.",
-  "3a22160a83574cc2": "Les agents signalent aussi spontanément les problèmes qu'ils rencontrent dans R4Code, comme un outil T3 qui échoue.",
+  "a5660eb857f3a3e2": "À votre demande, les agents vous présentent un court rapport sur T3 Code et l'envoient à l'équipe T3 si vous l'approuvez.",
+  "f3bab99c3035d8e4": "Les agents signalent aussi spontanément les problèmes qu'ils rencontrent dans T3 Code, comme un outil T3 qui échoue.",
   "9d32746c0e493ffb": "Bêta",
   "305873990baf4738": "Regroupe les fils de la barre latérale dans des dossiers de projet. Les fils épinglés restent en haut, les fils reportés et clos restent sous les dossiers.",
   "ccc1e5c173b087a2": "Barre latérale classique (regrouper par projet)",
@@ -17466,8 +17359,6 @@
   "bb45f1f3e73b1a88": "Mixte",
   "1fdf38562bbcf86e": "Affiche un prochain message suggéré dans la zone de saisie vide après un tour Claude ou Codex. Tab l’utilise. Chaque suggestion est une requête en cache supplémentaire sur votre forfait. Nécessite Codex 0.165+. Les fils Claude se mettent à jour au redémarrage.",
   "ab8c13ed56c1c28b": "Suggérer le prochain prompt",
-  "4e27bdcb081ac786": "Les agents accèdent aux serveurs MCP HTTP via R4Code, qui s'y connecte et garde la connexion hors de la configuration de l'agent. Les serveurs connectés ailleurs se reconnectent ici. Les fils ouverts basculent au redémarrage de leur agent.",
-  "889c35cc22f62748": "Passerelle MCP",
   "a9a30551ce8c448f": "Hôtes d’appareils Simlock",
   "852caba091be79ab": "Sur Mac, clone les nouveaux worktrees depuis une copie en cache dans le dossier T3 home au lieu d’écrire chaque fichier. Utilise le checkout Git normal quand ce n’est pas possible. La désactivation supprime le cache.",
   "eaa192350a5a77de": "Checkout rapide des worktrees",
@@ -17493,7 +17384,7 @@
     },
     ". Tant qu’elle est désactivée, rien de nouveau ne démarre via une association ; les tâches en cours se terminent."
   ],
-  "40db4a1b5a1837b1": [
+  "ce6a3933a976ac7e": [
     "Permet au panneau Appareils de louer des simulateurs et des émulateurs depuis votre propre pool",
     " ",
     {
@@ -17510,7 +17401,7 @@
       "i": 2,
       "c": "Appareils"
     },
-    ". Une version alpha susceptible de changer ou de casser. R4Code n’installe jamais Simlock."
+    ". Une version alpha susceptible de changer ou de casser. T3 Code n’installe jamais Simlock."
   ],
   "3836976622328d61": "Ce que les agents d’ici peuvent faire là-bas",
   "b20c269e7ad96f42": "Un agent n’a jamais plus d’accès là-bas que son propre mode ici. Sans accès complet, il ne peut modifier que les fils lancés par cette association, pas les fils, projets ou paramètres propres à cette machine.",
@@ -17601,7 +17492,7 @@
   "03860d65c4052ab5": "Vérification des machines déjà associées…",
   "6ae265d3fb660da8": "Impossible de charger les environnements associés",
   "0b6c86f601844b68": "Aucun environnement associé",
-  "0cc38322b9dab3f5": "Associez une autre machine qui exécute R4Code, comme un VPS, pour que les agents d’ici puissent y lancer et piloter des fils.",
+  "d50466100b38d76a": "Associez une autre machine qui exécute T3 Code, comme un VPS, pour que les agents d’ici puissent y lancer et piloter des fils.",
   "193ef0f7d070bed2": [["via"], " n’a pas pu obtenir de code d’appairage auprès de ", ["target"]],
   "bd3cdefd7c725f7f": "Saisissez plutôt son adresse et un code d’appairage fourni par cette machine.",
   "0e731b3862330fb5": "Impossible d’associer l’environnement",
@@ -17615,7 +17506,7 @@
     ["target"],
     " en accès complet et récupère donc le code d’appairage. Aucun code à coller."
   ],
-  "5ae67ba7b71a610b": "Depuis Partage et accès sur cette machine, ou r4code pair",
+  "d7417ba9f3a49bf5": "Depuis Partage et accès sur cette machine, ou t3 pair",
   "6cb06b0b48367329": ["Associer aussi ", ["target"], " en retour à ", ["source"]],
   "0af6c0790a164197": [
     "Les agents de ",
@@ -17632,8 +17523,8 @@
     " prend fin aussi s’il répond."
   ],
   "0c2beb684fd0c722": [["label"], " n’a pas répondu"],
-  "16f3a159f6560722": [
-    "Révoquez « R4Code · … » dans Partage et accès sur ",
+  "17acf807aa38a29a": [
+    "Révoquez « T3 Code · … » dans Partage et accès sur ",
     ["label"],
     " pour y fermer aussi la session."
   ],
@@ -17653,69 +17544,15 @@
   "0437f14dc850d81d": ["Préférence de charge de ", ["environment"]],
   "a49a651079f9664d": "Les nouveaux fils des projets partagés démarrent sur la machine qui a le plus de CPU et de mémoire libres, pondéré par la préférence de chaque machine.",
   "eee9cceb562f819c": "Impossible de modifier ce paramètre.",
-  "a08b564a9df69552": "Exécute des agents sur cet ordinateur. Désactivez l’option pour utiliser R4Code uniquement avec des environnements distants.",
+  "d05c902c7595fac6": "Exécute des agents sur cet ordinateur. Désactivez l’option pour utiliser T3 Code uniquement avec des environnements distants.",
   "6dae9abc78e31699": "Désactivé. Les agents ne s’exécutent que dans des environnements distants.",
   "c876a52d35e9bda6": "Environnement local",
   "98f22d2462790e6b": "Désactiver l’environnement local ?",
   "b0923967c1b81c03": "Activer l’environnement local ?",
-  "782cabe9bdbd3189": "R4Code va redémarrer sans exécuter de serveur sur cet ordinateur. Les agents et terminaux en cours ici s’arrêteront, et les autres appareils ne pourront plus se connecter à cet ordinateur. Vos projets, votre historique et vos environnements distants ne sont pas affectés.",
-  "a4b5676c3fa93d85": "R4Code va redémarrer et exécuter à nouveau un serveur sur cet ordinateur.",
+  "7df5338e0ff40aa1": "T3 Code va redémarrer sans exécuter de serveur sur cet ordinateur. Les agents et terminaux en cours ici s’arrêteront, et les autres appareils ne pourront plus se connecter à cet ordinateur. Vos projets, votre historique et vos environnements distants ne sont pas affectés.",
+  "e23483a27292247a": "T3 Code va redémarrer et exécuter à nouveau un serveur sur cet ordinateur.",
   "ad4c0dc7cb149010": "Redémarrer et désactiver",
   "6cf55bab5d92fa90": "Redémarrer et activer",
-  "46d479d1b152442f": [["server"], " enregistré"],
-  "d4a54e392cc7b9aa": [["server"], " ajouté"],
-  "f59c4eab59b5c8dd": "Ajouter un serveur MCP",
-  "d3262164682ff1f5": ["Modifier ", ["server"]],
-  "0c378c303ae54afa": ["Ajouter ", ["server"], " à R4Code"],
-  "2bef75f622d396dd": "Comment R4Code le joint",
-  "b9c4c7d3dfe7987e": "Enregistrement du client",
-  "e97d4e7821636f8b": "Enregistré. Saisissez une valeur pour le remplacer.",
-  "29dd981bf838aad1": "Seulement si le client en a un",
-  "2de57ea25041fdea": ["R4Code ne conserve pas ces réglages : ", ["settings"], "."],
-  "be21b2f58d2e4c60": "Nom de l’en-tête",
-  "1894118c5ac15892": "Nom de la variable",
-  "3bcdb4aa83c99ebf": "Valeur",
-  "427ae6ae4b00ea39": ["Valeur de l’en-tête ", ["name"]],
-  "9d81377ebcc1ad8c": ["Valeur de ", ["name"]],
-  "305dbd9eab931373": "Retirer l’en-tête",
-  "a8f1086a51ee475d": "Retirer la variable",
-  "6c57b753d651c435": "Chaque agent le reçoit de R4Code. La configuration propre de l’agent reste inchangée.",
-  "c6441dec648218e1": "Chaque agent de cet environnement le reçoit.",
-  "dc634d8a4725cea7": "URL",
-  "4b38d6d240fa28ea": "Arguments, un par ligne",
-  "6447d18e36447191": "En-têtes",
-  "9cdd790f59a62a8e": "Variables d’environnement",
-  "c9ecf66bcd100d79": "Ajouter un en-tête",
-  "68a76cecbc1e0b6d": "Ajouter une variable",
-  "51084dc8b78ed141": [
-    "Écrivez ",
-    {
-      "t": "code",
-      "i": 1,
-      "c": "${NAME}"
-    },
-    " pour lire une valeur dans les variables de l’environnement au lieu de l’enregistrer ici."
-  ],
-  "8bc4b2121710b2ea": "Enregistrement du client",
-  "5f35cdb6701a255d": "Automatique",
-  "503855211a14e0ae": "Manuel",
-  "efdd28cb307b0a3b": "Utilisez un client enregistré auprès du serveur, pour les serveurs comme ceux de Google qui ne laissent pas R4Code en enregistrer un.",
-  "180aee01e0a072fc": "R4Code enregistre lui-même un client quand le serveur se connecte avec OAuth et le permet.",
-  "43c1f0f9ff920a00": "ID client",
-  "c684ff9c409fc8c0": "Secret client",
-  "2645be659a9140fb": "Émetteur, s’il n’est pas celui du serveur",
-  "7cdd2d273988c65d": "Point de terminaison des jetons, s’il n’est pas à l’adresse de l’émetteur",
-  "27b44316eab62b46": "Ajouter un serveur",
-  "10bcb29ab57d02c9": "R4Code a déjà un serveur portant ce nom.",
-  "d5ae1220fef464ca": "Utilisez des lettres minuscules, des chiffres, - et _, en commençant par une lettre.",
-  "b8f689eb90bde889": "Saisissez la commande qui démarre le serveur.",
-  "5997d8db800cf069": "Saisissez l’URL du serveur.",
-  "eed34bc76fe74838": "Saisissez une URL http:// ou https://.",
-  "7c9b0b2119661b39": "Saisissez l’ID client que vous avez enregistré.",
-  "c2ac0eee8da337ef": "Donnez-lui un nom sans espaces.",
-  "25a4a012dd886310": "Ce nom est déjà utilisé plus haut.",
-  "00d8e3b4b0df9b81": "Saisissez une valeur ou retirez-la.",
-  "5528dc2da8d80128": "Secret",
   "cf6dd5eb5d624b4b": "Microphones, par ordre de préférence",
   "77ed3a8ee4c895f3": ["Monter ", ["name"]],
   "efea9381e4240de0": ["Descendre ", ["name"]],
@@ -17743,13 +17580,13 @@
   "9c44d877725e13a7": "Connectez-vous à votre serveur depuis votre téléphone ou votre tablette.",
   "a70037f5ab490816": ["Lien ", ["store"]],
   "cdcdc54a444a3636": "Scannez avec l’appareil photo de votre téléphone.",
-  "34db314a3fe9e323": [
+  "3f2d35c74165d3fb": [
     "Nous déconseillons de gérer plusieurs comptes ",
     {
       "i": 1,
       "v": "v"
     },
-    " dans R4Code.",
+    " dans T3 Code.",
     " ",
     {
       "t": "a",
@@ -17757,7 +17594,7 @@
       "c": "En savoir plus"
     }
   ],
-  "2cb6daadbdf4046d": "Alertes système quand un fil se termine, échoue ou attend une réponse ou une approbation. S’applique à cet appareil tant que R4Code est ouvert.",
+  "b98758fde5f1896b": "Alertes système quand un fil se termine, échoue ou attend une réponse ou une approbation. S’applique à cet appareil tant que T3 Code est ouvert.",
   "8f3543ce0f2efc8f": "Les notifications nécessitent un navigateur compatible via HTTPS, ou l’app de bureau. Le son seul reste disponible.",
   "ef17f1556922239b": "Les notifications ne sont pas disponibles dans ce navigateur. Le son seul reste disponible.",
   "9ee6f063bf6f5ed6": "Autorisez les notifications dans les paramètres de votre navigateur ou de votre système, puis choisissez à nouveau cette option. Le son seul reste disponible.",
@@ -18105,6 +17942,7 @@
   "35ec87449559ba42": "Configuration",
   "7785b9c923092c58": "Environnement d’exécution",
   "245c4473a9c5c88f": "Modèles",
+  "68a76cecbc1e0b6d": "Ajouter une variable",
   "e141c49816ed7a1f": "Remplacé pour ce projet",
   "efdd729d1ffcfa07": [
     "Authentifié en tant que",
@@ -18216,7 +18054,7 @@
   "49c842ce00271970": "Chemin du binaire de la CLI Kiro.",
   "8c50f508a32ef536": "Chemin du binaire Muse Code sur cet environnement. Connectez-vous avec muse login sur cet hôte.",
   "55c5e772a15a272b": "Chemin du binaire OpenCode.",
-  "0fec459578dd938b": "Laissez vide pour que R4Code lance le serveur quand nécessaire.",
+  "a52641d13d0ce376": "Laissez vide pour que T3 Code lance le serveur quand nécessaire.",
   "85ed7d87f9d82e97": "Stocké séparément sur l’hôte.",
   "05100e67460b0231": "Chemin du binaire de l’agent de code Pi.",
   "0cd1d572e8d4d0de": "Arguments CLI supplémentaires passés à pi --mode rpc au démarrage de la session.",
@@ -18264,7 +18102,7 @@
   "e466d65f3252de93": ["Impossible de mettre à jour ", ["provider"]],
   "f3d22b20bb1626fd": "La commande de mise à jour du fournisseur n’a pas pu démarrer.",
   "bf8dc75bfb03ff52": "Impossible de mettre à jour l’instance du fournisseur",
-  "dc4c53c7489bef12": "Cet environnement ne prend pas en charge ce paramètre. Mettez-y R4Code à jour.",
+  "1e152e52e1854268": "Cet environnement ne prend pas en charge ce paramètre. Mettez-y T3 Code à jour.",
   "169deb753849aaea": ["Supprimer l’instance du fournisseur ", ["provider"], " ?"],
   "c7cbf68c5346e288": "Impossible de supprimer l’instance du fournisseur",
   "e2b388715f77b641": "Fournisseur supprimé, mais des fichiers gérés restent",
@@ -18598,8 +18436,8 @@
   "ab9e1df2e5b6ad0b": "T3 Connect est activé, mais les autres appareils ne peuvent pas joindre cet environnement.",
   "62af7bbbac72b205": "T3 Connect est activé. L’accessibilité n’a pas encore été vérifiée.",
   "fecead165d17a845": "T3 Connect est désynchronisé. Cet environnement est associé uniquement pour publier l’activité des agents, les autres appareils ne peuvent donc pas se connecter. Activez T3 Connect pour le réparer.",
-  "1cb806e14d205abc": "Cet environnement a été retiré de T3 Connect. Lancez `r4code connect link` sur l’hôte pour l’associer à nouveau.",
-  "7aa8f0db474fd474": "Lancez `r4code connect link` sur l’hôte, puis redémarrez R4Code sur cette machine.",
+  "96c9afd98d0a44c0": "Cet environnement a été retiré de T3 Connect. Lancez `t3 connect link` sur l’hôte pour l’associer à nouveau.",
+  "a34cfac991ecd766": "Lancez `t3 connect link` sur l’hôte, puis redémarrez T3 Code sur cette machine.",
   "6e2e0ba1e1976ebf": "Connectez-vous pour envoyer l’activité vers les notifications mobiles et les Live Activities.",
   "ca17332d83eb1bd3": "Envoie l’activité vers les notifications mobiles et les Live Activities sans T3 Connect.",
   "d7034d415686736e": "Publier l’activité des agents sur les clients mobiles",
@@ -18709,7 +18547,7 @@
   "4f24fa4f183c947d": "Intervalle non valide",
   "20ff7cde5d7004c3": "Saisissez un intervalle d’au moins une minute.",
   "5e234c337a1af33b": "Une fois n’est pas disponible ici",
-  "c13a44a88dccb59a": "Cet environnement exécute une ancienne version de R4Code. Mettez-le à jour pour planifier une tâche ponctuelle, ou choisissez une autre planification.",
+  "5c0fceefa6b12b2c": "Cet environnement exécute une ancienne version de T3 Code. Mettez-le à jour pour planifier une tâche ponctuelle, ou choisissez une autre planification.",
   "99799e968e7056d2": "Le chemin du checkout est requis",
   "cab08d42617e77cc": "Saisissez le chemin du checkout où exécuter la tâche.",
   "e9cb2528597b7ea5": "Impossible d’enregistrer la tâche planifiée",
@@ -18853,8 +18691,8 @@
   "64f4418aeb64d5dc": "Ajoutez un compte 1Password, puis choisissez-le comme source d’une variable de fournisseur.",
   "89f807b5e63060fe": "Afficher ou masquer le compte",
   "c65abbd37077ac5b": ["Fournisseur non pris en charge (", ["kind"], ")"],
-  "c6a9896f840834ca": [
-    "Mettez à jour R4Code sur ",
+  "4894cdf29cd39a41": [
+    "Mettez à jour T3 Code sur ",
     {
       "i": 1,
       "v": "v"
@@ -19188,9 +19026,9 @@
   ],
   "f21837892a7c1322": "Voyez vos agents, importez des projets et configurez votre téléphone.",
   "4caaafb5bd6e5556": "Mentions légales",
-  "1910f846ff4998c9": "Comment nous traitons vos données, y compris les données d’utilisation du produit pseudonymisées collectées par R4Code.",
+  "3f03f3e80b3c8c28": "Comment nous traitons vos données, y compris les données d’utilisation du produit pseudonymisées collectées par T3 Code.",
   "839480a750be0623": ["Comment nous traitons vos données. ", ["telemetryOff"]],
-  "1435015543634638": "Mentions relatives aux dépendances, ressources et outils facultatifs utilisés par R4Code.",
+  "54519fa37a8ba2b2": "Mentions relatives aux dépendances, ressources et outils facultatifs utilisés par T3 Code.",
   "e39a57514be028e9": "Consulter",
   "7c0512387c3a42ea": "Stable",
   "3476687eaa175b32": "Nightly",
@@ -19397,20 +19235,7 @@
   "df39fd80b3b9e7e7": "Résultats de la recherche dans les paramètres",
   "be82bbfef472ab44": "Aucun paramètre trouvé",
   "6dc60d2bf74253b3": "Afficher tous les éléments de navigation",
-  "4ffc7bec32e0b867": ["Éléments de navigation : ", ["enabled"], " sur ", ["total"], " activés"],
   "e164e8883d084536": "Choisissez les liens de la barre latérale. Les paramètres restent toujours visibles. Enregistré sur cet appareil.",
-  "7d79f3ae32610465": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " sur ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " activés"
-  ],
   "f9f538bd9cc68303": "Choisissez ce qu’affichent les cartes de fil de la barre latérale, et où.",
   "333f3ccf5decfe2b": "Réinitialiser les lignes de fil de la barre latérale",
   "5493cf82a84deb83": [["item"], " retiré."],
@@ -19553,7 +19378,7 @@
   "7c4ba57761477cff": "Impossible d’autoriser la capture du texte des apps",
   "f39eb68f8fe1edc6": "Impossible de vérifier ce raccourci.",
   "33de3826e1268c6a": "Appuyez sur votre raccourci. Esc pour annuler.",
-  "ca72ecbc170d3a09": ["R4Code utilise déjà ce raccourci pour « ", ["command"], " »."],
+  "fe5dae7423558ddf": ["T3 Code utilise déjà ce raccourci pour « ", ["command"], " »."],
   "eb34ce091b425e55": "Vérification du raccourci…",
   "8babdbdd84de9c84": "Prêt à enregistrer.",
   "3f6cbae9912730a2": "Essayez un raccourci comme Ctrl+Shift+2.",
@@ -19592,7 +19417,7 @@
   "2d192f49e02b8859": "Accès",
   "17c269657b2c23a1": "Raccourci",
   "1815b62081d354ef": "Installer l’extension",
-  "dac2eaaf962db530": "L’extension GNOME de R4Code vous permet de capturer d’autres fenêtres et de les ajouter à votre brouillon. Déconnectez-vous une fois après l’installation.",
+  "61012ca3fada17ac": "L’extension GNOME de T3 Code vous permet de capturer d’autres fenêtres et de les ajouter à votre brouillon. Déconnectez-vous une fois après l’installation.",
   "08a52827eb121ee5": "Extension installée",
   "82803d4b15897dd5": "Enregistrez votre travail, puis déconnectez-vous et reconnectez-vous. Votre configuration vous attendra ici.",
   "7fa9827113b721e0": "Mettre à jour l’extension",
@@ -19600,13 +19425,13 @@
   "c0b46f14d6e28750": "Autoriser les extensions GNOME",
   "18d968335ebca0e2": "Ouvrez Extensions GNOME, activez les extensions, puis vérifiez à nouveau.",
   "9f3f07294dea7d56": "Activer l’extension",
-  "f887acf261757e7e": "Activez R4Code SnapShots pour commencer à capturer des fenêtres.",
+  "d68983a388835743": "Activez T3 Code SnapShots pour commencer à capturer des fenêtres.",
   "a89203266254bb69": "La capture est prête",
   "f9e09253d998c3a3": "Ensuite, choisissez votre raccourci.",
   "76a265aaea458a65": "La capture automatique n’est pas disponible",
   "a34017c7bb90d72b": "Utilisez Prendre une capture dans la palette de commandes pour choisir une fenêtre.",
   "9368ba432b822921": "Impossible de configurer l’extension",
-  "9d8afa3d46a72295": "Vérifiez R4Code SnapShots dans Extensions GNOME, puis réessayez.",
+  "b699ae86604091ff": "Vérifiez T3 Code SnapShots dans Extensions GNOME, puis réessayez.",
   "b330a212b79494e3": "Réessayons",
   "b2ade4e31e35e148": "Impossible de vérifier les captures. Réessayez pour continuer.",
   "40ad1b4baf743921": "Vérifier l’accès à la capture",
@@ -19615,7 +19440,7 @@
   "0cc7fef8947a1735": "Essayez de réinstaller l’assistant de capture, puis vérifiez à nouveau.",
   "09b4a36d585552d2": "Mettre à jour l’assistant de capture",
   "b360e6afc4560223": "Autoriser les captures",
-  "2fb631fe2cacd3a0": "L’assistant de capture de R4Code vous permet de capturer d’autres apps et de revenir à votre brouillon. Il est inclus avec R4Code.",
+  "be40edef8eae1849": "L’assistant de capture de T3 Code vous permet de capturer d’autres apps et de revenir à votre brouillon. Il est inclus avec T3 Code.",
   "1c17416799e52ded": "Choisir une fenêtre à chaque fois",
   "83c414f0c86928ae": "Votre bureau ne prend pas en charge la capture automatique. Vous choisirez plutôt la fenêtre à capturer.",
   "f23678ed61f02362": "Votre bureau peut demander une autorisation lors de votre première capture.",
@@ -19646,7 +19471,7 @@
   "065d4e8c98bf7fd1": "Réinstaller l’assistant",
   "96f626130ea0ccc5": "La capture requiert votre attention. Revenez en arrière pour vérifier l’accès.",
   "435b1ca4e061c17d": "Impossible de terminer cette étape. Réessayez ou consultez Avancé pour obtenir de l’aide.",
-  "e9781390eb5f5782": "Inclus avec R4Code. Aucun téléchargement nécessaire.",
+  "cb2d986e3d65b30a": "Inclus avec T3 Code. Aucun téléchargement nécessaire.",
   "e67452f247cc5272": "Désactiver l’extension",
   "199401965e68b97b": "Supprimer l’assistant de capture",
   "1da20f6040c60f86": [
@@ -20458,7 +20283,7 @@
   "2d5c2ae988aab0e2": "Ce fichier de thème n’est pas valide.",
   "e0dba26c06830eb7": "Choisir des fichiers",
   "7a0519cb192a9918": "Lecture…",
-  "3c7aaa7e98251a9c": "Déposez des fichiers .json R4Code ou VS Code",
+  "d9faaa2e9a656592": "Déposez des fichiers .json T3 Code ou VS Code",
   "d9b33fc9ec6e71e5": "Ajouter un thème",
   "bd980445dcea2bc1": "ou importer un fichier",
   "00980f2deaad3a4c": "JSON du thème",
@@ -20606,48 +20431,21 @@
   "fa7d4ad3c25e571f": "Choisissez ce qu’affiche la carte des détails du fil. Sur la carte, faites un clic droit pour cette liste ou faites glisser un élément pour le déplacer.",
   "924e03e2b25540c1": "Réinitialiser les détails du fil à la valeur par défaut",
   "6376ba05eace0f70": ["Détails du fil : ", ["enabled"], " sur ", ["total"], " activés"],
+  "7d79f3ae32610465": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " activés"
+  ],
   "101fae6e491fcc9e": "Ajouté au prompt pour les titres de fil nouveaux ou régénérés.",
   "c8d5543577ecec87": "Réinitialiser les instructions de titre des fils à la valeur par défaut",
   "4a1a459e284d0d3e": "Limiter les titres à quelques mots. Commencer par le sujet principal.",
-  "66029954dc3532cb": "Serveurs MCP",
-  "f0636125267e255b": ["Impossible de se déconnecter de ", ["server"]],
-  "7f29049c25857579": ["Déconnecté de ", ["server"]],
-  "50c4ca8304c74866": ["Impossible de retirer ", ["server"]],
-  "e63d54d19bfab6c5": [["server"], " retiré"],
-  "3945df5ce3096fc9": ["Se déconnecter de ", ["server"]],
-  "ca1bdac0c5379462": ["Revérifier ", ["server"]],
-  "4f9386d0bebc066a": ["Plus d’options pour ", ["server"]],
-  "68175de4e6df4d1d": ["Retirer ", ["server"], " ?"],
-  "ed16b7112186fcee": "Trouvés dans vos agents",
-  "ac0e43322ffe0fa7": "Afficher les serveurs de",
-  "3a77b37d584dee52": ["Déjà dans R4Code. Depuis ", ["agents"], "."],
-  "19aa3c9272e78885": ["Utilise SSE, que R4Code ne prend pas en charge. Depuis ", ["agents"], "."],
-  "79f1be4f3baf28e9": ["Depuis ", ["agents"], "."],
-  "d7bf7c4fdd617190": "Vérification de vos serveurs MCP…",
-  "0b5843cf39b250c2": "Impossible de vérifier vos serveurs MCP",
-  "91024f68f8908901": "Aucun serveur MCP",
-  "cdbde8a55afbeccc": "Ajoutez-en un ici, ou depuis les serveurs de vos agents ci-dessous.",
-  "ce3e67b64d87bb9c": "Déconnexion…",
-  "d763e32b6be676d8": "Les agents ne le reçoivent plus de R4Code, et R4Code s’y déconnecte.",
-  "ef16e16a0a8c838a": "Les agents ne le reçoivent plus de R4Code.",
-  "3c62e152d2486eb3": "Désactivé dans les paramètres. R4Code conserve sa connexion.",
-  "3c68f10b11e4853c": "Désactivé dans les paramètres.",
-  "17362e8085667426": "S'exécute sur cette machine ; les agents le lancent eux-mêmes.",
-  "c7cc4f9a82e53251": "HTTP non chiffré vers une autre machine ; R4Code n'y enverra pas de connexion.",
-  "473f599abfbde3ca": "Connecté. Activez Labs → Passerelle MCP pour que les agents l'utilisent.",
-  "541922f7002fad01": "Activez Labs → Passerelle MCP pour vous connecter ici.",
-  "cc9c77bc5aa091e0": "Connecté. Chaque agent y accède via R4Code.",
-  "b693502ec1a40dde": "Se connecte avec OAuth. Connectez-vous une fois et chaque agent pourra l’utiliser.",
-  "42c76af5160f47ba": "Impossible de le joindre pour vérifier s’il demande une connexion.",
-  "eda816c2b93ad4bc": "Utilise les en-têtes définis ici. Chaque agent le reçoit.",
-  "881e38e7ede78c94": "Aucune connexion requise. Chaque agent le reçoit.",
-  "74d08f0a3e082584": "Serveurs que vos agents chargent depuis leur propre configuration. Ajoutez-en un à R4Code et chaque agent le reçoit, avec une seule connexion conservée par R4Code. La configuration propre de l’agent reste inchangée.",
-  "7d15dc75ec276b91": "Lecture des configurations de vos agents…",
-  "14f96c8b70800339": "Impossible de lire les configurations de vos agents",
-  "afa0931235ed3081": "Aucun serveur MCP trouvé",
-  "4002187b09b9de57": "Ni Claude, ni Codex, ni Grok Build, ni Kiro, ni Antigravity, ni fx n’en nomme dans sa configuration.",
-  "3a47c1420ef44a91": "Tous les agents",
-  "01c4754186b3c479": "Ajouter à R4Code",
   "885c3f0f158e54e3": "Monospace du système",
   "fcb3d30a4941a9ff": "Réinitialiser la police de l’interface à la valeur par défaut",
   "cd06083d34011f56": "Tout ce qui est hors des blocs de code et du terminal.",
@@ -20690,7 +20488,7 @@
   ],
   "203b0c7de6b8a59b": ["Passer à ", ["label"], " ?"],
   "b12bea69716ccd10": "Les mises à jour de cette app sont désactivées ici, réinstallez-la vous-même pour changer.",
-  "aacab93a953a83e1": "Si R4Code ne se rouvre pas après le redémarrage, ouvrez-le à nouveau.",
+  "b5e89aa812a44aa8": "Si T3 Code ne se rouvre pas après le redémarrage, ouvrez-le à nouveau.",
   "af1ffbe630449b72": ["Passer à ", ["label"]],
   "3f2a49a89d19f97d": [
     "Passer à ",
@@ -20950,7 +20748,7 @@
   "d0e96f3fe761fab8": "API personnalisée",
   "8666717172688da8": "Vérification du statut du fournisseur",
   "e855a298a345f695": "En attente des détails d’installation et d’authentification du serveur.",
-  "fc19c9defedbfa84": "Ce fournisseur est installé mais désactivé pour les nouvelles sessions dans R4Code.",
+  "c0e943a50a58a9bf": "Ce fournisseur est installé mais désactivé pour les nouvelles sessions dans T3 Code.",
   "0e32cc7d63961210": "Introuvable",
   "f07b905ec4f8c3cb": "CLI non détectée dans le PATH.",
   "08edaeb8f59af541": ["Non authentifié · ", ["method"]],
@@ -21033,7 +20831,6 @@
   "057b5e3a90013be0": "Diffs et pull requests",
   "6cc80e231e32f6d3": "Raccourcis clavier",
   "c1d65ff684515b18": "Tâches planifiées",
-  "6d094f19f872ffda": "Outils",
   "d539069ef50b4453": "Gestion de versions et tickets",
   "e3c934558953f8ae": "Partage et accès",
   "cb42df13dee0dc91": "Secrets",
@@ -21095,12 +20892,11 @@
   "87826b0c9c56666e": "masquer appels d’outils commandes modifications recherches journal de travail activité discussion silencieuse zen réponses finales uniquement",
   "c5fe746ec731243f": "accessibilité a11y lecteur d’écran nvda jaws voiceover orca narrateur synthèse vocale annoncer lire à voix haute messages activité étapes",
   "6a6e92b79568d715": "accessibilité a11y lecteur d’écran nvda jaws voiceover orca narrateur titre de fenêtre titre d’onglet alt tab barre des tâches statut du fil ordre en cours approbation",
-  "7f7311322c0ae720": "bêta partager invité invitation lien coéquipier regarder r4code connect tunnel",
+  "88a0f175a2ee5030": "bêta partager invité invitation lien coéquipier regarder t3 connect tunnel",
   "5100b41c18d510a4": "bêta associer une autre machine vps pair agents y travaillent déléguer",
   "250a9fc4b7e8bbda": "bêta workflow exécutions durables automatisation étapes planification webhook dossier",
   "ad9c3407cab83d7a": "workflow historique rétention supprimer anciennes exécutions ignorées webhook history retention skipped runs",
   "7e4e0b984dd8e00d": "bêta tab autocomplétion prédire prochain message claude codex texte fantôme",
-  "68cb5aca87d53d1d": "bêta mcp serveur passerelle gateway connexion oauth jeton claude codex connecteur proxy",
   "6c09c8eca7fa5da8": "Hôtes d’appareils Simlock (alpha)",
   "f64cfb78d6194173": "bêta alpha simlock callstack simulateur émulateur ios android pool bail passerelle",
   "53893f6abff70b43": "bêta rapide worktree extraction clone apfs copie sur écriture cache macos vitesse",
@@ -21187,8 +20983,6 @@
   "4789486105d5b4aa": "modèle api clé d’api openai openrouter anthropic ollama lm studio point de terminaison personnalisé url de base titres de fils messages de commit",
   "ba742ef27be1950e": "Intervalle de vérification de l’état",
   "17705d2a5c2f4986": "actualiser disponibilité versions état d’authentification modèles sondes en arrière-plan secondes désactivé",
-  "d0a704131bf21945": "outils tools mcp serveur ajouter modifier retirer connexion déconnexion oauth passerelle connecteur jeton révoquer",
-  "152ac21fae301582": "importer mcp serveurs claude codex grok cursor kiro antigravity configuration",
   "9218dce2812c9f0d": "autoriser désactiver activer ouvrir piloter aperçu outils sessions remplacement par projet",
   "81aca3de1b2118ca": "appareil hôtes ssh distant mac mini identité clé connexion eas expo cloud simlock pool passerelle simulateurs locaux",
   "13af20be1cca2a7e": "Les agents peuvent utiliser les appareils",
@@ -21233,15 +21027,15 @@
   "8e35418e7d8df684": "tunnel géré cloud autres appareils tunnels distants limite t3 chat",
   "cbd886a9eb4918dc": "URL MCP",
   "7d0153532b939385": "agents externes chatgpt claude codex hébergé bot oauth serveur adresse copier",
-  "f93c21e3098dcd27": "r4code connect appareils approuver refuser confiance révoquer code d’appairage sécurité compte",
+  "837fdf5088c8882a": "t3 connect appareils approuver refuser confiance révoquer code d’appairage sécurité compte",
   "8ff171e5aaff7018": "Conserver les webhooks hors ligne",
-  "933d8c9caaa59f64": "webhook automatisations file d’attente hors ligne boîte aux lettres r4code connect",
+  "60669bf712200346": "webhook automatisations file d’attente hors ligne boîte aux lettres t3 connect",
   "2871d7ead7da3488": "mobile notifications push live activities tunnel cloud",
   "918229b38ab2c831": "Tunnel d’aperçu",
   "f3ad6fb1c4a347e5": "localhost loopback redirection de ports ouvrir sur cet appareil onglets navigateur diffusion sécurité port forwarding",
   "c9830652a255727f": "connexions serveur backend local accès distant autorisations administratives portée liens d’appairage code qr clients autorisés sessions révoquer point de terminaison",
   "7a08bf5ecf7df3eb": "associer pair autre machine vps agents y travaillent transfert code d’appairage",
-  "c762013d45aef53f": "ajouter appairer backend hôte code ssh config agent tunnel enregistré r4code connect",
+  "e20f0878193be8ee": "ajouter appairer backend hôte code ssh config agent tunnel enregistré t3 connect",
   "4bfcc5874edbfbc4": "Répartition de charge",
   "71d313d6073a3f20": "automatique machine environnement ressources cpu mémoire capacité préférence poids projets partagés",
   "27c0cd860622936f": "Partage des pull requests",
@@ -21313,7 +21107,7 @@
   "5d79960ab601b701": "Choisir un raccourci",
   "2fbd421139ce3c29": "Revenir en arrière",
   "c4828c33d09ed09c": "Avancer",
-  "35b80cc279c3b54b": "Accueil R4Code",
+  "18600b36873c0a35": "Accueil T3 Code",
   "aba2fe3ecdb4e1ed": [
     [
       "count",
@@ -21331,7 +21125,7 @@
   "559c03ba240f117f": "Le serveur de cet ordinateur n’est pas encore connecté",
   "4f9941ad8ed5c541": "Réessayez quand il sera connecté.",
   "9a31dcf7a4717ebd": ["Impossible d’ajouter « ", ["name"], " »"],
-  "f36857d013a60221": "R4Code n’a pas pu lire le chemin du dossier.",
+  "b77bc7ec08065beb": "T3 Code n’a pas pu lire le chemin du dossier.",
   "975137f883225ea8": "Seuls des dossiers peuvent être ajoutés comme projets",
   "b1334089f58d4000": "Déposez des fichiers sur un fil pour les joindre.",
   "ba96aa0a018ba351": "Déposez des dossiers pour ajouter des projets",
@@ -21349,10 +21143,10 @@
   "20de429f218cecde": [["name"], " est surchargé"],
   "cc68f10e6c5a1150": "Les agents attendent sans cesse que le système libère de la mémoire, ils peuvent donc cesser de répondre. Arrêter le plus gros agent aide les autres.",
   "86bfd4007360f1b2": "Les agents échouent une fois le disque plein. Supprimez les worktrees dont vous n’avez plus besoin.",
-  "0e83ab899b55c0f2": [
+  "54088d2b7b56b87b": [
     "Il reste ",
     ["free"],
-    " là où R4Code conserve ses données et ses worktrees. Les agents échouent une fois l’espace plein. Supprimez les worktrees dont vous n’avez plus besoin."
+    " là où T3 Code conserve ses données et ses worktrees. Les agents échouent une fois l’espace plein. Supprimez les worktrees dont vous n’avez plus besoin."
   ],
   "79c1175191d93fb9": "Le travail attend un processeur libre la plupart du temps, les agents et les builds sont donc lents.",
   "a6932d527b6e3772": "Le travail attend la plupart du temps des lectures et écritures disque, les agents sont donc lents.",
@@ -21644,7 +21438,7 @@
   "3d9a2f6b9c114039": "Fournisseurs",
   "f4baf8deafbb227d": "Ignorés",
   "f938bb483eb3d189": "redémarre en dernier",
-  "7f0234964b039d89": "mettez à jour R4Code sur cette machine",
+  "c7a96a282279387e": "mettez à jour T3 Code sur cette machine",
   "4a537961b4c9ed6d": "non connecté",
   "b65827a0bb2842d9": "nécessite une mise à jour manuelle",
   "034c3b83bc55849a": ["sur le canal ", ["channel"]],
@@ -21895,8 +21689,8 @@
   "ef55990f7990c126": [["machine"], " : ", ["failure"]],
   "a7be9c004ebea0fa": ["Pas revenu après ", ["minutes"], " minutes"],
   "2d7f09fb99b5c4a9": "La mise à jour ne s’est pas appliquée",
-  "5b5cc0f5fbd99c5e": [
-    "R4Code est toujours en ",
+  "03deefc7f37055c1": [
+    "T3 Code est toujours en ",
     ["current"],
     ". Installez à nouveau ",
     ["version"],
@@ -21928,13 +21722,13 @@
   "e7bc1ae8c3cc7ad1": [["step"], ", étape ", ["number"], ", ", ["summary"]],
   "714f828e9d55616b": [["step"], ", étape ", ["number"]],
   "8d802467f2a7f93b": "Afficher l’utilisation des agents ?",
-  "89d0ccc41dbd97fa": "R4Code lit ces données pour chaque agent, sur tout le système. Choisissez les agents à autoriser.",
+  "7722abfa18e471c0": "T3 Code lit ces données pour chaque agent, sur tout le système. Choisissez les agents à autoriser.",
   "d0eb90f0a42166b7": "Ne pas autoriser",
   "c23c1f8ee3808edb": "Autoriser",
   "bdce0ad68690fdc1": "Lit son historique de sessions, ainsi que sa connexion pour rattacher les limites à votre compte et demander à Anthropic vos crédits de réinitialisation.",
   "693a46777fff9c2c": "Lit sa base de données d’utilisation, ainsi que sa clé Go pour demander à OpenCode vos limites Go.",
   "53e3445f40979e50": "Lit son historique de conversations.",
-  "0444573afe233dc0": "Demande à Grok Build l’utilisation de votre compte, avec la clé d’API fournie à R4Code.",
+  "c28218a21b0c1bc4": "Demande à Grok Build l’utilisation de votre compte, avec la clé d’API fournie à T3 Code.",
   "dd05e52097323d6a": "Lit son historique de sessions.",
   "7c9ec5cf59c9dbda": "En avance : consommation plus rapide que l’écoulement de la fenêtre",
   "5c8b7faca2aff2b3": "Au rythme de la fenêtre",
@@ -22656,7 +22450,7 @@
   "16f1a3f1b6ae2035": "Ce fil n’existe plus.",
   "4963c6955bddfb92": "Chargement du fil…",
   "11dd359b78813cb2": "Fil d’Ariane des workflows",
-  "c51de4c633a4b8b2": "Environnement",
+  "6dee991a67aeabcf": "Environnement",
   "1cc2901cea59419c": "Affichage des workflows",
   "5a91caa9e89d9378": "Définitions",
   "97c2f81dfd3f97c7": "Les workflows sont désactivés",
@@ -22842,5 +22636,211 @@
   "8a7fde7c3ead39fc": "Guide de revue prêt",
   "6d7f7e9d1c304fbf": "Échec du guide de revue",
   "3c0251c48f1b09b1": "Ouvrir le guide",
-  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue"
+  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue",
+  "4674823505f89562": "Les agents accèdent aux serveurs MCP HTTP via T3 Code, qui s'y connecte et garde la connexion hors de la configuration de l'agent. Les serveurs connectés ailleurs se reconnectent ici. Les fils ouverts basculent au redémarrage de leur agent.",
+  "889c35cc22f62748": "Passerelle MCP",
+  "68cb5aca87d53d1d": "bêta mcp serveur passerelle gateway connexion oauth jeton claude codex connecteur proxy",
+  "f0636125267e255b": ["Impossible de se déconnecter de ", ["server"]],
+  "7f29049c25857579": ["Déconnecté de ", ["server"]],
+  "3945df5ce3096fc9": ["Se déconnecter de ", ["server"]],
+  "d7bf7c4fdd617190": "Vérification de vos serveurs MCP…",
+  "0b5843cf39b250c2": "Impossible de vérifier vos serveurs MCP",
+  "91024f68f8908901": "Aucun serveur MCP",
+  "ce3e67b64d87bb9c": "Déconnexion…",
+  "17362e8085667426": "S'exécute sur cette machine ; les agents le lancent eux-mêmes.",
+  "03e5beb5c9f04c32": "HTTP non chiffré vers une autre machine ; T3 Code n'y enverra pas de connexion.",
+  "473f599abfbde3ca": "Connecté. Activez Labs → Passerelle MCP pour que les agents l'utilisent.",
+  "541922f7002fad01": "Activez Labs → Passerelle MCP pour vous connecter ici.",
+  "6d094f19f872ffda": "Outils",
+  "e9527838e38b52d1": "Désactivé dans les paramètres. T3 Code conserve sa connexion.",
+  "3c68f10b11e4853c": "Désactivé dans les paramètres.",
+  "46d479d1b152442f": [["server"], " enregistré"],
+  "d4a54e392cc7b9aa": [["server"], " ajouté"],
+  "f59c4eab59b5c8dd": "Ajouter un serveur MCP",
+  "d3262164682ff1f5": ["Modifier ", ["server"]],
+  "66436082d2f0231b": ["Ajouter ", ["server"], " à T3 Code"],
+  "8c7e8e15a62e2dea": "Comment T3 Code le joint",
+  "a09e9567c6f08d66": ["T3 Code ne conserve pas ces réglages : ", ["settings"], "."],
+  "be21b2f58d2e4c60": "Nom de l’en-tête",
+  "1894118c5ac15892": "Nom de la variable",
+  "e97d4e7821636f8b": "Enregistré. Saisissez une valeur pour le remplacer.",
+  "3bcdb4aa83c99ebf": "Valeur",
+  "427ae6ae4b00ea39": ["Valeur de l’en-tête ", ["name"]],
+  "9d81377ebcc1ad8c": ["Valeur de ", ["name"]],
+  "305dbd9eab931373": "Retirer l’en-tête",
+  "a8f1086a51ee475d": "Retirer la variable",
+  "6c0859dc1af3b156": "Chaque agent le reçoit de T3 Code. La configuration propre de l’agent reste inchangée.",
+  "c6441dec648218e1": "Chaque agent de cet environnement le reçoit.",
+  "dc634d8a4725cea7": "URL",
+  "4b38d6d240fa28ea": "Arguments, un par ligne",
+  "6447d18e36447191": "En-têtes",
+  "9cdd790f59a62a8e": "Variables d’environnement",
+  "c9ecf66bcd100d79": "Ajouter un en-tête",
+  "51084dc8b78ed141": [
+    "Écrivez ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "${NAME}"
+    },
+    " pour lire une valeur dans les variables de l’environnement au lieu de l’enregistrer ici."
+  ],
+  "27b44316eab62b46": "Ajouter un serveur",
+  "47ad995f980033f7": "T3 Code a déjà un serveur portant ce nom.",
+  "d5ae1220fef464ca": "Utilisez des lettres minuscules, des chiffres, - et _, en commençant par une lettre.",
+  "b8f689eb90bde889": "Saisissez la commande qui démarre le serveur.",
+  "5997d8db800cf069": "Saisissez l’URL du serveur.",
+  "eed34bc76fe74838": "Saisissez une URL http:// ou https://.",
+  "c2ac0eee8da337ef": "Donnez-lui un nom sans espaces.",
+  "25a4a012dd886310": "Ce nom est déjà utilisé plus haut.",
+  "00d8e3b4b0df9b81": "Saisissez une valeur ou retirez-la.",
+  "5528dc2da8d80128": "Secret",
+  "66029954dc3532cb": "Serveurs MCP",
+  "ed16b7112186fcee": "Trouvés dans vos agents",
+  "50c4ca8304c74866": ["Impossible de retirer ", ["server"]],
+  "e63d54d19bfab6c5": [["server"], " retiré"],
+  "4f9386d0bebc066a": ["Plus d’options pour ", ["server"]],
+  "68175de4e6df4d1d": ["Retirer ", ["server"], " ?"],
+  "7146ffd6532f52e0": ["Déjà dans T3 Code. Depuis ", ["agents"], "."],
+  "2df577e0378886e8": ["Utilise SSE, que T3 Code ne prend pas en charge. Depuis ", ["agents"], "."],
+  "79f1be4f3baf28e9": ["Depuis ", ["agents"], "."],
+  "cdbde8a55afbeccc": "Ajoutez-en un ici, ou depuis les serveurs de vos agents ci-dessous.",
+  "b8754f7527d78d38": "Les agents ne le reçoivent plus de T3 Code, et T3 Code s’y déconnecte.",
+  "e1c877654d08f0ac": "Les agents ne le reçoivent plus de T3 Code.",
+  "7d15dc75ec276b91": "Lecture des configurations de vos agents…",
+  "14f96c8b70800339": "Impossible de lire les configurations de vos agents",
+  "afa0931235ed3081": "Aucun serveur MCP trouvé",
+  "4002187b09b9de57": "Ni Claude, ni Codex, ni Grok Build, ni Kiro, ni Antigravity, ni fx n’en nomme dans sa configuration.",
+  "11d647aba8edc375": "Ajouter à T3 Code",
+  "d0a704131bf21945": "outils tools mcp serveur ajouter modifier retirer connexion déconnexion oauth passerelle connecteur jeton révoquer",
+  "152ac21fae301582": "importer mcp serveurs claude codex grok cursor kiro antigravity configuration",
+  "ca1bdac0c5379462": ["Revérifier ", ["server"]],
+  "3813b5c58b2276b0": "Connecté. Chaque agent y accède via T3 Code.",
+  "b693502ec1a40dde": "Se connecte avec OAuth. Connectez-vous une fois et chaque agent pourra l’utiliser.",
+  "42c76af5160f47ba": "Impossible de le joindre pour vérifier s’il demande une connexion.",
+  "eda816c2b93ad4bc": "Utilise les en-têtes définis ici. Chaque agent le reçoit.",
+  "881e38e7ede78c94": "Aucune connexion requise. Chaque agent le reçoit.",
+  "29dd981bf838aad1": "Seulement si le client en a un",
+  "43c1f0f9ff920a00": "ID client",
+  "c684ff9c409fc8c0": "Secret client",
+  "2645be659a9140fb": "Émetteur, s’il n’est pas celui du serveur",
+  "7cdd2d273988c65d": "Point de terminaison des jetons, s’il n’est pas à l’adresse de l’émetteur",
+  "7c9b0b2119661b39": "Saisissez l’ID client que vous avez enregistré.",
+  "b9c4c7d3dfe7987e": "Enregistrement du client",
+  "8bc4b2121710b2ea": "Enregistrement du client",
+  "5f35cdb6701a255d": "Automatique",
+  "503855211a14e0ae": "Manuel",
+  "f119b08bc6441449": "Utilisez un client enregistré auprès du serveur, pour les serveurs comme ceux de Google qui ne laissent pas T3 Code en enregistrer un.",
+  "86e96d05466345ab": "T3 Code enregistre lui-même un client quand le serveur se connecte avec OAuth et le permet.",
+  "ac0e43322ffe0fa7": "Afficher les serveurs de",
+  "a50daba49bf3deeb": "Serveurs que vos agents chargent depuis leur propre configuration. Ajoutez-en un à T3 Code et chaque agent le reçoit, avec une seule connexion conservée par T3 Code. La configuration propre de l’agent reste inchangée.",
+  "3a47c1420ef44a91": "Tous les agents",
+  "40444c5493b45927": "L'agent a besoin de cette connexion pour utiliser le serveur. Vous la terminerez dans votre navigateur.",
+  "f52e87345a345e4a": [["server"], " nécessite une connexion dans T3 Code"],
+  "8c543c73a3b7c3f5": "Retirer un serveur MCP",
+  "97c5edf5963a188d": "Lister les serveurs MCP",
+  "aef5df95b3f3c660": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Serveurs MCP vérifiés ", ["count"], " fois"],
+        "other": ["Serveurs MCP vérifiés ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "51963f5d0bd9ccdf": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Serveurs MCP listés",
+        "declined": "Liste des serveurs MCP refusée",
+        "failed": "Impossible de lister les serveurs MCP",
+        "inProgress": "Liste des serveurs MCP en cours",
+        "other": "Liste des serveurs MCP en cours",
+        "stopped": "Liste des serveurs MCP arrêtée"
+      }
+    ]
+  ],
+  "b4bd920198f2446f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["", ["count"], " serveur MCP retiré"],
+        "other": ["", ["count"], " serveurs MCP retirés"]
+      }
+    ]
+  ],
+  "eb9a5eca00ab1289": "Configurer un serveur MCP",
+  "e6cda34a73899236": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Serveur MCP configuré",
+        "declined": "Configuration d'un serveur MCP refusée",
+        "failed": "Impossible de configurer un serveur MCP",
+        "inProgress": "Configuration d'un serveur MCP",
+        "other": "Configuration d'un serveur MCP",
+        "stopped": "Configuration d'un serveur MCP arrêtée"
+      }
+    ]
+  ],
+  "e9b9f9db57cc859f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["", ["count"], " serveur MCP configuré"],
+        "other": ["", ["count"], " serveurs MCP configurés"]
+      }
+    ]
+  ],
+  "5ab61492f25b40ff": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Serveur MCP retiré",
+        "declined": "Retrait d'un serveur MCP refusé",
+        "failed": "Impossible de retirer un serveur MCP",
+        "inProgress": "Retrait d'un serveur MCP",
+        "other": "Retrait d'un serveur MCP",
+        "stopped": "Retrait d'un serveur MCP arrêté"
+      }
+    ]
+  ],
+  "f80b4b6d124f8863": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative de configuration de ", ["count"], " serveur MCP"],
+        "other": ["Tentative de configuration de ", ["count"], " serveurs MCP"]
+      }
+    ]
+  ],
+  "b9a1b086b2f18ed6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative de retrait de ", ["count"], " serveur MCP"],
+        "other": ["Tentative de retrait de ", ["count"], " serveurs MCP"]
+      }
+    ]
+  ],
+  "888e374f90f72c5c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative de vérification des serveurs MCP ", ["count"], " fois"],
+        "other": ["Tentative de vérification des serveurs MCP ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "4ffc7bec32e0b867": ["Éléments de navigation : ", ["enabled"], " sur ", ["total"], " activés"]
 }

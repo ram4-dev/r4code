@@ -133,9 +133,9 @@ const withTempDirectory = <A, E, R>(
     (root) => Effect.promise(() => NodeFSP.rm(root, { recursive: true, force: true })),
   );
 
-describe("r4code server command safety", () => {
+describe("t3 server command safety", () => {
   it.effect("rejects unknown command words without creating a home or project", () =>
-    withTempDirectory("r4code-cli-unknown-", (root) =>
+    withTempDirectory("t3-cli-unknown-", (root) =>
       Effect.gen(function* () {
         const baseDir = NodePath.join(root, "home");
         for (const word of [
@@ -159,7 +159,7 @@ describe("r4code server command safety", () => {
   );
 });
 
-describe("r4code app", () => {
+describe("t3 app", () => {
   it.live.each(["permissions", "owner", "symlink", "missing owner"] as const)(
     "rejects unsafe %s on the socket directory before sending",
     (unsafe) =>
@@ -167,14 +167,14 @@ describe("r4code app", () => {
         const platform = yield* HostProcess.Platform;
         if (platform === "win32") return;
         yield* withTempDirectory(
-          "r4code-app-unsafe-",
+          "t3-app-unsafe-",
           (root) =>
             Effect.gen(function* () {
               yield* Effect.acquireRelease(
                 Effect.sync(() => setProcessEnv("TMPDIR", root)),
                 (restore) => Effect.sync(restore),
               );
-              const baseDir = NodePath.join(root, ".r4code");
+              const baseDir = NodePath.join(root, ".t3");
               const userId = yield* HostProcess.UserId;
               assert(userId !== undefined);
               const expectedUserId =
@@ -207,16 +207,16 @@ describe("r4code app", () => {
       }),
   );
 
-  it.effect("uses R4CODE_HOME or --base-dir and sends the default or explicit path", () =>
-    withTempDirectory("r4code-app-command-test-", (root) =>
+  it.effect("uses T3CODE_HOME or --base-dir and sends the default or explicit path", () =>
+    withTempDirectory("t3-app-command-test-", (root) =>
       Effect.gen(function* () {
-        const baseDir = NodePath.join(root, "r4code-home");
+        const baseDir = NodePath.join(root, "t3-home");
         const explicitPath = NodePath.join(root, "project");
         const platform = yield* HostProcess.Platform;
         const workingDirectory = yield* HostProcess.WorkingDirectory;
         const desktop = yield* fakeDesktop({ baseDir });
 
-        yield* runCli(["app"], { R4CODE_HOME: baseDir });
+        yield* runCli(["app"], { T3CODE_HOME: baseDir });
         yield* runCli(["app", explicitPath, "--base-dir", baseDir]);
 
         expect(desktop.received.map((request) => request.workspaceRoot)).toEqual([

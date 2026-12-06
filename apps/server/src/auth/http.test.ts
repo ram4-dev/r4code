@@ -123,7 +123,7 @@ it.effect("sets the selected browser session cookies through the HTTP route", ()
           expect(devCookie).toContain("HttpOnly");
           expect(devCookie).toContain(`=${DEV_TOKEN};`);
           expect(devCookies).toContainEqual(
-            expect.stringMatching(/^r4code_session_[^=]*=;.*Max-Age=0/),
+            expect.stringMatching(/^t3_session_[^=]*=;.*Max-Age=0/),
           );
           expect(devCookies.filter((cookie) => /;\s*Secure/i.test(cookie))).toEqual([]);
           const httpsResponse = await environmentA.handler(
@@ -164,7 +164,7 @@ it.effect("sets the selected browser session cookies through the HTTP route", ()
           expect(restrictedResponse.status).toBe(200);
           const restrictedCookies = restrictedResponse.headers.getSetCookie();
           expect(restrictedCookies).toHaveLength(1);
-          expect(restrictedCookies[0]).toMatch(/^r4code_session_/);
+          expect(restrictedCookies[0]).toMatch(/^t3_session_/);
           expect(restrictedCookies[0]).not.toContain("t3_dev_session_");
         }),
       ([environmentA, environmentB]) =>

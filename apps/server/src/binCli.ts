@@ -1,4 +1,3 @@
-import { CLI_NAME } from "@t3tools/shared/distribution";
 import { doctorCommand } from "./cli/doctor.ts";
 import { policyCommand } from "./cli/policy.ts";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
@@ -63,7 +62,7 @@ const connectUnavailableCommand = Command.make("connect", {
   Command.withHandler(() =>
     Effect.fail(
       new CliError.ShowHelp({
-        commandPath: [CLI_NAME, "connect"],
+        commandPath: ["t3", "connect"],
         errors: [new ConnectPublicConfigMissingError({ cause: connectPublicConfigMissingMessage })],
       }),
     ),
@@ -71,16 +70,16 @@ const connectUnavailableCommand = Command.make("connect", {
 );
 
 export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
-  Command.make(CLI_NAME, { ...sharedServerCommandFlags }).pipe(
+  Command.make("t3", { ...sharedServerCommandFlags }).pipe(
     Command.withDescription(
-      "Run R4Code in this terminal and open it in your browser. To use it from your other devices, run `r4code up`.",
+      "Run T3 Code in this terminal and open it in your browser. To use it from your other devices, run `t3 up`.",
     ),
     Command.withHandler(runDefaultServerCommand),
     Command.withSubcommands([
       Command.make("help").pipe(
         Command.withDescription("Show command help."),
         Command.withHandler(() =>
-          Effect.fail(new CliError.ShowHelp({ commandPath: [CLI_NAME], errors: [] })),
+          Effect.fail(new CliError.ShowHelp({ commandPath: ["t3"], errors: [] })),
         ),
       ),
       acpMcpBridgeCommand,

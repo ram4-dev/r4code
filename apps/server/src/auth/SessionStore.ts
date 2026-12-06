@@ -1,4 +1,3 @@
-import { installationScopes } from "./installationOwner.ts";
 import {
   AuthSessionId,
   AuthAdministrativeClientScopes,
@@ -739,13 +738,12 @@ const make = Effect.gen(function* () {
       const sessionExpiresAt = input?.renewalWindow
         ? DateTime.add(issuedAt, { milliseconds: Duration.toMillis(input.renewalWindow) })
         : expiresAt;
-      const subject = input?.subject ?? "browser";
       const claims: SessionClaims = {
         v: 1,
         kind: "session",
         sid: sessionId,
-        sub: subject,
-        scopes: installationScopes(subject, input?.scopes ?? AuthStandardClientScopes),
+        sub: input?.subject ?? "browser",
+        scopes: input?.scopes ?? AuthStandardClientScopes,
         method: input?.method ?? "browser-session-cookie",
         ...(input?.proofKeyThumbprint ? { jkt: input.proofKeyThumbprint } : {}),
         ...(input?.runtimeModeCeiling ? { rtc: input.runtimeModeCeiling } : {}),

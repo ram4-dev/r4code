@@ -1,6 +1,5 @@
-/** Worktrees use isolated .r4code state; ambient R4CODE_HOME could otherwise select the live userdata database. */
+/** Worktrees use isolated .t3 state; ambient T3CODE_HOME could otherwise select the live userdata database. */
 
-import { HOME_DIRECTORY_NAME } from "./distribution.ts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -63,5 +62,5 @@ export const resolveWorktreeT3Home = Effect.fn("devHome.resolveWorktreeT3Home")(
     return undefined;
   }
   const path = yield* Path.Path;
-  return path.join(worktreePath, HOME_DIRECTORY_NAME);
+  return path.join(worktreePath, ".t3");
 });

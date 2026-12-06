@@ -73,9 +73,7 @@ export const AuthEnvironmentScopes = Schema.Array(AuthEnvironmentScope);
 export type AuthEnvironmentScopes = typeof AuthEnvironmentScopes.Type;
 
 export const AuthGrantScope = Schema.Literals(
-  AuthEnvironmentScope.literals.filter(
-    (scope) => scope !== AuthReviewWriteScope && scope !== AuthEnvironmentMaintainScope,
-  ),
+  AuthEnvironmentScope.literals.filter((scope) => scope !== AuthReviewWriteScope),
 );
 export type AuthGrantScope = typeof AuthGrantScope.Type;
 export const AuthGrantScopes = Schema.Array(AuthGrantScope);
@@ -160,6 +158,7 @@ export const AuthStandardClientScopes = [
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
   AuthProvidersManageScope,
+  AuthEnvironmentMaintainScope,
   AuthPreviewOperateScope,
   AuthDiagnosticsReadScope,
   AuthTerminalReadScope,
@@ -175,7 +174,6 @@ export const AuthStandardClientScopes = [
 
 export const AuthAdministrativeClientScopes = [
   ...AuthStandardClientScopes,
-  AuthEnvironmentMaintainScope,
   AuthRelayConfigureScope,
 ] as const;
 

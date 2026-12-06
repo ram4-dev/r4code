@@ -32,7 +32,8 @@
     "typecheck": "effect-tsgo tsrs --noEmit",
     "test": "vp test run --config ../../vite.config.ts --dir .",
     "generate": "node scripts/generate.ts",
-    "probe": "node test/examples/codex-app-server-probe.ts"
+    "probe": "node test/examples/codex-app-server-probe.ts",
+    "probe:realtime": "node test/examples/realtime-probe/main.ts"
   },
   "dependencies": {
     "effect": "catalog:"
@@ -42,6 +43,7 @@
     "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
+    "playwright-core": "1.64.1",
     "vite-plus": "catalog:"
   }
 }

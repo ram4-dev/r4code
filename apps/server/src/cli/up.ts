@@ -1,3 +1,4 @@
+import { Distribution } from "@t3tools/shared/distribution";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -435,7 +436,7 @@ const setUp = Effect.fn("cli.up")(function* (flags: {
         }
         if (outcome === "skipped") {
           yield* Console.log(
-            "The installed service was not restarted. Run `t3 service status` to see why.",
+            `The installed service was not restarted. Run \`${Distribution.cliCommand} service status\` to see why.`,
           );
         }
         started = outcome === "restarted";

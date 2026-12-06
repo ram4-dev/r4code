@@ -153,6 +153,7 @@ export const deriveMeasurements = (events: ReadonlyArray<PageEvent>): Measuremen
   let remotePlaying = false;
   let lastSpeechEnd: number | null = null;
   let bargeInStart: number | null = null;
+  let roundSampled = false;
 
   for (const event of events.toSorted((a, b) => a.t - b.t)) {
     switch (event.kind) {
@@ -160,10 +161,16 @@ export const deriveMeasurements = (events: ReadonlyArray<PageEvent>): Measuremen
         currentRound = event.round;
         lastSpeechEnd = null;
         bargeInStart = null;
+        roundSampled = false;
         break;
       case "mic-speech-start":
         lastSpeechEnd = null;
-        if (currentRound === "barge-in" && remotePlaying && bargeInStart === null) {
+        if (
+          currentRound === "barge-in" &&
+          remotePlaying &&
+          bargeInStart === null &&
+          !roundSampled
+        ) {
           bargeInStart = event.t;
         }
         break;
@@ -172,9 +179,10 @@ export const deriveMeasurements = (events: ReadonlyArray<PageEvent>): Measuremen
         break;
       case "remote-audio-start":
         remotePlaying = true;
-        if (currentRound === "ask" && lastSpeechEnd !== null) {
+        if (currentRound === "ask" && lastSpeechEnd !== null && !roundSampled) {
           endOfSpeechToFirstAudioMs.push(event.t - lastSpeechEnd);
           lastSpeechEnd = null;
+          roundSampled = true;
         }
         break;
       case "remote-audio-silence":
@@ -182,6 +190,7 @@ export const deriveMeasurements = (events: ReadonlyArray<PageEvent>): Measuremen
         if (bargeInStart !== null) {
           bargeInToSilenceMs.push(event.t - bargeInStart);
           bargeInStart = null;
+          roundSampled = true;
         }
         break;
       default:
@@ -201,6 +210,7 @@ export const deriveMeasurements = (events: ReadonlyArray<PageEvent>): Measuremen
 const countRounds = (events: ReadonlyArray<PageEvent>, name: "ask" | "barge-in" | "tool-task") =>
   events.filter((event) => event.kind === "round" && event.round === name).length;
 
+/** Series hold at most one sample per round, so enough samples means every round has one. */
 const callVerdict = (rounds: number, samples: number): Verdict =>
   rounds === 0 ? "not-run" : samples >= rounds ? "pass" : "fail";
 

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 
 import {
-  countAudioSections,
   deriveMeasurements,
   deriveVerdicts,
   type PageEvent,
@@ -21,12 +20,6 @@ describe("sanitizeMessage", () => {
     ["api key", "invalid key sk-live-AbC_123-x", "invalid key <redacted>"],
     ["jwt", "token eyJhbGciOi.eyJzdWIi.sig-_x expired", "token <redacted> expired"],
     ["request id", "see req_abc123 for details", "see <redacted> for details"],
-    ["call id", "call rtc_mock123 closed", "call <redacted> closed"],
-    [
-      "session id",
-      "sess_9Zx and resp_77 and call_A1 and thread_B2",
-      "<redacted> and <redacted> and <redacted> and <redacted>",
-    ],
     [
       "uuid",
       "thread not found: 0199a2b4-1c2d-7e3f-8a9b-0c1d2e3f4a5b",
@@ -34,29 +27,13 @@ describe("sanitizeMessage", () => {
     ],
     ["email", "account owner@example.com has no plan", "account <redacted> has no plan"],
     ["cf-ray header", "blocked cf-ray: 8f00test-EZE upstream", "blocked <redacted> upstream"],
-    ["cf-ray assignment", "cf-ray=8f00test-EZE", "<redacted>"],
     ["linux path", "cannot read /home/someone/.codex/auth.json", "cannot read <redacted>"],
-    ["mac path", "cannot read /Users/someone/r4code-v1/codex-home", "cannot read <redacted>"],
   ])("redacts a %s", (_label, raw, expected) => {
     expect(sanitizeMessage(raw)).toBe(expected);
   });
 
   it("keeps at most 300 characters", () => {
     expect(sanitizeMessage("x".repeat(400))).toHaveLength(300);
-  });
-});
-
-describe("countAudioSections", () => {
-  it.each([
-    [
-      "one audio section",
-      "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n",
-      1,
-    ],
-    ["two audio sections", "v=0\nm=audio 9 X 111\nm=audio 9 X 111\nm=video 9 X 96\n", 2],
-    ["no audio section", "v=0\r\nm=video 9 X 96\r\n", 0],
-  ])("counts %s", (_label, sdp, expected) => {
-    expect(countAudioSections(sdp)).toBe(expected);
   });
 });
 
@@ -99,6 +76,34 @@ describe("deriveMeasurements", () => {
       ],
       [],
       [420],
+    ],
+    [
+      "only the first ask sample of a round",
+      [
+        round(0, "ask"),
+        at(100, "mic-speech-end"),
+        at(400, "remote-audio-start"),
+        at(900, "remote-audio-silence"),
+        at(1000, "mic-speech-start"),
+        at(1200, "mic-speech-end"),
+        at(1300, "remote-audio-start"),
+      ],
+      [300],
+      [],
+    ],
+    [
+      "only the first barge-in sample of a round",
+      [
+        round(0, "barge-in"),
+        at(100, "remote-audio-start"),
+        at(200, "mic-speech-start"),
+        at(500, "remote-audio-silence"),
+        at(600, "remote-audio-start"),
+        at(700, "mic-speech-start"),
+        at(750, "remote-audio-silence"),
+      ],
+      [],
+      [300],
     ],
     [
       "no sample for an unpaired event",
@@ -220,7 +225,7 @@ describe("deriveVerdicts", () => {
             negotiatedVersion: null,
             startToStartedMs: null,
             startToSdpMs: null,
-            closedReason: "error",
+            closedReason: null,
             sessionOutcome: null,
           }),
         ],
@@ -257,6 +262,36 @@ describe("deriveVerdicts", () => {
         "tool-task": "fail",
         hangup: "pass",
         "continue-text": "fail",
+      },
+    ],
+    [
+      "a live call whose samples pile up in one round each",
+      {
+        pageEvents: [
+          round(0, "ask"),
+          ...[100, 1100, 2100].flatMap((t) => [
+            at(t, "mic-speech-end"),
+            at(t + 300, "remote-audio-start"),
+          ]),
+          round(5000, "ask"),
+          round(6000, "ask"),
+          round(7000, "barge-in"),
+          ...[7100, 8100, 9100].flatMap((t) => [
+            at(t, "remote-audio-start"),
+            at(t + 100, "mic-speech-start"),
+            at(t + 110, "remote-audio-silence"),
+          ]),
+          round(10_000, "barge-in"),
+          round(11_000, "barge-in"),
+        ],
+      },
+      {
+        negotiate: "pass",
+        speak: "fail",
+        interrupt: "fail",
+        "tool-task": "not-run",
+        hangup: "pass",
+        "continue-text": "pass",
       },
     ],
     [

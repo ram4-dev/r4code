@@ -87,6 +87,7 @@ type Target =
   | { readonly mode: "live"; readonly codexHome: string };
 
 const resolveTarget = Effect.fn("RealtimeProbe.resolveTarget")(function* (options: ProbeOptions) {
+  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const home = yield* Config.String("HOME");
   const usage = (message: string) =>
@@ -111,6 +112,12 @@ const resolveTarget = Effect.fn("RealtimeProbe.resolveTarget")(function* (option
   const fromRepo = path.relative(path.resolve(import.meta.dirname, REPO_ROOT), out);
   if (!fromRepo.startsWith("..") && !path.isAbsolute(fromRepo)) {
     return yield* new ProbeUsageError({ message: "--out tiene que quedar fuera del repo" });
+  }
+  const outDir = path.dirname(out);
+  if (Result.isFailure(yield* fs.access(outDir, { writable: true }).pipe(Effect.result))) {
+    return yield* new ProbeUsageError({
+      message: `la carpeta de --out no existe o no se puede escribir: ${outDir}`,
+    });
   }
   return { target, out };
 });
@@ -555,31 +562,31 @@ export const runProbe = Effect.fn("RealtimeProbe.run")(function* (options: Probe
     const webrtcSignals = yield* Ref.make<RealtimeSignals | null>(null);
 
     const handleOffer = Effect.gen(function* () {
+      const body = yield* HttpServerRequest.schemaBodyJson(OfferBody).pipe(Effect.option);
+      if (Option.isNone(body)) {
+        return HttpServerResponse.jsonUnsafe({ error: "oferta inválida" }, { status: 400 });
+      }
       if (yield* Ref.getAndSet(offerTaken, true)) {
         return HttpServerResponse.jsonUnsafe({ error: "ya hay una llamada" }, { status: 409 });
       }
-      const body = yield* HttpServerRequest.schemaBodyJson(OfferBody).pipe(Effect.option);
-      if (Option.isNone(body)) {
-        yield* Ref.set(offerTaken, false);
-        return HttpServerResponse.jsonUnsafe({ error: "oferta inválida" }, { status: 400 });
-      }
-      const result = yield* startRealtime(body.value.sdp);
-      yield* recordAttempt(result.attempt);
-      if (result.answer !== null) {
-        yield* Ref.set(webrtcSignals, result.signals);
-        yield* Ref.set(callActive, true);
-        if (target.mode === "live") {
-          yield* updateContinuity(() => ({ toolTurnDuringCall: "not-observed" }));
+      return yield* Effect.gen(function* () {
+        const result = yield* startRealtime(body.value.sdp);
+        yield* recordAttempt(result.attempt);
+        if (result.answer !== null) {
+          yield* Ref.set(webrtcSignals, result.signals);
+          yield* Ref.set(callActive, true);
+          if (target.mode === "live") {
+            yield* updateContinuity(() => ({ toolTurnDuringCall: "not-observed" }));
+          }
         }
-      }
-      yield* Deferred.succeed(offerHandled, undefined);
-      if (result.answer === null) {
-        return HttpServerResponse.jsonUnsafe(
-          { error: sanitizeMessage(result.attempt.message ?? result.attempt.outcome) },
-          { status: 502 },
-        );
-      }
-      return HttpServerResponse.jsonUnsafe({ sdp: result.answer });
+        if (result.answer === null) {
+          return HttpServerResponse.jsonUnsafe(
+            { error: sanitizeMessage(result.attempt.message ?? result.attempt.outcome) },
+            { status: 502 },
+          );
+        }
+        return HttpServerResponse.jsonUnsafe({ sdp: result.answer });
+      }).pipe(Effect.ensuring(Deferred.succeed(offerHandled, undefined)));
     });
 
     const handleEvents = HttpServerRequest.schemaBodyJson(EventsBody).pipe(
@@ -602,26 +609,39 @@ export const runProbe = Effect.fn("RealtimeProbe.run")(function* (options: Probe
       host: "127.0.0.1",
       port: 0,
     });
-    yield* server.serve(
-      yield* HttpRouter.toHttpEffect(
-        Layer.mergeAll(
-          HttpRouter.add(
-            "GET",
-            "/",
-            Effect.succeed(
-              HttpServerResponse.text(pageHtml, { contentType: "text/html; charset=utf-8" }),
-            ),
-          ),
-          HttpRouter.add("POST", "/offer", handleOffer),
-          HttpRouter.add("POST", "/events", handleEvents),
-          HttpRouter.add("POST", "/hangup", handleHangup),
-        ),
-      ),
-    );
     if (server.address._tag === "UnixPathAddress") {
       return yield* Effect.die("the probe page must listen on TCP");
     }
-    const pageUrl = `http://127.0.0.1:${server.address.port}/`;
+    const pageHost = `127.0.0.1:${server.address.port}`;
+    const pageUrl = `http://${pageHost}/`;
+    const router = yield* HttpRouter.toHttpEffect(
+      Layer.mergeAll(
+        HttpRouter.add(
+          "GET",
+          "/",
+          Effect.succeed(
+            HttpServerResponse.text(pageHtml, { contentType: "text/html; charset=utf-8" }),
+          ),
+        ),
+        HttpRouter.add("POST", "/offer", handleOffer),
+        HttpRouter.add("POST", "/events", handleEvents),
+        HttpRouter.add("POST", "/hangup", handleHangup),
+      ),
+    );
+    // Any site open in the owner's browser can POST text/plain here; DNS rebinding changes Host.
+    yield* server.serve(
+      Effect.gen(function* () {
+        const { headers } = yield* HttpServerRequest.HttpServerRequest;
+        const origin = headers["origin"];
+        if (
+          headers["host"] !== pageHost ||
+          (origin !== undefined && origin !== `http://${pageHost}`)
+        ) {
+          return HttpServerResponse.empty({ status: 403 });
+        }
+        return yield* router;
+      }),
+    );
 
     if (target.mode === "mock") {
       const browser = yield* Effect.acquireRelease(
@@ -660,6 +680,10 @@ export const runProbe = Effect.fn("RealtimeProbe.run")(function* (options: Probe
       }
     }
 
+    // Claiming the offer slot turns away late offers; a claimed one may still be negotiating.
+    if (yield* Ref.getAndSet(offerTaken, true)) {
+      yield* Deferred.await(offerHandled);
+    }
     const signals = yield* Ref.get(webrtcSignals);
     if (signals !== null) {
       yield* updateWebrtc(yield* stopRealtime(signals));

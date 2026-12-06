@@ -410,6 +410,26 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
     }).pipe(Effect.provide(layerSessionStore())),
   );
 
+  it.effect("reserves install maintenance for owner sessions, including after an upgrade", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore.SessionStore;
+      const sql = yield* SqlClient.SqlClient;
+      const scopes = ["orchestration:read", "environment:maintain"] as const;
+      const owner = yield* sessions.issue({ subject: "desktop-bootstrap", scopes });
+      const paired = yield* sessions.issue({ subject: "one-time-token", scopes });
+      expect(owner.scopes).toEqual(scopes);
+      expect(paired.scopes).toEqual(["orchestration:read"]);
+
+      yield* sql`UPDATE auth_sessions SET scopes = ${JSON.stringify(scopes)}
+                 WHERE session_id = ${paired.sessionId}`;
+      const ticket = yield* sessions.issueWebSocketToken(paired.sessionId);
+      expect((yield* sessions.verify(paired.token)).scopes).toEqual(["orchestration:read"]);
+      expect((yield* sessions.verifyWebSocketToken(ticket.token)).scopes).toEqual([
+        "orchestration:read",
+      ]);
+    }).pipe(Effect.provide(Layer.mergeAll(layerSessionStore(), SqlitePersistence.layerMemory))),
+  );
+
   it.effect("keeps the previous desktop session valid when replacement fails", () =>
     Effect.gen(function* () {
       const sessions = yield* SessionStore.SessionStore;

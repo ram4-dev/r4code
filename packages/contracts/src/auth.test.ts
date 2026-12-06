@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
 import {
+  AuthAdministrativeClientScopes,
   AuthEnvironmentScopes,
   AuthEnvironmentScope,
   authScopeRequiredResponse,
@@ -12,15 +13,22 @@ import {
   sessionGrantsScope,
 } from "./auth.ts";
 
+const decodeAuthGrantScopes = Schema.decodeUnknownSync(AuthGrantScopes);
+
 describe("authorization grants", () => {
   it("decodes legacy review credentials without offering them in new grants", () => {
     const decodeAuthEnvironmentScopes = Schema.decodeSync(AuthEnvironmentScopes);
 
     expect(decodeAuthEnvironmentScopes(["review:write"])).toEqual(["review:write"]);
-    const decodeAuthGrantScopes = Schema.decodeUnknownSync(AuthGrantScopes);
 
     expect(() => decodeAuthGrantScopes(["review:write"])).toThrow();
     expect(AuthStandardClientScopes).not.toContain("review:write");
+  });
+
+  it("reserves installation maintenance for host bootstrap sessions", () => {
+    expect(AuthStandardClientScopes).not.toContain("environment:maintain");
+    expect(AuthAdministrativeClientScopes).toContain("environment:maintain");
+    expect(() => decodeAuthGrantScopes(["environment:maintain"])).toThrow();
   });
 
   // Keep the pre-granular vocabulary frozen to expose compatibility regressions.

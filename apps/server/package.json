@@ -1,14 +1,14 @@
 {
-  "name": "t3",
+  "name": "r4code",
   "version": "0.1.14",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/pingdotgg/t3code",
+    "url": "https://github.com/ram4-dev/r4code",
     "directory": "apps/server"
   },
   "bin": {
-    "t3": "./dist/bin.mjs"
+    "r4code": "./dist/bin.mjs"
   },
   "files": [
     "dist"

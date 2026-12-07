@@ -9,4 +9,4 @@ Tamaño: completo (complexity:high). Coordinador Opus; subagentes según perfil 
 
 Contexto: el commit `b0b4bb2ea` (wip de Codex, 418 archivos) está sin revisar; el research lo describe y el diseño decide qué se conserva.
 
-Próximo paso: review → arreglos → tester (T16+T18) → recorrido Mac (T19, coordinador vía delegate_task en el entorno Mac).
+Próximo paso: esperar M1 en la Mac; luego PR (sacar .humanlayer del árbol como #17/#18, linkear specs por SHA).

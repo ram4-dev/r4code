@@ -16,6 +16,6 @@
 | prohibido | Pushear a upstream o main desde el worker, desplegar, publicar credenciales o transcripciones privadas, ejecutar un cambio de producción y consumir cuentas personales sin autorización para el ensayo. |
 | riesgo alto | Identidad, permisos, conectores, tokens, audio y migraciones. |
 
-La factory toma una issue por vez para este repositorio. GitHub decide los bloqueos obligatorios. Para P1, P2 y R1 el dueño aplica `agent:ready` cuando se resuelve la condición de proveedor o se fija el alcance del release en el [plan](r4code/plan.md).
+La factory toma hasta tres issues a la vez para este repositorio. GitHub decide los bloqueos obligatorios. Para P1, P2 y R1 el dueño aplica `agent:ready` cuando se resuelve la condición de proveedor o se fija el alcance del release en el [plan](r4code/plan.md).
 
 La factory despacha con la skill `rstack:issue-worker` del plugin rstack para Claude Code y las skills de pstack ya instaladas. La [skill local de Codex](../.agents/skills/rstack-issue-worker/SKILL.md) queda como alternativa si se vuelve a despachar con Codex. Para pausar la toma de una issue pendiente, quitar `agent:ready`. Para detener un turno en curso, operar sobre su thread en T3.

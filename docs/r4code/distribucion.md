@@ -73,6 +73,9 @@ Primero, `r4code uninstall --yes` quita el servicio, el launcher y `~/.r4code/ru
 - `~/Library/Preferences/io.github.ram4dev.r4code.plist`
 - `~/Library/Saved Application State/io.github.ram4dev.r4code.savedState`
 - `~/Library/HTTPStorages/io.github.ram4dev.r4code*`
+- `~/Library/LaunchAgents/io.github.ram4dev.r4code.service.plist`, si quedó (`r4code uninstall` lo quita junto con el servicio)
+- `~/.local/bin/r4code` o `~/bin/r4code`, si "Agregar al PATH" lo creó como link a `~/.r4code/bin/r4code`
+- La línea `# Added by R4Code` y la siguiente en `~/.zshrc` (o `$ZDOTDIR/.zshrc`) o en `~/.config/fish/config.fish`
 
 ### Linux
 

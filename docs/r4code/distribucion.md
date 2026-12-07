@@ -76,12 +76,25 @@ Primero, `r4code uninstall --yes` quita el servicio, el launcher y `~/.r4code/ru
 
 ### Linux
 
+Si corriste `r4code service protect`, deshacelo con `r4code service protect --undo` antes de `r4code uninstall`.
+
 - El AppImage, o `sudo apt remove r4code` si instalaste el `.deb`
 - `~/.local/share/applications/io.github.ram4dev.R4Code*.desktop`
 - `~/.local/share/io.github.ram4dev.R4Code`
+- `~/.local/share/icons/io.github.ram4dev.R4Code.desktop.png`
+- `~/.local/share/icons/hicolor/256x256/apps/io.github.ram4dev.R4Code.png` y `io.github.ram4dev.r4code.png`, en la misma carpeta
+- `~/.local/bin/r4code` o `~/bin/r4code`, si "Agregar al PATH" lo creó como link a `~/.r4code/bin/r4code`
+- La línea `# Added by R4Code` y la siguiente en `~/.bashrc`, `~/.zshrc` o `~/.config/fish/config.fish`
 - `~/.config/r4code`
 - `~/.cache/r4code-updater`
 - `~/.r4code`
+
+Con `XDG_DATA_HOME`, `XDG_CONFIG_HOME` o `XDG_CACHE_HOME` definidas, esas rutas quedan bajo esas carpetas. Para que `r4code://` deje de abrir R4Code, borrá su asociación de `~/.config/mimeapps.list` y refrescá el caché de entradas:
+
+```sh
+sed -i '/^x-scheme-handler\/r4code=/d' ~/.config/mimeapps.list
+update-desktop-database ~/.local/share/applications
+```
 
 ### Windows
 

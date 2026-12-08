@@ -22731,5 +22731,34 @@
       }
     ]
   ],
-  "4ffc7bec32e0b867": ["Elementos de navegación: ", ["enabled"], " de ", ["total"], " activados"]
+  "4ffc7bec32e0b867": ["Elementos de navegación: ", ["enabled"], " de ", ["total"], " activados"],
+  "c3f2b2c1de8d49a8": "Editor",
+  "7530bec2c4cc13fe": "Lector",
+  "870561906726e7b1": "Sin acceso",
+  "872121653d24d138": "No se pudo guardar el miembro",
+  "599a3cdba5361e40": "No se pudieron actualizar los miembros.",
+  "cb2bfbe2f7007efa": "No se pudo quitar el miembro",
+  "167c851c385abf32": "Enlace de vinculación creado",
+  "0e49f8decd3205b3": ["Cópialo desde Clientes autorizados y envíaselo a ", ["name"], "."],
+  "f0f3dd0d8ecefa18": "No se pudo crear el enlace de vinculación",
+  "78a8aed74241440b": "p. ej. Ana",
+  "b3d885e76b86bb1f": ["Acceso a ", ["project"]],
+  "408d75b9a4dad253": "Personas a las que dejas entrar en algunos proyectos. Un lector ve los hilos de un proyecto; un editor también los ejecuta. Los miembros no tienen terminal, archivos ni ajustes, y tú conservas todos los proyectos.",
+  "2204aec5bd4be989": "Añadir miembro",
+  "55ebc5eefe9a8fe8": "Todavía no hay miembros. Solo tú y los clientes que vinculaste pueden abrir estos proyectos.",
+  "56a35a99f908382f": "Sin proyectos",
+  "dc9a147d73800961": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " conectados"
+  ],
+  "840e06ffdd3fa9cf": "Enlace de vinculación",
+  "6576d7ff2d4e069e": "Editar miembro",
+  "5822c184cf3b2813": "Elige qué puede hacer esta persona en cada proyecto. Quitar un proyecto le corta el acceso al instante, en todos los dispositivos que vinculó.",
+  "3a16e63273d7d383": "Proyectos",
+  "9a0d7de1841b13ef": "Este entorno todavía no tiene proyectos.",
+  "7cbb077c92b90863": "Miembros",
+  "7390d74abb72fed4": "miembros personas equipo compartir proyecto roles lector editor invitar revocar"
 }

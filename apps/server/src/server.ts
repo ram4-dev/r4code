@@ -46,6 +46,8 @@ import {
 } from "./httpResponseErrorGuard.ts";
 import { resolveLauncherPath } from "./cloud/pinnedRuntime.ts";
 import { fixPath } from "./os-jank.ts";
+import * as ProjectMemberGrants from "./auth/ProjectMemberGrants.ts";
+import * as ProjectMembers from "./auth/ProjectMembers.ts";
 import * as Ws from "./ws.ts";
 import * as AgentScopeLive from "./process/agentScope.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -874,6 +876,8 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(layerRepositoryIdentityResolver),
   Layer.provideMerge(CodexManagedTokenBroker.layer),
   Layer.provideMerge(layerServerEnvironment),
+  // One copy of the member grants, read by every RPC check, /mcp and the queued-run start.
+  Layer.provideMerge(ProjectMemberGrants.layerGrants),
   Layer.provideMerge(layerAuth),
   Layer.provideMerge(
     Layer.mergeAll(AssetSigner.layer, EnvironmentKeys.layer, WorkspacePreviewRevisions.layer),
@@ -988,6 +992,7 @@ const layerMakeRoutes = Layer.mergeAll(
       HandoffImport.layer,
     ).pipe(Layer.provideMerge(HandoffGit.layer)),
   ),
+  Layer.provide(ProjectMembers.layerAdmin),
   // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
   Layer.provide(layerPullRequestService),
   Layer.provide(layerThreadIssueService),

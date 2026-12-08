@@ -1549,6 +1549,12 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "project-members",
+    title: msg("Members"),
+    to: "/settings/access",
+    searchTerms: [msg("members people team share project roles viewer editor invite revoke")],
+  },
+  {
     id: "connections-environment",
     title: msg("This machine"),
     to: "/settings/access",

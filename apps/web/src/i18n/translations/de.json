@@ -22799,5 +22799,34 @@
       }
     ]
   ],
-  "4ffc7bec32e0b867": ["Navigationseinträge: ", ["enabled"], " von ", ["total"], " an"]
+  "4ffc7bec32e0b867": ["Navigationseinträge: ", ["enabled"], " von ", ["total"], " an"],
+  "c3f2b2c1de8d49a8": "Bearbeiter",
+  "7530bec2c4cc13fe": "Betrachter",
+  "870561906726e7b1": "Kein Zugriff",
+  "872121653d24d138": "Mitglied konnte nicht gespeichert werden",
+  "599a3cdba5361e40": "Mitglieder konnten nicht aktualisiert werden.",
+  "cb2bfbe2f7007efa": "Mitglied konnte nicht entfernt werden",
+  "167c851c385abf32": "Kopplungslink erstellt",
+  "0e49f8decd3205b3": ["Kopiere ihn unter Autorisierte Clients und sende ihn an ", ["name"], "."],
+  "f0f3dd0d8ecefa18": "Kopplungslink konnte nicht erstellt werden",
+  "78a8aed74241440b": "z. B. Ana",
+  "b3d885e76b86bb1f": ["Zugriff auf ", ["project"]],
+  "408d75b9a4dad253": "Personen, die du in einzelne Projekte lässt. Betrachter lesen die Threads eines Projekts, Bearbeiter führen sie auch aus. Mitglieder erhalten kein Terminal, keine Dateien und keine Einstellungen, und du behältst alle Projekte.",
+  "2204aec5bd4be989": "Mitglied hinzufügen",
+  "55ebc5eefe9a8fe8": "Noch keine Mitglieder. Nur du und die von dir gekoppelten Clients können diese Projekte öffnen.",
+  "56a35a99f908382f": "Keine Projekte",
+  "dc9a147d73800961": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " verbunden"
+  ],
+  "840e06ffdd3fa9cf": "Kopplungslink",
+  "6576d7ff2d4e069e": "Mitglied bearbeiten",
+  "5822c184cf3b2813": "Lege fest, was diese Person in jedem Projekt darf. Entfernst du ein Projekt, endet ihr Zugriff sofort auf allen gekoppelten Geräten.",
+  "3a16e63273d7d383": "Projekte",
+  "9a0d7de1841b13ef": "Diese Umgebung hat noch keine Projekte.",
+  "7cbb077c92b90863": "Mitglieder",
+  "7390d74abb72fed4": "mitglieder personen team teilen projekt rollen betrachter bearbeiter einladen widerrufen"
 }

@@ -70,6 +70,7 @@ import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -13024,3 +13025,103 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
     );
   },
 );
+
+const memberQueueProjectId = ProjectId.make("project:member-queue");
+
+const layerMemberQueueTest = Layer.mergeAll(
+  RuntimeLayer.layer,
+  RuntimeLayer.layerEventSink,
+  ProjectStore.layer,
+  ProjectionStore.layer,
+  EffectOutbox.layer,
+  ThreadCommandExecutor.layer,
+  ProjectMemberGrants.layerGrants,
+).pipe(
+  Layer.provide(McpSessionRegistryTestkit.layer),
+  Layer.provide(McpProviderSessions.layer),
+  Layer.provide(ProjectMemberGrants.layerGrants),
+  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provide(layerCheckpointStoreTest),
+  Layer.provide(layerServerConfig),
+  Layer.provide(ServerSettings.layerTest()),
+  Layer.provide(layerTestProviderInstanceRegistry),
+  Layer.provide(layerGitWorkflowTest),
+  Layer.provide(layerProjectServiceTest),
+  Layer.provide(layerPlatformTest),
+);
+
+it.layer(layerMemberQueueTest)("a member's queued message", (it) => {
+  it.effect("is cancelled at start once the member can no longer run the project", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const grants = yield* ProjectMemberGrants.ProjectMemberGrants;
+      const threadId = ThreadId.make("member-queue-thread");
+      yield* grants.write("ana", {
+        name: "Ana",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        roles: new Map([[memberQueueProjectId, "editor"]]),
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}:create`),
+        threadId,
+        projectId: memberQueueProjectId,
+        title: "Member queue",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const send = (
+        key: string,
+        dispatchMode: "defer_start" | "queue_after_active",
+        memberId?: string,
+      ) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:message:${key}`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:message:${key}`),
+          text: key,
+          attachments: [],
+          dispatchMode: { type: dispatchMode },
+          ...(memberId === undefined ? {} : { requestedByMemberId: memberId }),
+        });
+      yield* send("active", "defer_start");
+      yield* send("member", "queue_after_active", "ana");
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make(`${threadId}:stop`),
+        threadId,
+      });
+      const stopped = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        stopped.runs.map((run) => `${run.status}:${run.requestedByMemberId ?? "owner"}`),
+        ["interrupted:owner", "queued:ana"],
+      );
+
+      // The owner takes the project back while Ana's message waits.
+      yield* grants.write("ana", {
+        name: "Ana",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        roles: new Map([[memberQueueProjectId, "viewer"]]),
+      });
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make(`${threadId}:resume`),
+        threadId,
+      });
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        after.runs.map((run) => run.status),
+        ["interrupted", "cancelled"],
+      );
+    }),
+  );
+});

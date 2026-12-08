@@ -32,6 +32,7 @@ import {
   callerLinkOrigin,
 } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import { confineSharedProjectAgent } from "./sharedProjectConfinement.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import {
   assertBroadestAccess,
@@ -502,9 +503,22 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
   // The MCP result of a declared failure is its message, so its code is noted here for analytics.
   for (const [name, handle] of Object.entries(handlers)) {
     handlers[name] = (params: unknown) =>
-      (handle as (params: unknown) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>)(
-        params,
-      ).pipe(
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const narrow = yield* confineSharedProjectAgent(
+          name,
+          params,
+          Predicate.hasProperty(params, "environmentId") &&
+            PeerForwarding.remoteTarget(
+              scope,
+              params.environmentId as EnvironmentId | undefined,
+            ) !== undefined,
+        );
+        const result = yield* (
+          handle as (params: unknown) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>
+        )(params);
+        return narrow === undefined ? result : narrow(result);
+      }).pipe(
         Effect.tapError(
           Effect.fnUntraced(function* (error) {
             const failure = yield* ToolFailures.ToolCallFailure;

@@ -907,6 +907,8 @@ export const OrchestrationV2Run = Schema.Struct({
   queueHeld: Schema.optional(Schema.Boolean),
   /** The sender asked for a separate turn; it is not an ordering barrier for a later auto send. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
+  /** A queued run a project member sent starts only while that member may still run the thread. */
+  requestedByMemberId: Schema.optional(TrimmedNonEmptyString),
   steerWhenReadyRunId: Schema.optional(RunId),
   requestedAt: Schema.DateTimeUtc,
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -3784,6 +3786,8 @@ export const OrchestrationV2Command = Schema.Union([
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
     explicitQueue: Schema.optional(Schema.Literal(true)),
+    /** Only the server sets this: the project member whose session sent the message. */
+    requestedByMemberId: Schema.optional(TrimmedNonEmptyString),
     delegatedCompletion: Schema.optional(
       Schema.Struct({
         parentRunId: RunId,

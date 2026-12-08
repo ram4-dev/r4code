@@ -106,6 +106,13 @@ Manage pairing links and active client sessions in **Settings → Sharing & acce
 - **Deregister from T3 Connect**: Open your account menu → **T3 Connect → Deregister** (or `t3 connect unlink` / `t3 connect logout` on CLI hosts). Idle tunnels are automatically cleaned up after 5–10 minutes offline and recreated on reconnect (hosts on older versions offline for 7+ days need an update first).
 - Treat pairing URLs and codes as passwords—never paste them into logs or screenshots.
 
+### Share projects with other people
+
+To let someone into some projects without handing them your whole machine, add them under **Settings → Sharing & access → Members**, pick a role for each project, and send them the member's pairing link. A **viewer** reads that project's threads; an **editor** can also start and steer them. Members never get terminals, files, settings, or other projects, and the projects you had before stay yours alone.
+
+- Changing someone's projects applies at once on every device they paired; removing them signs those devices out. A message an editor queued is dropped if they lose editor access before it starts.
+- An editor's agents run on your machine as you, so make someone an editor only if you would trust them at your keyboard.
+
 ## Desktop app as a remote only
 
 Switch off **Settings → Environments → Local environment** in the desktop app to run with no local server, WSL backend, or incoming connections while continuing to drive remote hosts (if a local background service uses the same T3 home, **Open in** still works locally).

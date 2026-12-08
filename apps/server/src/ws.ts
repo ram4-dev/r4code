@@ -119,6 +119,9 @@ import {
   type PullRequestRef,
   WS_METHODS,
   WsRpcGroup,
+  type ProjectId,
+  type OrchestrationV2SearchThreadsResult,
+  projectMemberIdFromSubject,
 } from "@t3tools/contracts";
 import {
   HttpRouter,
@@ -298,6 +301,9 @@ import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
 import * as VcsProjectConfig from "./vcs/VcsProjectConfig.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
+import * as ProjectMemberRpc from "./auth/ProjectMemberRpc.ts";
+import * as ProjectMemberGrants from "./auth/ProjectMemberGrants.ts";
+import * as ProjectMembers from "./auth/ProjectMembers.ts";
 import { failEnvironmentAuthInvalid, failEnvironmentInternal } from "./auth/http.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import { isNetworkPath } from "@t3tools/shared/path";
@@ -1552,10 +1558,19 @@ export const layerWsRpc = (
   serverBrowser: ServerBrowser.ServerBrowser["Service"],
   reportProfiles: ServerBrowser.ProfileReporter,
   settingsClient: ServerSettings.SettingsClient,
+  memberAccess?: ProjectMemberRpc.MemberAccess,
 ) =>
   Layer.effectContext(
     Effect.gen(function* () {
       const currentSessionId = currentSession.sessionId;
+      // Only the server names the member behind a message, so a queued one is checked again later.
+      const withMemberProvenance = (command: OrchestrationV2Command): OrchestrationV2Command => {
+        if (command.type !== "message.dispatch") return command;
+        const { requestedByMemberId: _claimed, ...rest } = command;
+        return memberAccess === undefined
+          ? rest
+          : { ...rest, requestedByMemberId: memberAccess.memberId };
+      };
       const sql = yield* SqlClient.SqlClient;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const intakeContext = yield* Effect.context<
@@ -1685,6 +1700,7 @@ export const layerWsRpc = (
       const hostEnvironment = yield* HostProcess.Environment;
       const secretResolver = yield* SecretResolver.SecretResolver;
       const peerLinks = yield* PeerLinks.PeerLinks;
+      const projectMembers = yield* ProjectMembers.ProjectMembersAdmin;
       const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
       const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
       const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
@@ -2154,7 +2170,7 @@ export const layerWsRpc = (
         return yield* mutateProjectWithClone(projectService, projectCloneTracker, mutation);
       });
 
-      const handlers = ServerWsRpcGroup.of({
+      const allHandlers = ServerWsRpcGroup.of({
         [WS_METHODS.issuesList]: (input) => issues.list(input),
         [WS_METHODS.issuesDetail]: (input) => issues.detail(input),
         [WS_METHODS.issuesComments]: (input) => issues.comments(input),
@@ -2169,6 +2185,14 @@ export const layerWsRpc = (
         [WS_METHODS.issueTrackersList]: () => issueTrackers.list,
         [WS_METHODS.issueTrackersConnect]: (input) => issueTrackers.connect(input),
         [WS_METHODS.issueTrackersBindProject]: (input) => issueTrackers.bindProject(input),
+        [WS_METHODS.projectMembersList]: () =>
+          Effect.map(projectMembers.list(), (members) => ({ members })),
+        [WS_METHODS.projectMembersUpsert]: (input) =>
+          Effect.map(projectMembers.upsert(input), (members) => ({ members })),
+        [WS_METHODS.projectMembersRemove]: (input) =>
+          Effect.map(projectMembers.remove(input.memberId), (members) => ({ members })),
+        [WS_METHODS.projectMembersCreatePairing]: (input) =>
+          projectMembers.createPairing(input.memberId),
         [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
           Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": command.commandId,
@@ -2193,11 +2217,14 @@ export const layerWsRpc = (
                   (command.type === "prepared-run.retry"
                     ? threadLaunch.retryPreparation(command)
                     : ThreadMessageIntake.dispatchCommand(
-                        ThreadManagementService.withCreationProvenance(command, {
-                          createdBy: "user",
-                          creationSource:
-                            "creationSource" in command ? command.creationSource : "web",
-                        }),
+                        ThreadManagementService.withCreationProvenance(
+                          withMemberProvenance(command),
+                          {
+                            createdBy: "user",
+                            creationSource:
+                              "creationSource" in command ? command.creationSource : "web",
+                          },
+                        ),
                         {
                           managesProviders:
                             currentSession.scopes.includes(AuthProvidersManageScope),
@@ -4053,6 +4080,110 @@ export const layerWsRpc = (
             ),
           ),
       });
+      const handlers =
+        memberAccess === undefined
+          ? allHandlers
+          : (() => {
+              const readable = memberAccess.readableProjects();
+              const readableThreadIds = (threadIds: ReadonlyArray<ThreadId>) =>
+                Effect.zipWith(
+                  readable,
+                  memberAccess.threadProjects(threadIds),
+                  (projects, threadProjects) =>
+                    threadIds.filter((threadId) => {
+                      const projectId = threadProjects.get(threadId);
+                      return projectId !== undefined && projects.has(projectId);
+                    }),
+                );
+              const narrowProjectIds = (
+                projects: ReadonlySet<ProjectId>,
+                requested: ReadonlyArray<ProjectId> | undefined,
+              ) => (requested ?? [...projects]).filter((projectId) => projects.has(projectId));
+              return ServerWsRpcGroup.of({
+                ...allHandlers,
+                [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (input) =>
+                  Stream.unwrap(
+                    Effect.map(readable, (projects) => {
+                      const {
+                        afterSequence: _resume,
+                        httpSnapshotFallback: _http,
+                        ...fresh
+                      } = input;
+                      const narrow = ProjectMemberRpc.makeMemberShellFilter((projectId) =>
+                        projects.has(projectId),
+                      );
+                      return allHandlers[ORCHESTRATION_V2_WS_METHODS.subscribeShell](fresh).pipe(
+                        Stream.map(narrow),
+                        Stream.filter((item) => item !== undefined),
+                      );
+                    }),
+                  ),
+                [ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot]: (input) =>
+                  Effect.zipWith(
+                    allHandlers[ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot](input),
+                    readable,
+                    (snapshot, projects) => ({
+                      ...snapshot,
+                      projects: snapshot.projects.filter((project) => projects.has(project.id)),
+                      threads: snapshot.threads.filter((shell) => projects.has(shell.projectId)),
+                    }),
+                  ),
+                [ORCHESTRATION_V2_WS_METHODS.searchThreads]: (input) =>
+                  Effect.flatMap(readable, (projects) => {
+                    const projectIds = narrowProjectIds(projects, input.projectIds);
+                    if (projectIds.length === 0) {
+                      return Effect.succeed<OrchestrationV2SearchThreadsResult>({ matches: [] });
+                    }
+                    return allHandlers[ORCHESTRATION_V2_WS_METHODS.searchThreads]({
+                      ...input,
+                      projectIds,
+                    }).pipe(
+                      Effect.map((result) => ({
+                        ...result,
+                        matches: result.matches.filter((match) => projects.has(match.projectId)),
+                        ...(result.threads === undefined
+                          ? {}
+                          : {
+                              threads: result.threads.filter((shell) =>
+                                projects.has(shell.projectId),
+                              ),
+                            }),
+                      })),
+                    );
+                  }),
+                [ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads]: (input) =>
+                  Effect.flatMap(readable, (projects) => {
+                    const projectIds = narrowProjectIds(projects, input.projectIds);
+                    return allHandlers[ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads](
+                      // An empty list matches no project; the result is narrowed again below.
+                      { ...input, projectIds },
+                    ).pipe(
+                      Effect.map((page) => ({
+                        ...page,
+                        threads: page.threads.filter((shell) => projects.has(shell.projectId)),
+                        counts: page.counts.filter((count) => projects.has(count.projectId)),
+                      })),
+                    );
+                  }),
+                [ORCHESTRATION_V2_WS_METHODS.getThreadFamily]: (input) =>
+                  Effect.zipWith(
+                    allHandlers[ORCHESTRATION_V2_WS_METHODS.getThreadFamily](input),
+                    readable,
+                    (family, projects) => ({
+                      ...family,
+                      threads: family.threads.filter((shell) => projects.has(shell.projectId)),
+                    }),
+                  ),
+                [ORCHESTRATION_V2_WS_METHODS.getThreadTitles]: (input) =>
+                  Effect.flatMap(readableThreadIds(input.threadIds), (threadIds) =>
+                    allHandlers[ORCHESTRATION_V2_WS_METHODS.getThreadTitles]({ threadIds }),
+                  ),
+                [ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata]: (input) =>
+                  Effect.flatMap(readableThreadIds(input.threadIds), (threadIds) =>
+                    allHandlers[ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata]({ threadIds }),
+                  ),
+              });
+            })();
       const splitHandlers: Pick<typeof handlers, SplitWsRpc["_tag"]> = handlers;
       const otherHandlers: Pick<typeof handlers, Exclude<ServerWsRpc, SplitWsRpc>["_tag"]> =
         handlers;
@@ -4081,6 +4212,8 @@ export const layer = Layer.unwrap(
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const peerLinks = yield* PeerLinks.PeerLinks;
+    const projectMembers = yield* ProjectMembers.ProjectMembersAdmin;
+    const memberGrants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
@@ -4116,6 +4249,15 @@ export const layer = Layer.unwrap(
             failEnvironmentInternal("internal_error", error),
           ),
         );
+        const memberId = projectMemberIdFromSubject(session.subject);
+        const memberAccess =
+          memberId === undefined
+            ? undefined
+            : ProjectMemberRpc.makeMemberAccess(
+                memberId,
+                memberGrants,
+                (yield* ThreadManagementService.ThreadManagementService).getThreadLinkMetadata,
+              );
         // Desktop bootstrap sessions connect to their own backend, including same-machine WSL.
         if (session.subject === "desktop-bootstrap") {
           delete NodeHttpServerRequest.toIncomingMessage(request).headers[
@@ -4131,21 +4273,33 @@ export const layer = Layer.unwrap(
             Effect.provideService(RpcServer.Protocol, withOutputWindow(protocol)),
             Effect.provide(
               Layer.merge(
-                RpcAuthorization.layer(session.scopes, (method, payload) => {
-                  // Anonymous product signal: the feature and its enum variant,
-                  // credited to the connecting client's surface only.
-                  const usage = featureUsage(method, payload);
-                  return usage === undefined
-                    ? Effect.void
-                    : analytics
-                        .record("feature.used", {
-                          ...usage,
-                          ...(clientAnalyticsProps.surface === undefined
-                            ? {}
-                            : { surface: clientAnalyticsProps.surface }),
-                        })
-                        .pipe(Effect.ignore);
-                }),
+                RpcAuthorization.layer(
+                  session.scopes,
+                  (method, payload) => {
+                    // Anonymous product signal: the feature and its enum variant,
+                    // credited to the connecting client's surface only.
+                    const usage = featureUsage(method, payload);
+                    return usage === undefined
+                      ? Effect.void
+                      : analytics
+                          .record("feature.used", {
+                            ...usage,
+                            ...(clientAnalyticsProps.surface === undefined
+                              ? {}
+                              : { surface: clientAnalyticsProps.surface }),
+                          })
+                          .pipe(Effect.ignore);
+                  },
+                  memberAccess === undefined
+                    ? undefined
+                    : (method, payload, requiredScopes) =>
+                        ProjectMemberRpc.authorizeMemberRpc(
+                          memberAccess,
+                          method,
+                          payload,
+                          requiredScopes,
+                        ),
+                ),
                 rpcInstrumentationLayer,
               ),
             ),
@@ -4160,6 +4314,7 @@ export const layer = Layer.unwrap(
               serverBrowser,
               reportProfiles,
               readSettingsClient(url.value),
+              memberAccess,
             ).pipe(
               Layer.provideMerge(RpcSerialization.layerJson),
               // Handler-context reporters see only request defects, not server-wide defects.
@@ -4190,6 +4345,7 @@ export const layer = Layer.unwrap(
                 ),
               ),
               Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinks)),
+              Layer.provide(Layer.succeed(ProjectMembers.ProjectMembersAdmin, projectMembers)),
               Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),
               Layer.provide(Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay)),
               Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),
@@ -4231,6 +4387,8 @@ export const layer = Layer.unwrap(
             Effect.raceFirst(
               framedRpcWebSocketHttpEffect,
               sessions.awaitInvalidation(session.sessionId, session.proofKeyThumbprint).pipe(
+                // A member whose grants change reconnects and subscribes again under the new ones.
+                Effect.raceFirst(memberAccess?.awaitChange ?? Effect.never),
                 Effect.as(HttpServerResponse.empty()),
                 Effect.catchTags({
                   SessionCredentialVerificationError: (error) =>

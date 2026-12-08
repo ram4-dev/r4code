@@ -22,6 +22,7 @@ import {
   mcpClientScopes,
 } from "@t3tools/contracts";
 import type { AuthEnvironmentScope, DpopFailureReason } from "@t3tools/contracts";
+import { isProjectMemberSession } from "@t3tools/contracts";
 import { parseOAuthScope } from "@t3tools/shared/oauthScope";
 import { causeErrorTag } from "@t3tools/shared/observability";
 import * as Clock from "effect/Clock";
@@ -183,7 +184,7 @@ export const authenticateMediaRequest =
         }),
       ),
     );
-    if (!session.scopes.includes(requiredScope)) {
+    if (!session.scopes.includes(requiredScope) || isProjectMemberSession(session)) {
       return yield* failEnvironmentScopeRequired(requiredScope);
     }
     return session;
@@ -244,7 +245,8 @@ export const requireEnvironmentScope = Effect.fn("environment.auth.requireScope"
   scope: AuthEnvironmentScope,
 ) {
   const session = yield* EnvironmentAuthenticatedPrincipal;
-  if (!session.scopes.has(scope)) {
+  // A member reaches its projects over RPC only, where each call is checked against its grants.
+  if (!session.scopes.has(scope) || isProjectMemberSession(session)) {
     return yield* failEnvironmentScopeRequired(scope);
   }
   return session;

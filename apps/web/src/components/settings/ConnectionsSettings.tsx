@@ -51,6 +51,7 @@ import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { EnvironmentsMap } from "./EnvironmentsMap";
 import { LinkedEnvironmentsSettings } from "./LinkedEnvironmentsSettings";
+import { ProjectMembersSettings } from "./ProjectMembersSettings";
 import { type AddEnvironmentPrefill, addEnvironmentPrefillAtom } from "~/state/linkedThreadView";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
@@ -1487,6 +1488,13 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 )}
               </ScrollArea>
             </FoldedSettingsSection>
+          ) : null}
+          {canReadAccess && accessEnvironmentId !== null ? (
+            <ProjectMembersSettings
+              environmentId={accessEnvironmentId}
+              canWrite={canWriteAccess}
+              onPairingLinkCreated={handlePairingLinkCreated}
+            />
           ) : null}
           {canReadAccess &&
           connectDevices !== null &&

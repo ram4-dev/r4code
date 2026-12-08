@@ -249,6 +249,14 @@ import {
   GuestShareCreateInput,
   GuestShareCreateResult,
 } from "./guestShare.ts";
+import {
+  ProjectMemberError,
+  ProjectMemberPairingInput,
+  ProjectMemberPairingResult,
+  ProjectMemberRemoveInput,
+  ProjectMembersListResult,
+  ProjectMemberUpsertInput,
+} from "./projectMembers.ts";
 import { PullRequestReviewGuideResult } from "./pullRequestReviewGuide.ts";
 import {
   PullRequestActionInput,
@@ -698,6 +706,10 @@ export const WS_METHODS = {
   secretsAnswerRequest: "secrets.answerRequest",
   agentFeedbackAnswerRequest: "agentFeedback.answerRequest",
   guestShareCreate: "guestShare.create",
+  projectMembersList: "projectMembers.list",
+  projectMembersUpsert: "projectMembers.upsert",
+  projectMembersRemove: "projectMembers.remove",
+  projectMembersCreatePairing: "projectMembers.createPairing",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
 
@@ -2618,6 +2630,30 @@ const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   error: Schema.Union([GuestShareCreateError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectMembersListRpc = Rpc.make(WS_METHODS.projectMembersList, {
+  payload: Schema.Struct({}),
+  success: ProjectMembersListResult,
+  error: Schema.Union([ProjectMemberError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectMembersUpsertRpc = Rpc.make(WS_METHODS.projectMembersUpsert, {
+  payload: ProjectMemberUpsertInput,
+  success: ProjectMembersListResult,
+  error: Schema.Union([ProjectMemberError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectMembersRemoveRpc = Rpc.make(WS_METHODS.projectMembersRemove, {
+  payload: ProjectMemberRemoveInput,
+  success: ProjectMembersListResult,
+  error: Schema.Union([ProjectMemberError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectMembersCreatePairingRpc = Rpc.make(WS_METHODS.projectMembersCreatePairing, {
+  payload: ProjectMemberPairingInput,
+  success: ProjectMemberPairingResult,
+  error: Schema.Union([ProjectMemberError, EnvironmentAuthorizationError]),
+});
+
 const WsSecretsAnswerRequestRpc = Rpc.make(WS_METHODS.secretsAnswerRequest, {
   payload: SecretRequestAnswerInput,
   error: Schema.Union([SecretRequestError, EnvironmentAuthorizationError]),
@@ -2681,6 +2717,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsIssueTrackersConnectRpc,
   WsIssueTrackersBindProjectRpc,
   WsGuestShareCreateRpc,
+  WsProjectMembersListRpc,
+  WsProjectMembersUpsertRpc,
+  WsProjectMembersRemoveRpc,
+  WsProjectMembersCreatePairingRpc,
   WsServerProbeRpc,
   WsServerGetConfigRpc,
   WsServerRefreshProvidersRpc,

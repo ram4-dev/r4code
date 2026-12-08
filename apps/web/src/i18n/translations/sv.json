@@ -22584,5 +22584,34 @@
       }
     ]
   ],
-  "4ffc7bec32e0b867": ["Navigeringsposter: ", ["enabled"], " av ", ["total"], " på"]
+  "4ffc7bec32e0b867": ["Navigeringsposter: ", ["enabled"], " av ", ["total"], " på"],
+  "c3f2b2c1de8d49a8": "Redigerare",
+  "7530bec2c4cc13fe": "Läsare",
+  "870561906726e7b1": "Ingen åtkomst",
+  "872121653d24d138": "Kunde inte spara medlemmen",
+  "599a3cdba5361e40": "Kunde inte uppdatera medlemmarna.",
+  "cb2bfbe2f7007efa": "Kunde inte ta bort medlemmen",
+  "167c851c385abf32": "Parkopplingslänk skapad",
+  "0e49f8decd3205b3": ["Kopiera den från Behöriga klienter och skicka den till ", ["name"], "."],
+  "f0f3dd0d8ecefa18": "Kunde inte skapa parkopplingslänk",
+  "78a8aed74241440b": "t.ex. Ana",
+  "b3d885e76b86bb1f": ["Åtkomst till ", ["project"]],
+  "408d75b9a4dad253": "Personer du släpper in i vissa projekt. En läsare läser ett projekts trådar; en redigerare kör dem också. Medlemmar får ingen terminal, inga filer och inga inställningar, och du behåller alla projekt.",
+  "2204aec5bd4be989": "Lägg till medlem",
+  "55ebc5eefe9a8fe8": "Inga medlemmar än. Bara du och klienterna du har parkopplat kan öppna de här projekten.",
+  "56a35a99f908382f": "Inga projekt",
+  "dc9a147d73800961": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " anslutna"
+  ],
+  "840e06ffdd3fa9cf": "Parkopplingslänk",
+  "6576d7ff2d4e069e": "Redigera medlem",
+  "5822c184cf3b2813": "Välj vad personen får göra i varje projekt. Om du tar bort ett projekt upphör åtkomsten direkt, på alla enheter personen har parkopplat.",
+  "3a16e63273d7d383": "Projekt",
+  "9a0d7de1841b13ef": "Den här miljön har inga projekt än.",
+  "7cbb077c92b90863": "Medlemmar",
+  "7390d74abb72fed4": "medlemmar personer team dela projekt roller läsare redigerare bjud in återkalla"
 }

@@ -1,0 +1,241 @@
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  CommandId,
+  MessageId,
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2Command,
+  type OrchestrationV2ShellStreamItem,
+  ProjectId,
+  type ProjectMemberRole,
+  ThreadId,
+  WS_METHODS,
+  WsRpcGroup,
+} from "@t3tools/contracts";
+import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as RpcTest from "effect/rpc/RpcTest";
+
+import type { MemberEntry } from "./ProjectMemberGrants.ts";
+import { PROJECT_MEMBER_SCOPES } from "./ProjectMemberGrants.ts";
+import * as ProjectMemberRpc from "./ProjectMemberRpc.ts";
+import * as RpcAuthorization from "./RpcAuthorization.ts";
+
+const projectA = ProjectId.make("project:a");
+const projectB = ProjectId.make("project:b");
+const threadA = ThreadId.make("thread:a");
+const threadB = ThreadId.make("thread:b");
+const threadProjects = new Map([
+  [threadA, projectA],
+  [threadB, projectB],
+]);
+
+const memberContext = (
+  roles: ReadonlyArray<readonly [ProjectId, ProjectMemberRole]> | undefined,
+): ProjectMemberRpc.MemberRpcContext => ({
+  member: () =>
+    Effect.succeed(
+      roles === undefined
+        ? Option.none<MemberEntry>()
+        : Option.some({
+            name: "member",
+            createdAt: "2026-01-01T00:00:00.000Z",
+            roles: new Map(roles),
+          }),
+    ),
+  threadProjects: (threadIds) =>
+    Effect.succeed(
+      new Map(
+        threadIds.flatMap((threadId) => {
+          const projectId = threadProjects.get(threadId);
+          return projectId === undefined ? [] : [[threadId, projectId] as const];
+        }),
+      ),
+    ),
+});
+
+const message = (threadId: ThreadId, extra: Partial<OrchestrationV2Command> = {}) =>
+  ({
+    type: "message.dispatch",
+    commandId: CommandId.make(`send:${threadId}`),
+    threadId,
+    messageId: MessageId.make(`message:${threadId}`),
+    text: "hello",
+    attachments: [],
+    dispatchMode: { type: "start_immediately" },
+    createdBy: "user",
+    creationSource: "web",
+    ...extra,
+  }) as OrchestrationV2Command;
+
+describe("member RPC authorization", () => {
+  const tested = [
+    ORCHESTRATION_V2_WS_METHODS.getWorkflowScript,
+    ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+  ] as const;
+  const group = WsRpcGroup.omit(
+    ...[...WsRpcGroup.requests.keys()].filter(
+      (
+        tag,
+      ): tag is Exclude<
+        keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+        (typeof tested)[number]
+      > => !(tested as ReadonlyArray<string>).includes(tag),
+    ),
+  );
+
+  const actors = {
+    // Two people sharing project A with different roles; only the editor also reaches B.
+    editor: [
+      [projectA, "editor"],
+      [projectB, "viewer"],
+    ],
+    viewer: [[projectA, "viewer"]],
+    removed: undefined,
+  } satisfies Record<string, ReadonlyArray<readonly [ProjectId, ProjectMemberRole]> | undefined>;
+
+  it.effect.each([
+    { actor: "editor", threadId: threadA, read: true, operate: true },
+    { actor: "editor", threadId: threadB, read: true, operate: false },
+    { actor: "viewer", threadId: threadA, read: true, operate: false },
+    { actor: "viewer", threadId: threadB, read: false, operate: false },
+    { actor: "removed", threadId: threadA, read: false, operate: false },
+    { actor: "editor", threadId: ThreadId.make("thread:deleted"), read: false, operate: false },
+  ] as const)(
+    "$actor on $threadId reads: $read, runs: $operate",
+    ({ actor, threadId, read, operate }) =>
+      Effect.gen(function* () {
+        const handled: Array<string> = [];
+        const context = memberContext(actors[actor]);
+        const client = yield* RpcTest.makeClient(group).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              group.toLayerHandler(ORCHESTRATION_V2_WS_METHODS.getWorkflowScript, (input) =>
+                Effect.sync(() => {
+                  handled.push("read");
+                  return { scriptPath: input.scriptPath, contents: "", truncated: false };
+                }),
+              ),
+              group.toLayerHandler(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, () =>
+                Effect.sync(() => {
+                  handled.push("operate");
+                  return { sequence: 1 };
+                }),
+              ),
+              RpcAuthorization.layer(PROJECT_MEMBER_SCOPES, undefined, (method, payload, scopes) =>
+                ProjectMemberRpc.authorizeMemberRpc(context, method, payload, scopes),
+              ),
+            ),
+          ),
+        );
+
+        const readResult = yield* client[ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]({
+          threadId,
+          scriptPath: "workflow.ts",
+        }).pipe(Effect.flip, Effect.option);
+        const operateResult = yield* client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](
+          message(threadId),
+        ).pipe(Effect.flip, Effect.option);
+
+        expect(Option.isNone(readResult)).toBe(read);
+        expect(Option.isNone(operateResult)).toBe(operate);
+        if (!read) {
+          expect(Option.getOrThrow(readResult)).toMatchObject({
+            _tag: "EnvironmentAuthorizationError",
+            requiredScope: AuthOrchestrationReadScope,
+          });
+        }
+        if (!operate) {
+          expect(Option.getOrThrow(operateResult)).toMatchObject({
+            _tag: "EnvironmentAuthorizationError",
+            requiredScope: AuthOrchestrationOperateScope,
+          });
+        }
+        expect(handled).toEqual([...(read ? ["read"] : []), ...(operate ? ["operate"] : [])]);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect.each([
+    { name: "a method no rule names", method: WS_METHODS.projectsMutate, payload: {} },
+    {
+      name: "a message sent on behalf of another thread",
+      method: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+      payload: message(threadA, { senderThreadId: threadB } as Partial<OrchestrationV2Command>),
+    },
+    {
+      name: "a thread pinned to a checkout",
+      method: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+      payload: {
+        type: "thread.create",
+        commandId: CommandId.make("create"),
+        threadId: ThreadId.make("thread:new"),
+        projectId: projectA,
+        worktreePath: "/elsewhere",
+        branch: null,
+      },
+    },
+    {
+      name: "a launch into an existing worktree",
+      method: ORCHESTRATION_V2_WS_METHODS.launchThread,
+      payload: {
+        projectId: projectA,
+        workspaceStrategy: { type: "existing_worktree", worktreePath: "/elsewhere" },
+      },
+    },
+  ])("refuses an editor $name", ({ method, payload }) =>
+    Effect.gen(function* () {
+      const error = yield* ProjectMemberRpc.authorizeMemberRpc(
+        memberContext([[projectA, "editor"]]),
+        method,
+        payload,
+        [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+      ).pipe(Effect.flip);
+      expect(error._tag).toBe("EnvironmentAuthorizationError");
+    }),
+  );
+
+  it.effect("lets an editor launch a fresh thread only in its own project", () =>
+    Effect.gen(function* () {
+      const context = memberContext([[projectA, "editor"]]);
+      const launch = (projectId: ProjectId) =>
+        ProjectMemberRpc.authorizeMemberRpc(
+          context,
+          ORCHESTRATION_V2_WS_METHODS.launchThread,
+          { projectId, workspaceStrategy: { type: "local" } },
+          [AuthOrchestrationOperateScope],
+        );
+      yield* launch(projectA);
+      expect((yield* launch(projectB).pipe(Effect.flip))._tag).toBe(
+        "EnvironmentAuthorizationError",
+      );
+    }),
+  );
+});
+
+describe("member shell filter", () => {
+  const shell = (id: ThreadId, projectId: ProjectId) => ({ id, projectId }) as never;
+  const project = (id: ProjectId) => ({ id }) as never;
+
+  it("hides other projects and their thread updates and removals", () => {
+    const narrow = ProjectMemberRpc.makeMemberShellFilter((projectId) => projectId === projectA);
+    const snapshot = narrow({
+      kind: "snapshot",
+      snapshot: {
+        projects: [project(projectA), project(projectB)],
+        threads: [shell(threadA, projectA), shell(threadB, projectB)],
+        archivedThreads: [],
+      },
+    } as unknown as OrchestrationV2ShellStreamItem);
+    expect(snapshot).toMatchObject({
+      snapshot: { projects: [{ id: projectA }], threads: [{ id: threadA }] },
+    });
+    expect(
+      narrow({ kind: "thread.updated", thread: shell(threadB, projectB) } as never),
+    ).toBeUndefined();
+    expect(narrow({ kind: "thread.removed", threadId: threadB } as never)).toBeUndefined();
+    expect(narrow({ kind: "project.removed", projectId: projectB } as never)).toBeUndefined();
+    expect(narrow({ kind: "thread.removed", threadId: threadA } as never)).toBeDefined();
+  });
+});

@@ -130,6 +130,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as ProjectStore from "./ProjectStore.ts";
+import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import {
   isCheckpointRestoreIsolated,
@@ -1795,6 +1796,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const projectionStore = yield* ProjectionStoreV2;
   const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
+  const memberGrants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
+  // A member's queued message runs only while the member may still run the thread's project.
+  const memberMayStart = Effect.fnUntraced(function* (
+    projection: Pick<OrchestrationV2ThreadProjection, "thread">,
+    run: OrchestrationV2Run,
+  ) {
+    if (run.requestedByMemberId === undefined) return true;
+    if (Option.isNone(memberGrants)) return false;
+    const member = yield* memberGrants.value.member(run.requestedByMemberId);
+    return (
+      Option.isSome(member) &&
+      ProjectMemberGrants.memberRoleAllows(
+        member.value.roles.get(projection.thread.projectId),
+        "editor",
+      )
+    );
+  });
   const nextTurnItemOrdinal = (
     projection: Pick<OrchestrationV2ThreadProjection, "thread"> &
       Partial<Pick<OrchestrationV2ThreadProjection, "turnItems">>,
@@ -2728,7 +2746,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             );
       while (
         storedQueuedRun !== undefined &&
-        isStalePullRequestWatchWake(projection, storedQueuedRun)
+        (isStalePullRequestWatchWake(projection, storedQueuedRun) ||
+          !(yield* memberMayStart(projection, storedQueuedRun)))
       ) {
         yield* writeSystemEvents(
           queuedRunCancellationEvents(projection, storedQueuedRun, yield* DateTime.now),
@@ -8734,6 +8753,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         activeAttemptId: attemptId,
         status: "queued",
         ...(command.explicitQueue === true ? { explicitQueue: true as const } : {}),
+        ...(command.requestedByMemberId === undefined
+          ? {}
+          : { requestedByMemberId: command.requestedByMemberId }),
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
         // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides.
         ...(worktreeMissingRun !== undefined ||

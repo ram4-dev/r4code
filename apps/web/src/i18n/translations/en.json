@@ -22439,5 +22439,34 @@
       }
     ]
   ],
-  "4ffc7bec32e0b867": ["Navigation entries: ", ["enabled"], " of ", ["total"], " on"]
+  "4ffc7bec32e0b867": ["Navigation entries: ", ["enabled"], " of ", ["total"], " on"],
+  "c3f2b2c1de8d49a8": "Editor",
+  "7530bec2c4cc13fe": "Viewer",
+  "870561906726e7b1": "No access",
+  "872121653d24d138": "Could not save member",
+  "599a3cdba5361e40": "Failed to update members.",
+  "cb2bfbe2f7007efa": "Could not remove member",
+  "167c851c385abf32": "Pairing link created",
+  "0e49f8decd3205b3": ["Copy it from Authorized clients and send it to ", ["name"], "."],
+  "f0f3dd0d8ecefa18": "Could not create pairing link",
+  "78a8aed74241440b": "e.g. Ana",
+  "b3d885e76b86bb1f": ["Access to ", ["project"]],
+  "408d75b9a4dad253": "People you let into some projects. A viewer reads a project's threads; an editor also runs them. Members get no terminal, files or settings, and you keep every project.",
+  "2204aec5bd4be989": "Add member",
+  "55ebc5eefe9a8fe8": "No members yet. Only you and the clients you paired can open these projects.",
+  "56a35a99f908382f": "No projects",
+  "dc9a147d73800961": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " connected"
+  ],
+  "840e06ffdd3fa9cf": "Pairing link",
+  "6576d7ff2d4e069e": "Edit member",
+  "5822c184cf3b2813": "Choose what this person can do in each project. Removing a project ends their access to it at once, on every device they paired.",
+  "3a16e63273d7d383": "Projects",
+  "9a0d7de1841b13ef": "This environment has no projects yet.",
+  "7cbb077c92b90863": "Members",
+  "7390d74abb72fed4": "members people team share project roles viewer editor invite revoke"
 }

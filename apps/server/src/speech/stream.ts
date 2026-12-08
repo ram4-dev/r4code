@@ -1,5 +1,6 @@
 import {
   AuthOrchestrationOperateScope,
+  isProjectMemberSession,
   SPEECH_STREAM_PATH,
   SPEECH_STREAM_MAX_CHUNK_BYTES,
   SpeechStreamCommand,
@@ -127,7 +128,10 @@ export const speechStreamRouteLayer = Layer.unwrap(
           .authenticateWebSocketUpgrade(request, "media")
           .pipe(Effect.result);
         if (session._tag === "Failure") return HttpServerResponse.empty({ status: 401 });
-        if (!session.success.scopes.includes(AuthOrchestrationOperateScope))
+        if (
+          !session.success.scopes.includes(AuthOrchestrationOperateScope) ||
+          isProjectMemberSession(session.success)
+        )
           return HttpServerResponse.empty({ status: 403 });
         const socket = yield* request.upgrade;
         yield* runSpeechSocket(socket, speech).pipe(Effect.scoped);

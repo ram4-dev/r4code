@@ -29,18 +29,19 @@ jobs:
         run: |
           echo "::error::Las PRs desde forks no reciben review de agentes. Un admin puede mergearla con bypass."
           exit 1
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          # The PR head, not the merge commit: the diff and the prompt describe the head.
-          ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-          # .repos/ holds vendored references with submodule entries but no .gitmodules, which breaks checkout.
-          sparse-checkout: |
-            /*
-            !/.repos/
-            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
-          sparse-checkout-cone-mode: false
+      # actions/checkout fails on this repo with the runner's git: it runs `git submodule foreach`, and .repos/ has
+      # submodule entries without .gitmodules. The repo is public, so a plain fetch needs no credentials.
+      - name: Check out the PR head
+        run: |
+          [ -d .git ] || git init -q .
+          git config --local --get-regexp '^includeif\.' | cut -d' ' -f1 | xargs -r -n1 git config --local --unset-all
+          git remote remove origin 2>/dev/null || true
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY"
+          git -c protocol.version=2 fetch -q --no-tags --filter=blob:none origin "$BASE_SHA" "$HEAD_SHA"
+          # .repos/ holds vendored read-only references the review does not need.
+          git sparse-checkout set --no-cone '/*' '!/.repos/' '!/apps/mobile/modules/t3-terminal/Vendor/**/*.a'
+          git checkout -q --force --detach "$HEAD_SHA"
+          git clean -qffdx
       - name: Prepare the review
         env:
           GH_TOKEN: ${{ github.token }}
@@ -102,9 +103,12 @@ jobs:
           # Tokens have digits; URLs and paths that a review may cite usually do not.
           secrets = {t for p in sources if p.is_file()
                      for t in re.findall(r"[A-Za-z0-9_\-./+=]{24,}", p.read_text(errors="replace")) if re.search(r"\d", t)}
-          # Any 16-character run of a token counts, in case the agent cut or wrapped it.
+          # Any 16-character run of a token counts, in case the agent cut or wrapped it, also after dropping every
+          # character a token cannot hold, in case it split one with spaces or punctuation. Encodings still pass:
+          # this narrows the leak, it is not a boundary.
           windows = {s[i:i + 16] for s in secrets for i in range(len(s) - 15)}
-          text_windows = {text[i:i + 16] for i in range(len(text) - 15)}
+          squeezed = re.sub(r"[^A-Za-z0-9_\-./+=]", "", text)
+          text_windows = {t[i:i + 16] for t in (text, squeezed) for i in range(len(t) - 15)}
           sys.exit(1 if windows & text_windows else 0)
           CHECK_EOF
       - name: Review with Codex

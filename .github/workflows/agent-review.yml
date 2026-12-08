@@ -100,9 +100,11 @@ jobs:
           sources = [home / ".codex/auth.json", home / ".gemini/antigravity-cli/antigravity-oauth-token",
                      *home.glob("actions-runner*/.credentials*")]
           text = pathlib.Path(sys.argv[1]).read_text(errors="replace")
-          # Tokens have digits; URLs and paths that a review may cite usually do not.
+          # Tokens have digits; URLs and paths that a review may cite usually do not. A URL becomes a run starting with
+          # // (the runner's public OAuth endpoint has digits), so those runs are not tokens.
           secrets = {t for p in sources if p.is_file()
-                     for t in re.findall(r"[A-Za-z0-9_\-./+=]{24,}", p.read_text(errors="replace")) if re.search(r"\d", t)}
+                     for t in re.findall(r"[A-Za-z0-9_\-./+=]{24,}", p.read_text(errors="replace"))
+                     if re.search(r"\d", t) and not t.startswith("//")}
           # Any 16-character run of a token counts, in case the agent cut or wrapped it, also with only letters and
           # digits kept on both sides, in case it split one with spaces or punctuation. Encodings still pass: this
           # narrows the leak, it is not a boundary.

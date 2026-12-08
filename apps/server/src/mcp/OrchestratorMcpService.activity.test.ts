@@ -34,6 +34,7 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
+import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
 
@@ -792,6 +793,7 @@ it("readThread keeps an activity page within an MCP client's output limit and pa
 
 it("readThread and sendToThread reach threads in other projects", async () => {
   let parentShell: OrchestrationV2ThreadShell | null = null;
+  let parentProjectShared = false;
   let parentRuns: ReadonlyArray<unknown> = [
     makeRun({ id: RunId.make("run-parent-live"), ordinal: 1, status: "running" }),
   ];
@@ -916,6 +918,9 @@ it("readThread and sendToThread reach threads in other projects", async () => {
         Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
           list: () => Effect.succeed([]),
         } satisfies Partial<ProviderAdapterRegistry.ProviderAdapterRegistryV2["Service"]>),
+        Layer.mock(ProjectMemberGrants.ProjectMemberGrants)({
+          isSharedProject: () => Effect.succeed(parentProjectShared),
+        }),
         NodeCrypto.layer,
       ),
     ),
@@ -933,6 +938,21 @@ it("readThread and sendToThread reach threads in other projects", async () => {
       message: "hi",
     });
     expect(sent.threadId).toBe(foreignThreadId);
+
+    // An agent in a project shared with members cannot reach another project's scheduled task.
+    parentProjectShared = true;
+    const sharedUpdate = yield* service
+      .updateScheduledTask(makeScope(), {
+        scheduledTaskId: ScheduledTaskId.make("task-foreign"),
+        enabled: false,
+      })
+      .pipe(Effect.flip);
+    expect(sharedUpdate.code).toBe("capability_denied");
+    const sharedDelete = yield* service
+      .deleteScheduledTask(makeScope(), { scheduledTaskId: ScheduledTaskId.make("task-foreign") })
+      .pipe(Effect.flip);
+    expect(sharedDelete.code).toBe("capability_denied");
+    parentProjectShared = false;
 
     parentRuns = [];
     yield* service.readThread(makeScope(), { threadId: foreignThreadId });

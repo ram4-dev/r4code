@@ -2111,6 +2111,90 @@ it.effect("queues a limited caller's steer into a turn that is not running yet",
   }),
 );
 
+it.effect("drops a parked steer whose member lost access before the turn ran", () =>
+  Effect.gen(function* () {
+    const { steered, started, layer, startFirstTurn, events } = yield* nextTurnSelectionHarness(
+      "member-parked-steer",
+      false,
+      true,
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const threadId = yield* startFirstTurn;
+      const before = yield* orchestrator.getThreadProjection(threadId);
+      const run = before.runs[0]!;
+      const turn = before.providerTurns[0]!;
+      const now = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("member-steer-setup-run"),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...run, status: "preparing" },
+          },
+          {
+            id: EventId.make("member-steer-setup-turn"),
+            type: "provider-turn.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...turn, status: "pending" },
+          },
+        ],
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("member-steer"),
+        threadId,
+        messageId: MessageId.make("message:member-steer"),
+        text: "member steer",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        deliveryIntent: "steer",
+        requestedByMemberId: "ana",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (candidate) => candidate.userMessageId === MessageId.make("message:member-steer"),
+      )!;
+      assert.equal(queued.steerWhenReadyRunId, run.id);
+      const cancelled = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === queued.id &&
+            event.payload.status === "cancelled",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
+      yield* worker.drain();
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("member-steer-ready-run"),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: run,
+          },
+        ],
+      });
+      yield* Queue.offer(events, { type: "provider_turn.updated", driver, providerTurn: turn });
+      yield* Fiber.join(cancelled);
+      yield* worker.drain();
+      // This layer has no member grants, so "ana" holds none, as after her removal.
+      assert.deepEqual(steered, []);
+      assert.lengthOf(started, 1);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
 it.effect("refuses a limited caller's answer to a turn started above its limit", () =>
   Effect.gen(function* () {
     const { started, layer, startFirstTurn } = yield* nextTurnSelectionHarness("answer-above");

@@ -17,7 +17,11 @@ import {
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 import * as RpcTest from "effect/rpc/RpcTest";
 
 import type { MemberEntry } from "./ProjectMemberGrants.ts";
@@ -254,6 +258,14 @@ describe("member shell filter", () => {
     expect(narrow({ kind: "thread.removed", threadId: threadB } as never)).toBeUndefined();
     expect(narrow({ kind: "project.removed", projectId: projectB } as never)).toBeUndefined();
     expect(narrow({ kind: "thread.removed", threadId: threadA } as never)).toBeDefined();
+    expect(
+      narrow({
+        kind: "thread.updated",
+        sequence: 7,
+        location: "active",
+        thread: shell(threadA, projectB),
+      } as never),
+    ).toEqual({ kind: "thread.removed", sequence: 7, location: "active", threadId: threadA });
   });
 });
 
@@ -271,4 +283,57 @@ describe("member settings", () => {
     expect(Object.keys(narrowed.projectAutoPullOverrides)).toEqual([]);
     expect(Object.keys(narrowed.projectSettingsOverrides)).toEqual([projectA]);
   });
+});
+
+describe("member thread streams", () => {
+  const access = (threadProject: ProjectId): ProjectMemberRpc.MemberAccess => ({
+    ...memberContext([[projectA, "viewer"]]),
+    threadProjects: () => Effect.succeed(new Map([[threadA, threadProject]])),
+    memberId: "ana",
+    readableProjects: () => Effect.succeed(new Set([projectA])),
+    awaitChange: Effect.never,
+  });
+
+  it.effect("ends an open stream once its thread moves to a project the member cannot read", () =>
+    Effect.gen(function* () {
+      const domainEvents = yield* Queue.unbounded<never>();
+      const items = yield* Queue.unbounded<string>();
+      const received: Array<string> = [];
+      const first = yield* Deferred.make<void>();
+      const fiber = yield* ProjectMemberRpc.streamWhileThreadReadable(
+        access(projectA),
+        threadA,
+        Stream.fromQueue(domainEvents),
+        Stream.fromQueue(items),
+      ).pipe(
+        Stream.runForEach((item) =>
+          Effect.sync(() => received.push(item)).pipe(
+            Effect.andThen(Deferred.succeed(first, undefined)),
+          ),
+        ),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* Queue.offer(items, "before");
+      yield* Deferred.await(first);
+      yield* Queue.offer(domainEvents, {
+        type: "thread.metadata-updated",
+        threadId: threadA,
+        payload: { id: threadA, projectId: projectB },
+      } as never);
+      yield* Fiber.join(fiber);
+      expect(received).toEqual(["before"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("opens nothing for a thread that already left the member's projects", () =>
+    Effect.gen(function* () {
+      const items = yield* ProjectMemberRpc.streamWhileThreadReadable(
+        access(projectB),
+        threadA,
+        Stream.never,
+        Stream.make("leak"),
+      ).pipe(Stream.runCollect);
+      expect([...items]).toEqual([]);
+    }),
+  );
 });

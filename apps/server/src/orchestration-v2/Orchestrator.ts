@@ -18324,6 +18324,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal),
               );
             for (const queued of pending) {
+              if (!(yield* memberMayStart(projection, queued))) {
+                yield* dispatchWithReceiptEffect({
+                  type: "queued-run.cancel",
+                  commandId: CommandId.make(`command:deferred-steer-revoked:${queued.id}`),
+                  threadId,
+                  runId: queued.id,
+                }).pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("Failed to drop a revoked member's deferred steer", {
+                      threadId,
+                      runId: queued.id,
+                      cause,
+                    }),
+                  ),
+                );
+                continue;
+              }
               yield* dispatchWithReceiptEffect({
                 type: "queued-message.promote-to-steer",
                 commandId: CommandId.make(

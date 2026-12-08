@@ -5,6 +5,7 @@ import {
   EnvironmentAuthorizationError,
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2Command,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ShellStreamItem,
   type OrchestrationV2ThreadLaunchInput,
   type OrchestrationV2ThreadLinkMetadata,
@@ -14,8 +15,11 @@ import {
   WS_METHODS,
 } from "@t3tools/contracts";
 import type { ServerSettings } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+import * as Stream from "effect/Stream";
 
 import {
   type MemberEntry,
@@ -289,7 +293,16 @@ export const makeMemberShellFilter = (canRead: (projectId: ProjectId) => boolean
       case "project.removed":
         return canRead(item.projectId) ? item : undefined;
       case "thread.updated":
-        if (!canRead(item.thread.projectId)) return undefined;
+        if (!canRead(item.thread.projectId)) {
+          // A thread moved out of the member's projects leaves its list.
+          if (!visibleThreads.delete(item.thread.id)) return undefined;
+          return {
+            kind: "thread.removed",
+            sequence: item.sequence,
+            location: item.location,
+            threadId: item.thread.id,
+          };
+        }
         visibleThreads.add(item.thread.id);
         return item;
       case "thread.removed":
@@ -315,3 +328,43 @@ export const narrowSettingsForMember = (
     projectSettingsOverrides: readable(settings.projectSettingsOverrides),
   };
 };
+
+const movesThreadOutOf = (
+  event: OrchestrationV2DomainEvent,
+  threadId: ThreadId,
+  projects: ReadonlySet<ProjectId>,
+) =>
+  event.threadId === threadId &&
+  event.type.startsWith("thread.") &&
+  Predicate.hasProperty(event.payload, "projectId") &&
+  typeof event.payload.projectId === "string" &&
+  !projects.has(event.payload.projectId as ProjectId);
+
+/**
+ * A thread stream a member opened ends once the thread moves to a project the member cannot
+ * read; the member check ran only when the stream opened.
+ */
+export const streamWhileThreadReadable = <A, E, R, E2>(
+  access: MemberAccess,
+  threadId: ThreadId,
+  domainEvents: Stream.Stream<OrchestrationV2DomainEvent, E2>,
+  stream: Stream.Stream<A, E, R>,
+): Stream.Stream<A, E, R> =>
+  Stream.unwrap(
+    Effect.gen(function* () {
+      const projects = yield* access.readableProjects();
+      const left = yield* Deferred.make<void>();
+      yield* domainEvents.pipe(
+        Stream.filter((event) => movesThreadOutOf(event, threadId, projects)),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.ignore,
+        Effect.andThen(Deferred.succeed(left, undefined)),
+        Effect.forkScoped,
+      );
+      // A move committed before the watch began is caught here instead.
+      const projectId = (yield* access.threadProjects([threadId])).get(threadId);
+      if (projectId === undefined || !projects.has(projectId)) return Stream.empty;
+      return stream.pipe(Stream.interruptWhen(Deferred.await(left)));
+    }),
+  );

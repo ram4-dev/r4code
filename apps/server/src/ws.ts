@@ -4103,8 +4103,30 @@ export const layerWsRpc = (
                 projects: ReadonlySet<ProjectId>,
                 requested: ReadonlyArray<ProjectId> | undefined,
               ) => (requested ?? [...projects]).filter((projectId) => projects.has(projectId));
+              const whileReadable = <A, E, R>(threadId: ThreadId, stream: Stream.Stream<A, E, R>) =>
+                ProjectMemberRpc.streamWhileThreadReadable(
+                  memberAccess,
+                  threadId,
+                  orchestrationEngine.streamDomainEvents,
+                  stream,
+                );
               return ServerWsRpcGroup.of({
                 ...allHandlers,
+                [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input) =>
+                  whileReadable(
+                    input.threadId,
+                    allHandlers[ORCHESTRATION_V2_WS_METHODS.subscribeThread](input),
+                  ),
+                [ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput]: (input) =>
+                  whileReadable(
+                    input.threadId,
+                    allHandlers[ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput](input),
+                  ),
+                [ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion]: (input) =>
+                  whileReadable(
+                    input.threadId,
+                    allHandlers[ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion](input),
+                  ),
                 [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (input) =>
                   Stream.unwrap(
                     Effect.map(readable, (projects) => {

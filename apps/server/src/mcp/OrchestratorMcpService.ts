@@ -91,6 +91,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -1464,6 +1465,7 @@ const make = Effect.gen(function* () {
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
+  const memberGrants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
   const projects = yield* ProjectService.ProjectService;
   const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
@@ -1627,14 +1629,24 @@ const make = Effect.gen(function* () {
       ? Effect.void
       : assertLiveCaller(scope, parent);
 
-  const assertLiveCallerForOtherProject = (
+  const assertLiveCallerForOtherProject = Effect.fnUntraced(function* (
     scope: McpInvocationScope,
     parent: Pick<OrchestrationV2ThreadProjection, "thread" | "runs"> | undefined,
     projectId: ProjectId,
-  ) =>
-    parent === undefined || projectId === parent.thread.projectId
-      ? Effect.void
-      : assertLiveCaller(scope, parent);
+  ) {
+    if (parent === undefined || projectId === parent.thread.projectId) return;
+    // An agent in a project some member can open stays inside it, scheduled tasks included.
+    if (
+      Option.isSome(memberGrants) &&
+      (yield* memberGrants.value.isSharedProject(parent.thread.projectId))
+    ) {
+      return yield* failure(
+        "capability_denied",
+        "This thread's project is shared with other people, so its agent works only inside it.",
+      );
+    }
+    yield* assertLiveCaller(scope, parent);
+  });
 
   const assertLiveCaller = (
     scope: McpInvocationScope,

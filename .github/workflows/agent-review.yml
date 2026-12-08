@@ -32,6 +32,8 @@ jobs:
       # submodule entries without .gitmodules. The repo is public, so a plain fetch needs no credentials.
       - name: Check out the PR head
         run: |
+          # The workspace persists between runs; a failure here must not show the previous run's agent log.
+          rm -rf .review
           [ -d .git ] || git init -q .
           git config --local --get-regexp '^includeif\.' | cut -d' ' -f1 | xargs -r -n1 git config --local --unset-all
           git remote remove origin 2>/dev/null || true

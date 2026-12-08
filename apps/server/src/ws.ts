@@ -121,6 +121,7 @@ import {
   WsRpcGroup,
   type ProjectId,
   type OrchestrationV2SearchThreadsResult,
+  type ServerSettings as ServerSettingsSchema,
   projectMemberIdFromSubject,
 } from "@t3tools/contracts";
 import {
@@ -1571,6 +1572,16 @@ export const layerWsRpc = (
           ? rest
           : { ...rest, requestedByMemberId: memberAccess.memberId };
       };
+      const settingsForClient = (settings: ServerSettingsSchema) => {
+        const redacted = ServerSettings.redactServerSettingsForClient(settings, settingsClient);
+        return memberAccess === undefined
+          ? Effect.succeed(redacted)
+          : Effect.map(memberAccess.readableProjects(), (projects) =>
+              ProjectMemberRpc.narrowSettingsForMember(redacted, (projectId) =>
+                projects.has(projectId),
+              ),
+            );
+      };
       const sql = yield* SqlClient.SqlClient;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const intakeContext = yield* Effect.context<
@@ -2023,10 +2034,7 @@ export const layerWsRpc = (
               options.catalogDigests,
             )
           : commandProviders;
-        const settings = ServerSettings.redactServerSettingsForClient(
-          currentSettings,
-          settingsClient,
-        );
+        const settings = yield* settingsForClient(currentSettings);
         const discovery = yield* resolveOpenDiscoveryForConfig({
           editors: options.deferOpenDiscovery
             ? Effect.succeed([])
@@ -3095,9 +3103,7 @@ export const layerWsRpc = (
             Effect.as({}),
           ),
         [WS_METHODS.serverGetSettings]: (_input) =>
-          Effect.map(serverSettings.getSettings, (settings) =>
-            ServerSettings.redactServerSettingsForClient(settings, settingsClient),
-          ),
+          Effect.flatMap(serverSettings.getSettings, settingsForClient),
         [WS_METHODS.serverUpdateSettings]:
           /* Request instrumentation already owns the span; keep this helper in that context. */
           Effect.fnUntraced(function* ({ patch, providerInstanceMutation }) {
@@ -3937,9 +3943,7 @@ export const layerWsRpc = (
                     )
                   : Stream.empty;
               const settingsUpdates = settingsChanges.pipe(
-                Stream.map((settings) =>
-                  ServerSettings.redactServerSettingsForClient(settings, settingsClient),
-                ),
+                Stream.mapEffect(settingsForClient),
                 Stream.map((settings) => ({
                   version: 1 as const,
                   type: "settingsUpdated" as const,

@@ -13,6 +13,7 @@ import {
   type ThreadId,
   WS_METHODS,
 } from "@t3tools/contracts";
+import type { ServerSettings } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -57,7 +58,6 @@ const MEMBER_RPC_RULES: Readonly<Record<string, MemberRpcRule>> = {
   [ORCHESTRATION_V2_WS_METHODS.searchThreadStream]: thread,
   [ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput]: thread,
   [ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion]: thread,
-  [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: thread,
   [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: thread,
   [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: thread,
   [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: thread,
@@ -103,7 +103,8 @@ const memberCommandTargets = (
         command.branch === undefined &&
         command.expectedWorktreePath === undefined &&
         command.linkedPullRequest === undefined &&
-        command.limitRecovery === undefined
+        command.limitRecovery === undefined &&
+        command.continuation === undefined
         ? { threadIds: [command.threadId], projectIds: [] }
         : undefined;
     case "thread.stop":
@@ -294,5 +295,23 @@ export const makeMemberShellFilter = (canRead: (projectId: ProjectId) => boolean
       case "thread.removed":
         return visibleThreads.has(item.threadId) ? item : undefined;
     }
+  };
+};
+
+/** Project-keyed settings name other projects' scripts and instructions, so a member sees its own. */
+export const narrowSettingsForMember = (
+  settings: ServerSettings,
+  canRead: (projectId: ProjectId) => boolean,
+): ServerSettings => {
+  const readable = <V>(record: Readonly<Record<ProjectId, V>>) =>
+    Object.fromEntries(
+      Object.entries(record).filter(([projectId]) => canRead(projectId as ProjectId)),
+    ) as Record<ProjectId, V>;
+  return {
+    ...settings,
+    projectAgentBrowserAccessOverrides: readable(settings.projectAgentBrowserAccessOverrides),
+    projectScriptOverrides: readable(settings.projectScriptOverrides),
+    projectAutoPullOverrides: readable(settings.projectAutoPullOverrides),
+    projectSettingsOverrides: readable(settings.projectSettingsOverrides),
   };
 };

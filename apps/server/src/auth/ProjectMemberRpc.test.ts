@@ -8,7 +8,9 @@ import {
   type OrchestrationV2ShellStreamItem,
   ProjectId,
   type ProjectMemberRole,
+  type ServerSettings,
   ThreadId,
+  TurnItemId,
   WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
@@ -72,7 +74,7 @@ const message = (threadId: ThreadId, extra: Partial<OrchestrationV2Command> = {}
 
 describe("member RPC authorization", () => {
   const tested = [
-    ORCHESTRATION_V2_WS_METHODS.getWorkflowScript,
+    ORCHESTRATION_V2_WS_METHODS.getTurnItem,
     ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
   ] as const;
   const group = WsRpcGroup.omit(
@@ -112,10 +114,10 @@ describe("member RPC authorization", () => {
         const client = yield* RpcTest.makeClient(group).pipe(
           Effect.provide(
             Layer.mergeAll(
-              group.toLayerHandler(ORCHESTRATION_V2_WS_METHODS.getWorkflowScript, (input) =>
+              group.toLayerHandler(ORCHESTRATION_V2_WS_METHODS.getTurnItem, () =>
                 Effect.sync(() => {
                   handled.push("read");
-                  return { scriptPath: input.scriptPath, contents: "", truncated: false };
+                  return { item: null };
                 }),
               ),
               group.toLayerHandler(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, () =>
@@ -131,9 +133,9 @@ describe("member RPC authorization", () => {
           ),
         );
 
-        const readResult = yield* client[ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]({
+        const readResult = yield* client[ORCHESTRATION_V2_WS_METHODS.getTurnItem]({
           threadId,
-          scriptPath: "workflow.ts",
+          itemId: TurnItemId.make("turn-item:member"),
         }).pipe(Effect.flip, Effect.option);
         const operateResult = yield* client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](
           message(threadId),
@@ -159,6 +161,21 @@ describe("member RPC authorization", () => {
 
   it.effect.each([
     { name: "a method no rule names", method: WS_METHODS.projectsMutate, payload: {} },
+    {
+      name: "a workflow script read, whose path no thread binds",
+      method: ORCHESTRATION_V2_WS_METHODS.getWorkflowScript,
+      payload: { threadId: threadA, scriptPath: "workflow.js" },
+    },
+    {
+      name: "a metadata update that queues a continuation",
+      method: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+      payload: {
+        type: "thread.metadata.update",
+        commandId: CommandId.make("continue"),
+        threadId: threadA,
+        continuation: { messageId: MessageId.make("continue"), text: "go on" },
+      },
+    },
     {
       name: "a message sent on behalf of another thread",
       method: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
@@ -237,5 +254,21 @@ describe("member shell filter", () => {
     expect(narrow({ kind: "thread.removed", threadId: threadB } as never)).toBeUndefined();
     expect(narrow({ kind: "project.removed", projectId: projectB } as never)).toBeUndefined();
     expect(narrow({ kind: "thread.removed", threadId: threadA } as never)).toBeDefined();
+  });
+});
+
+describe("member settings", () => {
+  it("keeps only the member's projects in project-keyed settings", () => {
+    const settings = {
+      projectAgentBrowserAccessOverrides: { [projectA]: true, [projectB]: true },
+      projectScriptOverrides: { [projectA]: null, [projectB]: [] },
+      projectAutoPullOverrides: { [projectB]: true },
+      projectSettingsOverrides: { [projectA]: {}, [projectB]: {} },
+    } as unknown as ServerSettings;
+    const narrowed = ProjectMemberRpc.narrowSettingsForMember(settings, (id) => id === projectA);
+    expect(Object.keys(narrowed.projectAgentBrowserAccessOverrides)).toEqual([projectA]);
+    expect(Object.keys(narrowed.projectScriptOverrides)).toEqual([projectA]);
+    expect(Object.keys(narrowed.projectAutoPullOverrides)).toEqual([]);
+    expect(Object.keys(narrowed.projectSettingsOverrides)).toEqual([projectA]);
   });
 });

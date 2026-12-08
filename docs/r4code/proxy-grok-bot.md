@@ -11,7 +11,7 @@
 - Cuenta: alias `cuenta-dueño`. El plan no se informó.
 - App oficial: Grok Bot de escritorio 1.9.0 (bundle `com.anysphere.sand`, esquemas de URL `grokbot` y `sand`), abierta. macOS 26.5.2 arm64. La app no trae CLI.
 - Entorno R4Code: "MacBook Air de Ramiro", servidor 0.1.13, con T3 Connect ya encendido.
-- Bot: "Grok bot", primario. ID del Share link `v786BAvEYuhPrNu9y_R5F`.
+- Bot: "Grok bot", primario. El ID del Share link quedó registrado durante el ensayo y no se publica.
 - Fecha: 2026-12-06 a 2026-12-08. Runs usados: 0 de 30.
 - Qué no se hizo: no se creó ninguna rutina, no se pidió ningún secreto, no se envió ningún mensaje al bot y no se concedió acceso MCP.
 - Sondeo local de solo lectura: ningún proceso escucha en el puerto TCP 1340, y ningún proceso de Grok Bot escucha en otro puerto. La app guarda en su carpeta de Application Support un descriptor del gateway local y claves de webhook por rutina. Por decisión del dueño, esos archivos no se abrieron ni se usaron.
@@ -45,7 +45,7 @@ La columna "Documentado" cita páginas de `https://docs.grok.com/grok-bot/<pági
 
 ## Qué bloquea P1/P2
 
-P1 queda bloqueado para Grok Bot. Ningún transporte probó enviar, respuesta literal ni retorno, y el plan exige que "un mensaje llega al bot real y su respuesta literal aparece en R4Code". P1 puede avanzar con dots si D1 prueba la ida y vuelta.
+P1 queda bloqueado para Grok Bot. Ningún transporte probó enviar, respuesta literal ni retorno, y el plan exige que "un mensaje llega al bot real y su respuesta literal aparece en R4Code". Tampoco puede avanzar con dots, porque D1 lo declaró [no viable como proxy nativo](proxy-dots.md). P1 no tiene hoy proveedor viable. Se reabre si el dueño hace los pasos **(dueño)** del ensayo de G1 y el retorno trae la respuesta literal, o si un proveedor publica un canal programático para enviar y leer respuestas.
 
 P2 no habilita la llamada al bot para Grok Bot. La voz en app no se observó, y ningún transporte documentado saca audio de la app.
 
@@ -82,4 +82,4 @@ Lo ejecuta una sesión en la Mac del dueño, con mensajes sintéticos con ID de 
 11. Revocación: **(dueño)** borra la rutina y revoca la concesión MCP. La sesión reintenta ambos caminos.
 12. Límites: la sesión cuenta los runs usados.
 
-El guion completo está en la [spec técnica de G1, §4](../../.humanlayer/tasks/issue-3-g1-grok-bot-proxy/05-spec-tecnica-grok-bot-proxy.md).
+El guion completo está en [un comentario de la issue #3](https://github.com/ram4-dev/r4code/issues/3#issuecomment-7519105085).

@@ -261,6 +261,15 @@ const stageWebClient = Effect.fn("stageWebClient")(function* (source: string, ta
   }
 });
 
+export const stageLicense = Effect.fn("stageLicense")(function* (input: {
+  readonly repoRoot: string;
+  readonly contentDir: string;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  yield* fs.copyFile(path.join(input.repoRoot, "LICENSE"), path.join(input.contentDir, "LICENSE"));
+});
+
 /** Node links libatomic.so.1, which Ubuntu server and container images lack, so t3 carries its own. */
 const bundleLinuxLibatomic = Effect.fn("bundleLinuxLibatomic")(function* (input: {
   readonly repoRoot: string;
@@ -634,6 +643,7 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
 
   yield* Effect.log(`[cli-archive] Staging ${stem}...`);
   yield* fs.copyFile(builtExecutable, path.join(contentDir, executableName));
+  yield* stageLicense({ repoRoot, contentDir });
   yield* stageWebClient(webClient, path.join(contentDir, "client"));
   yield* fs.copy(resourceMonitorDir, path.join(contentDir, "resource-monitor"));
   yield* stageRuntimeExternals({

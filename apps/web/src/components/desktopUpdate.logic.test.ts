@@ -4,6 +4,8 @@ import type { DesktopUpdateState } from "@t3tools/contracts";
 import {
   getDesktopUpdateButtonTooltip,
   getDesktopUpdateActionError,
+  getDesktopUpdateReleaseHistoryUrl,
+  getDesktopUpdateReleaseUrl,
   installDesktopUpdate,
   resolveDesktopUpdateButtonAction,
 } from "./desktopUpdate.logic";
@@ -26,6 +28,17 @@ const baseState: DesktopUpdateState = {
   errorContext: null,
   canRetry: false,
 };
+
+describe("desktop release links", () => {
+  it("defaults release links to ram4-dev/r4code", () => {
+    expect(getDesktopUpdateReleaseHistoryUrl(undefined)).toBe(
+      "https://github.com/ram4-dev/r4code/releases",
+    );
+    expect(getDesktopUpdateReleaseUrl("0.0.2", "not a repository")).toBe(
+      "https://github.com/ram4-dev/r4code/releases/tag/v0.0.2",
+    );
+  });
+});
 
 describe("desktop update button state", () => {
   it("keeps retry action available after a download error", () => {

@@ -11,6 +11,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { afterAll, expect } from "vite-plus/test";
 import * as NodeChildProcess from "node:child_process";
 
+import { Distribution } from "@t3tools/shared/distribution";
 import { ManagedPolicyFileError } from "@t3tools/shared/managedPolicyFile";
 import * as DesktopManagedPolicy from "../app/DesktopManagedPolicy.ts";
 import {
@@ -127,18 +128,19 @@ describe.skipIf(posixShellRunner === null)("WSL runtime install script (executed
       archivePath,
       archiveSha,
       runtimeId,
-      runtimeParent: `${work}/home/.t3/wsl-runtime`,
-      runtimeRoot: `${work}/home/.t3/wsl-runtime/${runtimeId}`,
-      serverEntry: `${work}/home/.t3/wsl-runtime/${runtimeId}/t3`,
+      runtimeParent: `${work}/home/${Distribution.homeDirName}/wsl-runtime`,
+      runtimeRoot: `${work}/home/${Distribution.homeDirName}/wsl-runtime/${runtimeId}`,
+      serverEntry: `${work}/home/${Distribution.homeDirName}/wsl-runtime/${runtimeId}/t3`,
       installScript,
       install: (archive?: string, sha?: string, t3Home?: string | null) =>
         runShell(installScript(archive, sha, t3Home)),
     };
   };
 
-  const probeFixture = (fixture: ReturnType<typeof createFixture>) =>
+  const probeFixture = (fixture: ReturnType<typeof createFixture>, exports: string[] = []) =>
     runShell(
       [
+        ...exports,
         `export HOME=${sh(`${fixture.work}/home`)}`,
         'export NVM_DIR="$HOME/.nvm" FNM_DIR="$HOME/.fnm" VOLTA_HOME="$HOME/.volta"',
         "bash() { (",
@@ -176,6 +178,17 @@ describe.skipIf(posixShellRunner === null)("WSL runtime install script (executed
     const provider = runShell(`export PATH=${sh(resolvedPath ?? "")}\nnode provider.js`);
     expect(provider.status, provider.stderr).toBe(0);
     expect(provider.stdout).toBe("linux-node-provider\n");
+  });
+
+  it("reports the login shell's own home variable and ignores T3CODE_HOME", () => {
+    const fixture = createFixture();
+    const t3Only = probeFixture(fixture, ["export T3CODE_HOME=/home/test/.t3"]);
+    expect(t3Only.stdout.split("\n")).toContain("t3Home:");
+    const own = probeFixture(fixture, [
+      "export T3CODE_HOME=/home/test/.t3",
+      `export ${Distribution.env.home}=/home/test/isolated`,
+    ]);
+    expect(own.stdout.split("\n")).toContain("t3Home:/home/test/isolated");
   });
 
   it("reuses a warm cache without touching the archive", () => {
@@ -222,7 +235,7 @@ describe.skipIf(posixShellRunner === null)("WSL runtime install script (executed
         "set -eu",
         "work=$(mktemp -d)",
         'home="$work/home"',
-        'runtime_parent="$home/.t3/wsl-runtime"',
+        `runtime_parent="$home/${Distribution.homeDirName}/wsl-runtime"`,
         'mkdir -p "$runtime_parent"',
         'make_ready() { mkdir -p "$runtime_parent/$1"; printf ready > "$runtime_parent/$1/.t3code-wsl-runtime-ready"; }',
         "make_ready sha256-current",

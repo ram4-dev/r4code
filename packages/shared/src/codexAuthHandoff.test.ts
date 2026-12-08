@@ -44,8 +44,14 @@ describe("Codex desktop handoff", () => {
       returnUrl: input.returnUrl,
     });
   });
+  it("returns through the r4code scheme", () => {
+    expect(codexAuthHandoffUrl(input)).toMatch(/^r4code:\/\/auth\/codex\?request=/u);
+    expect(codexAuthHandoffUrl(input, true)).toMatch(/^r4code-dev:\/\/auth\/codex\?request=/u);
+    expect(readCodexAuthHandoff(codexAuthHandoffUrl(input, true), true)).toEqual(input);
+  });
   it("rejects other handlers, schemes, arbitrary return sites, and non-OpenAI authorization", () => {
     const link = codexAuthHandoffUrl(input);
+    expect(readCodexAuthHandoff(link.replace(/^r4code:/u, "t3code:"), false)).toBeUndefined();
     expect(readCodexAuthHandoff(link, true)).toBeUndefined();
     expect(readCodexAuthHandoff(link.replace("auth/codex", "auth/other"), false)).toBeUndefined();
     expect(

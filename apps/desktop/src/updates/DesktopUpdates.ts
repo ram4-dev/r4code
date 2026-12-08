@@ -9,6 +9,7 @@ import {
   type DesktopUpdateCheckResult,
   type DesktopUpdateState,
 } from "@t3tools/contracts";
+import { distributionReleasePageUrl, Distribution } from "@t3tools/shared/distribution";
 import { errorTag } from "@t3tools/shared/observability";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -35,6 +36,7 @@ import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
+import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronUpdater from "../electron/ElectronUpdater.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as IpcChannels from "../ipc/channels.ts";
@@ -396,7 +398,9 @@ export const make = Effect.gen(function* () {
   const electronUpdater = yield* ElectronUpdater.ElectronUpdater;
   const powerMonitor = yield* ElectronPowerMonitor.ElectronPowerMonitor;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
+  const electronShell = yield* ElectronShell.ElectronShell;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
+  const isManualMacInstall = environment.platform === "darwin" && !Distribution.macInstallsUpdates;
   const fileSystem = yield* FileSystem.FileSystem;
   const desktopSettings = yield* DesktopAppSettings.DesktopAppSettings;
   const policy = yield* DesktopUpdatePolicy.DesktopUpdatePolicy;
@@ -1407,7 +1411,10 @@ export const make = Effect.gen(function* () {
       const settings = yield* desktopSettings.get;
       const disabledReason = yield* resolveDisabledReason;
       // A blocked nightly channel still lets the user switch back to stable, so it stays updatable.
-      yield* Ref.set(desktopState.canInstallUpdates, Option.isNone(disabledReason));
+      yield* Ref.set(
+        desktopState.canInstallUpdates,
+        Option.isNone(disabledReason) && !isManualMacInstall,
+      );
       yield* setState(
         yield* baseUpdateState(
           settings.updateChannel,
@@ -1542,6 +1549,22 @@ export const make = Effect.gen(function* () {
       };
     }),
     download: Effect.gen(function* () {
+      if (isManualMacInstall) {
+        // The message goes only in the result, so the shared state stays "available".
+        const state = yield* Ref.get(updateStateRef);
+        const version = state.availableVersion;
+        if (version === null) return { accepted: false, completed: false, state };
+        const url = distributionReleasePageUrl(version);
+        yield* electronShell.openExternal(url);
+        return {
+          accepted: true,
+          completed: false,
+          state: {
+            ...state,
+            message: `This Mac build can't install updates by itself. Download ${Distribution.name} ${version} from ${url} and replace the app.`,
+          },
+        };
+      }
       const result = yield* downloadAvailableUpdate(true);
       return {
         accepted: result.accepted,

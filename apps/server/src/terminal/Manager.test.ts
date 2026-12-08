@@ -2062,6 +2062,26 @@ it.layer(
     }),
   );
 
+  it.effect("strips R4CODE_ variables", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        env: {
+          R4CODE_HOME: "/home/user/.r4code",
+          R4CODE_BOOT_SERVICE_UNIT: "r4code.service",
+          T3CODE_HOME: "/home/user/.t3",
+          TEST_TERMINAL_KEEP: "keep-me",
+        },
+      });
+      yield* manager.open(openInput());
+      const env = ptyAdapter.spawnInputs[0]?.env;
+
+      expect(env?.R4CODE_HOME).toBeUndefined();
+      expect(env?.R4CODE_BOOT_SERVICE_UNIT).toBeUndefined();
+      expect(env?.T3CODE_HOME).toBeUndefined();
+      expect(env?.TEST_TERMINAL_KEEP).toBe("keep-me");
+    }),
+  );
+
   it.effect("strips AppImage runtime env from terminal sessions", () =>
     Effect.gen(function* () {
       const appDir = "/tmp/.mount_T3Codeabc123";

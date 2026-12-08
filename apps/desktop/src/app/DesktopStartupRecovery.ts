@@ -1,4 +1,5 @@
 import type { DesktopUpdateState } from "@t3tools/contracts";
+import { distributionReleasePageUrl, distributionReleasesUrl } from "@t3tools/shared/distribution";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -10,6 +11,7 @@ import type * as Electron from "electron";
 import { msg } from "gt-i18n";
 
 import * as ElectronApp from "../electron/ElectronApp.ts";
+import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
@@ -20,7 +22,6 @@ import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopObservability from "./DesktopObservability.ts";
 import * as DesktopState from "./DesktopState.ts";
 
-const RELEASES_URL = "https://github.com/pingdotgg/t3code/releases";
 const LAST_STARTED_VERSION_FILE = "desktop-last-started-version";
 // Buttons are plain links to this host; will-navigate cancels them and runs the action.
 const ACTION_ORIGIN = "https://startup-recovery.invalid";
@@ -162,6 +163,7 @@ export const listen: Effect.Effect<
   | DesktopUpdates.DesktopUpdates
   | DesktopEnvironment.DesktopEnvironment
   | ElectronApp.ElectronApp
+  | ElectronDialog.ElectronDialog
   | ElectronShell.ElectronShell
   | ElectronTheme.ElectronTheme
   | ElectronWindow.ElectronWindow
@@ -172,6 +174,7 @@ export const listen: Effect.Effect<
   const updates = yield* DesktopUpdates.DesktopUpdates;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const electronApp = yield* ElectronApp.ElectronApp;
+  const electronDialog = yield* ElectronDialog.ElectronDialog;
   const electronShell = yield* ElectronShell.ElectronShell;
   const electronTheme = yield* ElectronTheme.ElectronTheme;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
@@ -232,7 +235,17 @@ export const listen: Effect.Effect<
         if (downloadedVersion === null) {
           // The download re-checks first, so it can fetch a newer build than the one offered.
           const download = yield* updates.download;
-          if (!download.completed) return;
+          if (!download.completed) {
+            const message = download.state.message;
+            if (message !== null) {
+              const window = yield* Ref.get(windowRef);
+              yield* electronDialog.showMessageBox(
+                { type: "info", message, buttons: [m(msg("OK"))] },
+                Option.getOrUndefined(window),
+              );
+            }
+            return;
+          }
           downloadedVersion = download.state.downloadedVersion;
         }
         if (downloadedVersion === null) return;
@@ -241,11 +254,11 @@ export const listen: Effect.Effect<
       }
       case "reinstall":
         if (current._tag === "Reinstall") {
-          yield* electronShell.openExternal(`${RELEASES_URL}/tag/v${current.version}`);
+          yield* electronShell.openExternal(distributionReleasePageUrl(current.version));
         }
         return;
       case "releases":
-        yield* electronShell.openExternal(RELEASES_URL);
+        yield* electronShell.openExternal(distributionReleasesUrl);
         return;
       case "copy": {
         const failure = yield* Ref.get(failureRef);

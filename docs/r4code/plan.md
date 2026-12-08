@@ -64,6 +64,8 @@ En cada entrega marcar cinco casillas: dependencia verificada, alcance de archiv
 
 ### F1 · Identidad e instalación
 
+Identidad, rutas, instalación y decisiones: [distribucion.md](distribucion.md).
+
 - [ ] Revisar branding, identificadores, canal de releases, rutas de datos/secretos y migraciones en desktop, servidor, packaging y CLI. Conservar MIT y avisos de terceros. Decidir por separado dominio, relay, firma y distribución móvil.
 - [ ] Instalar ambas variantes en un usuario de prueba. Crear un proyecto con cada una y comprobar destino de datos, actualización y desinstalación. Medir arranque en frío de cada variante.
 

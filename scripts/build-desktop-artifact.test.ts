@@ -22,6 +22,7 @@ import {
   readWorkspaceConfig,
   createBuildConfig,
   DESKTOP_FILE_EXCLUSIONS,
+  DESKTOP_STAGE_PACKAGE_IDENTITY,
   packWindowsServerAsar,
   renderMacPasskeyEntitlements,
   resolveMacFileExclusions,
@@ -349,18 +350,65 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.deepStrictEqual(release.publish, [
         {
           provider: "github",
-          owner: "pingdotgg",
-          repo: "t3code",
+          owner: "ram4-dev",
+          repo: "r4code",
           releaseType: "release",
         },
       ]);
-    }).pipe(
-      Effect.provide(
-        ConfigProvider.layer(
-          ConfigProvider.fromEnv({ env: { GITHUB_REPOSITORY: "pingdotgg/t3code" } }),
-        ),
-      ),
-    ),
+    }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
+  );
+
+  it.effect("defaults the update feed to ram4-dev/r4code", () =>
+    Effect.gen(function* () {
+      const publish = (version: string) =>
+        createBuildConfig("linux", "AppImage", version, false, false, undefined, undefined).pipe(
+          Effect.map((config) => config.publish),
+        );
+
+      assert.deepStrictEqual(yield* publish("0.0.33"), [
+        { provider: "github", owner: "ram4-dev", repo: "r4code", releaseType: "release" },
+      ]);
+      assert.deepStrictEqual(yield* publish("0.0.34-nightly.20261026.3740"), [
+        {
+          provider: "github",
+          owner: "ram4-dev",
+          repo: "r4code",
+          releaseType: "prerelease",
+          channel: "nightly",
+        },
+      ]);
+    }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
+  );
+
+  it.effect("lets mock updates beat the default feed", () =>
+    Effect.gen(function* () {
+      const config = yield* createBuildConfig("mac", "dmg", "0.0.33", false, true, 4123, undefined);
+
+      assert.deepStrictEqual(config.publish, [
+        { provider: "generic", url: "http://localhost:4123" },
+      ]);
+    }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
+  );
+
+  it.effect("lets the repository env beat the default feed", () =>
+    Effect.gen(function* () {
+      const publish = (env: Record<string, string>) =>
+        createBuildConfig("mac", "dmg", "0.0.33", false, true, 4123, undefined).pipe(
+          Effect.map((config) => config.publish),
+          Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+        );
+
+      assert.deepStrictEqual(yield* publish({ GITHUB_REPOSITORY: "someone/fork" }), [
+        { provider: "github", owner: "someone", repo: "fork", releaseType: "release" },
+      ]);
+      assert.deepStrictEqual(
+        yield* publish({
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: "mirror/feed",
+          GITHUB_REPOSITORY: "someone/fork",
+        }),
+        [{ provider: "github", owner: "mirror", repo: "feed", releaseType: "release" }],
+      );
+    }),
   );
 
   it.effect("packages every platform with Node inspector flags off and run-as-Node left on", () =>
@@ -401,16 +449,174 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       const stable = yield* appImageName("0.0.37");
       const nightly = yield* appImageName("0.0.38-nightly.20261026.3740");
 
-      assert.notInclude(stable, "${version}");
-      assert.notInclude(nightly, "${version}");
-      assert.notEqual(stable, nightly);
-    }).pipe(
-      Effect.provide(
-        ConfigProvider.layer(
-          ConfigProvider.fromEnv({ env: { GITHUB_REPOSITORY: "pingdotgg/t3code" } }),
+      assert.strictEqual(stable, "R4Code-${arch}.${ext}");
+      assert.strictEqual(nightly, "R4Code-Nightly-${arch}.${ext}");
+    }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
+  );
+
+  it.effect("uses the R4Code package identity", () =>
+    Effect.gen(function* () {
+      const mac = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "0.0.37",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      const nightly = yield* createBuildConfig(
+        "win",
+        "nsis",
+        "0.0.38-nightly.20261026.3740",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      const linux = yield* createBuildConfig(
+        "linux",
+        "AppImage",
+        "0.0.37",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      const linuxConfig = linux.linux as {
+        executableName: string;
+        maintainer: string;
+        desktop: { entry: { StartupWMClass: string } };
+      };
+      const debFiles = (linux.deb as { fpm: ReadonlyArray<string> }).fpm.map(
+        (mapping) => mapping.split("=")[1],
+      );
+
+      assert.strictEqual(mac.appId, "io.github.ram4dev.r4code");
+      assert.strictEqual(nightly.appId, "io.github.ram4dev.r4code");
+      assert.strictEqual(mac.productName, "R4Code (Beta)");
+      assert.strictEqual(nightly.productName, "R4Code (Nightly)");
+      assert.strictEqual(mac.artifactName, "R4Code-${version}-${arch}.${ext}");
+      assert.strictEqual(linuxConfig.executableName, "r4code");
+      assert.strictEqual(linuxConfig.desktop.entry.StartupWMClass, "io.github.ram4dev.R4Code");
+      assert.strictEqual(linuxConfig.maintainer, "ram4-dev <ram4-dev@users.noreply.github.com>");
+      assert.deepStrictEqual(debFiles, [
+        "/usr/share/metainfo/io.github.ram4dev.r4code.metainfo.xml",
+        "/usr/share/doc/r4code/copyright",
+      ]);
+      assert.strictEqual(DESKTOP_STAGE_PACKAGE_IDENTITY.name, "r4code");
+      assert.strictEqual(
+        DESKTOP_STAGE_PACKAGE_IDENTITY.homepage,
+        "https://github.com/ram4-dev/r4code",
+      );
+      assert.strictEqual(DESKTOP_STAGE_PACKAGE_IDENTITY.author, "ram4-dev");
+      assert.notInclude(DESKTOP_STAGE_PACKAGE_IDENTITY.description, "T3 Code");
+
+      const fs = yield* FileSystem.FileSystem;
+      const metainfo = yield* fs.readFileString(
+        NodePath.join(
+          import.meta.dirname,
+          "../apps/desktop/resources/linux/io.github.ram4dev.r4code.metainfo.xml",
         ),
-      ),
-    ),
+      );
+      assert.include(metainfo, "<id>io.github.ram4dev.r4code</id>");
+      assert.include(metainfo, '<launchable type="desktop-id">r4code.desktop</launchable>');
+      assert.notMatch(metainfo, /t3code|com\.t3tools|t3\.codes|pingdotgg/u);
+    }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
+  );
+
+  it.effect("registers only r4code schemes", () =>
+    Effect.gen(function* () {
+      const mac = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "0.0.37",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      const linux = yield* createBuildConfig(
+        "linux",
+        "AppImage",
+        "0.0.37",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      type Protocols = {
+        protocols: ReadonlyArray<{ name: string; schemes: ReadonlyArray<string> }>;
+      };
+      const macProtocols = (mac.mac as Protocols).protocols;
+      const linuxProtocols = (linux.linux as Protocols).protocols;
+
+      assert.deepStrictEqual(macProtocols[0], {
+        name: "R4Code",
+        schemes: ["r4code", "r4code-dev"],
+      });
+      assert.deepStrictEqual(
+        macProtocols.flatMap((protocol) => protocol.schemes),
+        ["r4code", "r4code-dev", "http", "https"],
+      );
+      assert.deepStrictEqual(linuxProtocols, [
+        { name: "R4Code", schemes: ["r4code", "r4code-dev"] },
+      ]);
+    }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
+  );
+
+  it.effect("names R4Code in macOS permission prompts", () =>
+    Effect.gen(function* () {
+      const mac = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "0.0.37",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      const prompts = Object.entries(
+        (mac.mac as { extendInfo: Record<string, unknown> }).extendInfo,
+      ).filter(([key]) => key.endsWith("UsageDescription"));
+
+      assert.isNotEmpty(prompts);
+      for (const [key, prompt] of prompts) {
+        assert.include(prompt, "R4Code", key);
+        assert.notInclude(prompt, "T3 Code", key);
+      }
+    }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })))),
+  );
+
+  it.effect("bundles the root LICENSE on every platform", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const rootLicense = yield* fs.readFileString(
+        NodePath.join(import.meta.dirname, "../LICENSE"),
+      );
+      const targets = [
+        ["mac", "dmg"],
+        ["linux", "AppImage"],
+        ["win", "nsis"],
+      ] as const;
+
+      for (const [platform, target] of targets) {
+        const config = yield* createBuildConfig(
+          platform,
+          target,
+          "0.0.37",
+          false,
+          false,
+          undefined,
+          undefined,
+        );
+        const license = (config.extraResources as ReadonlyArray<{ from: string; to: string }>).find(
+          (resource) => resource.to === "LICENSE",
+        );
+        assert.isDefined(license, platform);
+        assert.strictEqual(yield* fs.readFileString(license.from), rootLicense, platform);
+      }
+    }),
   );
 
   // pnpm writes "set this to true or false" placeholders into allowBuilds when a
@@ -895,7 +1101,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     });
 
     assert.deepStrictEqual(configuration, {
-      appId: "com.t3tools.t3code",
+      appId: "io.github.ram4dev.r4code",
       teamId: "ABC1234567",
       rpDomains: ["example.clerk.accounts.dev"],
       provisioningProfilePath: "/tmp/t3code.provisionprofile",
@@ -918,7 +1124,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       "clerk.example.com",
       "example.clerk.accounts.dev",
     ]);
-    assert.include(entitlements, "<string>ABC1234567.com.t3tools.t3code</string>");
+    assert.include(entitlements, "<string>ABC1234567.io.github.ram4dev.r4code</string>");
     assert.include(entitlements, "<string>webcredentials:clerk.example.com</string>");
     assert.include(entitlements, "<string>webcredentials:example.clerk.accounts.dev</string>");
     assert.include(entitlements, "<key>com.apple.security.cs.allow-jit</key>");

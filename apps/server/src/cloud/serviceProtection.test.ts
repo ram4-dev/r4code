@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { Distribution } from "@t3tools/shared/distribution";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Sink from "effect/Sink";
@@ -15,6 +16,8 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServiceProtection from "./serviceProtection.ts";
+
+const DROP_IN = `90-${Distribution.slug}-protect.conf`;
 
 const temporaryDirectory = () =>
   NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-service-protection-"));
@@ -36,9 +39,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("renderPrivileg
       expect(theo.system.find((dropIn) => dropIn.unit === "user@1000.service")?.contents).toBe(
         "[Service]\nMemoryLow=2G\nOOMScoreAdjust=-900\n",
       );
-      expect(theo.managerDefaults.path).toBe(
-        "/home/theo/.config/systemd/user.conf.d/90-t3code-protect.conf",
-      );
+      expect(theo.managerDefaults.path).toBe(`/home/theo/.config/systemd/user.conf.d/${DROP_IN}`);
       expect(theo.oomUnits).toEqual(["user@1000.service", "tailscaled.service", "ssh.service"]);
 
       const unrelated = NodePath.join(systemUnitDir, "ssh.service.d", "50-admin.conf");
@@ -78,7 +79,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("renderPrivileg
         expect(result.status).toBe(0);
       };
       const exists = (unit: string) =>
-        NodeFS.existsSync(NodePath.join(systemUnitDir, `${unit}.d`, "90-t3code-protect.conf"));
+        NodeFS.existsSync(NodePath.join(systemUnitDir, `${unit}.d`, DROP_IN));
 
       runScript(theo, "apply");
       runScript(plan(1001, []), "apply");

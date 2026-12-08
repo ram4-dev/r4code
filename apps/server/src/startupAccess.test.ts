@@ -5,6 +5,7 @@ import type * as NodeOS from "node:os";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { Distribution } from "@t3tools/shared/distribution";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { HttpServer } from "effect/http";
@@ -183,7 +184,7 @@ describe("headlessServeOutput", () => {
         [
           "T3 Code server is ready.",
           "Connection string: http://127.0.0.1:3773",
-          "Run `t3 pair` on this machine to connect a device.",
+          `Run \`${Distribution.cliCommand} pair\` on this machine to connect a device.`,
           "",
         ].join("\n"),
       );

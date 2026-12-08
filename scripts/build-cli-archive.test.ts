@@ -9,7 +9,7 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { awaitCliNotarization, signMacArchiveContents } from "./build-cli-archive.ts";
+import { awaitCliNotarization, signMacArchiveContents, stageLicense } from "./build-cli-archive.ts";
 
 const signedEnv = {
   T3CODE_CLI_MAC_SIGN_IDENTITY: "Developer ID Application: Test (TEAM)",
@@ -75,6 +75,24 @@ const makeContent = Effect.fn("test.makeContent")(function* () {
 
 const notarySubcommands = (calls: ReadonlyArray<ReadonlyArray<string>>) =>
   calls.filter((argv) => argv[1] === "notarytool").map((argv) => argv.slice(2));
+
+it.layer(NodeServices.layer)("build-cli-archive contents", (it) => {
+  it.effect("includes the root LICENSE", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const repoRoot = yield* path.fromFileUrl(new URL("..", import.meta.url));
+      const contentDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-license-" });
+
+      yield* stageLicense({ repoRoot, contentDir });
+
+      assert.deepEqual(
+        yield* fs.readFile(path.join(contentDir, "LICENSE")),
+        yield* fs.readFile(path.join(repoRoot, "LICENSE")),
+      );
+    }).pipe(Effect.scoped),
+  );
+});
 
 it.layer(NodeServices.layer)("build-cli-archive notarization", (it) => {
   it.effect("records a deferred submission without waiting, then gates on Accepted", () =>

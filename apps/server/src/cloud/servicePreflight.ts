@@ -1,3 +1,4 @@
+import { Distribution } from "@t3tools/shared/distribution";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -18,6 +19,8 @@ import {
   SERVICE_LAUNCHER_PROTOCOL,
   type SupportedLauncherProtocol,
 } from "./serviceProtocol.ts";
+
+const CLI = Distribution.cliCommand;
 
 // A staged runtime's cold start can take over a minute on a loaded, swapping host.
 const PREFLIGHT_TIMEOUT = Duration.minutes(3);
@@ -47,13 +50,13 @@ export function runServicePreflight(input: {
     return {
       status: "blocked",
       version,
-      // A stale `t3` earlier on PATH (an old npm/nvm global) makes `t3 service install`
+      // A stale CLI earlier on PATH (an old npm/nvm global) makes `service install`
       // reinstall itself and report success, so name the exact install and the path check.
       reason: [
         `The installed service launcher speaks protocol ${launcherProtocol}, but t3@${version} requires protocol ${SERVICE_LAUNCHER_PROTOCOL}.`,
-        `On the server machine, install this exact CLI: \`curl -fsSL https://t3.codes/install.sh | T3CODE_VERSION=${version} sh\`.`,
-        `Check that \`t3 --version\` prints ${version} and that \`which -a t3\` lists no older t3 (such as an npm or nvm install) first, then run \`~/.local/bin/t3 service install\` (the installer's default path).`,
-        "Updating the desktop app does not update this CLI, and `t3 service update` only repairs the service with whichever CLI runs it.",
+        `On the server machine, install this exact CLI: \`curl -fsSL https://raw.githubusercontent.com/${Distribution.releaseRepository}/main/scripts/install.sh | T3CODE_VERSION=${version} sh\`.`,
+        `Check that \`${CLI} --version\` prints ${version} and that \`which -a ${CLI}\` lists no older ${CLI} (such as an npm or nvm install) first, then run \`~/.local/bin/${CLI} service install\` (the installer's default path).`,
+        `Updating the desktop app does not update this CLI, and \`${CLI} service update\` only repairs the service with whichever CLI runs it.`,
       ].join(" "),
     };
   }

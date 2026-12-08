@@ -6,6 +6,7 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 
+import { Distribution } from "@t3tools/shared/distribution";
 import * as NetService from "@t3tools/shared/Net";
 
 import * as DesktopObservability from "../app/DesktopObservability.ts";
@@ -29,6 +30,13 @@ export class DesktopWslBackend extends Context.Service<
 
 const { logInfo: logWslBackendInfo, logWarning: logWslBackendWarning } =
   DesktopObservability.makeComponentLogger("desktop-wsl-backend");
+
+const CLI = Distribution.cliCommand;
+const NPM_HINT =
+  Distribution.npmPackage === null
+    ? ""
+    : ` Use \`npx ${Distribution.npmPackage}@latest\` if \`${CLI}\` is missing or outdated.`;
+const WSL_HOME_OWNED_MESSAGE = `Another T3 Code server is using this distro's T3 home, or an older background service is set up for it. Stop that server or pair with it, or try \`${CLI} update\` in the distro. If the older launcher cannot update, run \`${CLI} service uninstall\` and optionally reinstall with \`${CLI} service install\` from a current CLI in the distro.${NPM_HINT} Pass \`--base-dir\` with the service's T3 home to each command.`;
 
 const resolveTargetInstanceId = (distro: string | null): DesktopBackendPool.BackendInstanceId =>
   DesktopBackendPool.BackendInstanceId(
@@ -124,14 +132,7 @@ export const layer = Layer.effect(
             Ref.set(preflightErrorRef, Option.some(failure.reason)).pipe(Effect.as(false)),
           onStateDirOwned: () =>
             Ref.set(ownershipRefusedRef, Option.some(targetId)).pipe(
-              Effect.andThen(
-                Ref.set(
-                  preflightErrorRef,
-                  Option.some(
-                    "Another T3 Code server is using this distro's T3 home, or an older background service is set up for it. Stop that server or pair with it, or try `t3 update` in the distro. If the older launcher cannot update, run `t3 service uninstall` and optionally reinstall with `t3 service install` from a current CLI in the distro. Use `npx t3@latest` if `t3` is missing or outdated, and pass `--base-dir` with the service's T3 home to each command.",
-                  ),
-                ),
-              ),
+              Effect.andThen(Ref.set(preflightErrorRef, Option.some(WSL_HOME_OWNED_MESSAGE))),
             ),
           onReady: () =>
             Ref.set(ownershipRefusedRef, Option.none()).pipe(

@@ -804,3 +804,91 @@ describe("DesktopUpdates under a managed policy", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 });
+
+describe("DesktopUpdates install route by platform", () => {
+  const offeringNextRelease = (options: {
+    platform: NodeJS.Platform;
+    env?: Record<string, string>;
+  }) => {
+    const harness = makeHarness({
+      ...options,
+      appVersion: "0.0.1",
+      checkForUpdates: Effect.sync(() => harness.emit("update-available", { version: "0.0.2" })),
+      downloadUpdate: Effect.sync(() => harness.emit("update-downloaded", { version: "0.0.2" })),
+    });
+    return harness;
+  };
+
+  it.effect(
+    "on macOS without self-install, download opens the release page and never downloads",
+    () => {
+      const harness = offeringNextRelease({ platform: "darwin" });
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+          yield* updates.check("menu");
+          yield* flushCallbacks;
+          assert.equal((yield* updates.getState).availableVersion, "0.0.2");
+
+          const result = yield* updates.download;
+          yield* flushCallbacks;
+
+          const url = "https://github.com/ram4-dev/r4code/releases/tag/v0.0.2";
+          assert.deepEqual(harness.openedUrls, [url]);
+          assert.equal(harness.downloadCount(), 0);
+          assert.deepEqual(harness.installSteps, []);
+          assert.isTrue(result.accepted);
+          assert.isFalse(result.completed);
+          assert.equal(
+            result.state.message,
+            `This Mac build can't install updates by itself. Download R4Code 0.0.2 from ${url} and replace the app.`,
+          );
+          assert.equal((yield* updates.getState).status, "available");
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    },
+  );
+
+  it.effect("on macOS without self-install, the desktop is not remotely updatable", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        const desktopState = yield* DesktopState.DesktopState;
+        yield* updates.configure;
+        assert.isFalse(yield* Ref.get(desktopState.canInstallUpdates));
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.merge(TestClock.layer(), offeringNextRelease({ platform: "darwin" }).layer),
+      ),
+    ),
+  );
+
+  it.effect("on Linux, download still uses the updater", () => {
+    const harness = offeringNextRelease({
+      platform: "linux",
+      env: { APPIMAGE: "/home/user/Applications/R4Code.AppImage" },
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        const desktopState = yield* DesktopState.DesktopState;
+        yield* updates.configure;
+        assert.isTrue(yield* Ref.get(desktopState.canInstallUpdates));
+        yield* updates.check("menu");
+        yield* flushCallbacks;
+
+        const result = yield* updates.download;
+        yield* flushCallbacks;
+
+        assert.isTrue(result.completed);
+        assert.equal(harness.downloadCount(), 1);
+        assert.deepEqual(harness.openedUrls, []);
+        assert.equal((yield* updates.getState).downloadedVersion, "0.0.2");
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+});

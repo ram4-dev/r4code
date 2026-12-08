@@ -64,6 +64,32 @@ Sin UI: los anchos de pantalla no aplican.
 
 **CA19 · Evidencia en la issue.** Dado el ensayo terminado, cuando se revisa la issue #3, entonces tiene un comentario con el entorno, el registro de envíos (sin secretos), la tabla de observaciones y las capturas E1–E9 de la spec técnica §4.6. Lo que no se pudo capturar figura con su motivo.
 
+## Cierre documental (Q7)
+
+El dueño cerró G1 sin ensayo con la cuenta (03, Q7). Así se cumple cada CA al cierre. "bloqueado" abrevia `bloqueado: requiere pasos del dueño en la app oficial`.
+
+| CA   | Estado al cierre                                                                                                                                                 |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CA1  | Cumplido.                                                                                                                                                        |
+| CA2  | Cumplido con veredictos documentales. Ninguna fila queda en "pendiente de cuenta". El plan de la cuenta figura como no informado.                                |
+| CA3  | Cumplido. "continuar", "eco" e "historial previo" dicen "sin sincronización completa" porque R4Code no tiene API de lectura.                                     |
+| CA4  | Cumplido. Bot primario "Grok bot", ID del Share link y autorización registrados (07, T2).                                                                        |
+| CA5  | Identidad MCP `parcial` por documentación. Identidad webhook bloqueado: sin rutina.                                                                              |
+| CA6  | bloqueado: sin rutina, 0 envíos.                                                                                                                                 |
+| CA7  | bloqueado: sin concesión MCP. P1 queda bloqueado para Grok Bot.                                                                                                  |
+| CA8  | bloqueado.                                                                                                                                                       |
+| CA9  | bloqueado.                                                                                                                                                       |
+| CA10 | `no soportado: R4Code no lee historial, sin API`. Si el bot ve el contexto previo queda sin observar.                                                            |
+| CA11 | bloqueado: sin ventana de observación.                                                                                                                           |
+| CA12 | bloqueado: sin rutina.                                                                                                                                           |
+| CA13 | Webhook `parcial` por documentación (solo se revoca borrando la rutina). MCP bloqueado: no hubo concesión.                                                       |
+| CA14 | Cumplido. Sin rutina, sin concesión, sin archivos de secreto. Túnel n.a. (ya estaba encendido). Proyecto archivado. Queda la carpeta vacía `~/r4code-g1-ensayo`. |
+| CA15 | `bloqueado: requiere pasos del dueño en Slack o X Chat`. El dueño descartó un DM por X Chat manejado por un agente.                                              |
+| CA16 | "voz en app" bloqueado. "retorno de audio" `no soportado` por documentación. Filas fijas de puente y teléfono presentes.                                         |
+| CA17 | Cumplido. 0 de 30 runs.                                                                                                                                          |
+| CA18 | Patrón de secretos sobre `git diff main...HEAD`, el árbol de trabajo y los comentarios de la issue.                                                              |
+| CA19 | Reemplazado. Sin ensayo no hay evidencia E1–E9. El motivo queda en 03 Q7 y en la línea de estado del documento de capacidad.                                     |
+
 ## Errores y estados vacíos
 
 - Sin autorización del dueño, o sin bot elegido: la sesión no envía y devuelve "bloqueado: sin autorización" (CA4). Las filas quedan en "pendiente de cuenta" y la issue no cierra.

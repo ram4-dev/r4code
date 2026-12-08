@@ -28,12 +28,13 @@ Orden: T1 y T2 pueden correr en paralelo. T3 necesita T1 y el informe de T2. T4 
 - **CA:** CA4–CA19 (evidencia).
 - **Verificación:** el informe tiene los cinco bloques de §4.7. `gh issue view 3 --repo ram4-dev/r4code --comments` muestra el comentario. El bloque "Estado final" está todo en "sí" (o "n.a." para el túnel).
 - **Depende de:** nada (Q1–Q6 resueltas).
+- **Resultado:** no ejecutada más allá de la autorización y el proyecto G1. El dueño cerró G1 con lo documental (03, Q7).
 
 ## T3 · Volcar los resultados observados (implementador, acoplada con T1)
 
 - **Archivos:** `docs/r4code/proxy-grok-bot.md`.
 - **Estado que escribe:** las columnas observadas, los veredictos, el entorno y los bloqueos.
-- **Entrada:** el informe de T2 (texto que pega el coordinador) y spec técnica §2.2.
+- **Entrada:** el informe de T2 (texto que pega el coordinador) y spec técnica §2.2. Tras Q7, la entrada son los hechos observados en la Mac sin tocar la cuenta, y cada fila que la documentación no resuelve lleva `bloqueado: requiere pasos del dueño en la app oficial`.
 - **Qué hacer:** por cada fila del informe, completar "Observado" (cids y qué se vio), "Veredicto" (revisar el propuesto contra spec funcional CA6–CA17), "Duplicados", "Lat. proveedor" y "Alcance sync". Marcar `sin sincronización completa` donde corresponda (CA3). Completar la sección Entorno (sin email). Resolver cada fila de la tabla de bloqueos con su efecto. Cambiar la línea de estado a `ensayo del <fecha>`. No copiar el registro completo ni las capturas: enlazar el comentario de la issue.
 - **CA:** CA2, CA3, CA5–CA13, CA15–CA17.
 - **Verificación:** `grep -n 'pendiente de cuenta' docs/r4code/proxy-grok-bot.md` no devuelve filas de la matriz, y `vp run check:changed` pasa.
@@ -43,7 +44,7 @@ Orden: T1 y T2 pueden correr en paralelo. T3 necesita T1 y el informe de T2. T4 
 
 - **Archivos:** ninguno.
 - **Estado que escribe:** ninguno. Comprueba.
-- **Qué hacer:** pasar el patrón de secretos de CA18 sobre el diff y sobre los comentarios de la issue. Confirmar CA14 (estado final) y CA19 (evidencia E1–E9 o motivos). Marcar las cuatro casillas del ticket solo si las filas obligatorias tienen observación real. Abrir una sola PR con T1 y T3 según el flujo de la fábrica.
+- **Qué hacer:** pasar el patrón de secretos de CA18 sobre el diff y sobre los comentarios de la issue. Confirmar CA14 (estado final). CA19 queda reemplazado por Q7. Tras Q7, la casilla 4 se cumple con la matriz documental. Las casillas 1–3 quedan sin marcar, con el motivo `bloqueado` de la spec funcional, "Cierre documental (Q7)". Abrir una sola PR con T1 y T3 según el flujo de la fábrica.
 - **CA:** CA14, CA18, CA19.
 - **Verificación:** `git diff main...HEAD | grep -nE 'automations/webhook/[A-Za-z0-9]|Bearer [A-Za-z0-9._-]{12,}|X-Automation-Key: [A-Za-z0-9._-]{12,}|secret-ref:[0-9a-f]{8}'` no devuelve nada. Lo mismo sobre `gh issue view 3 --repo ram4-dev/r4code --comments`.
 - **Depende de:** T3.

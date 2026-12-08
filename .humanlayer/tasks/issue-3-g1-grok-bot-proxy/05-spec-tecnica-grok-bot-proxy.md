@@ -241,6 +241,8 @@ Veredictos válidos: `soportado | parcial | no soportado | bloqueado: <motivo> |
 
 ## 5. CA → verificación → tarea
 
+Tras el cierre documental (03, Q7), el estado de cada CA está en la spec funcional, "Cierre documental (Q7)".
+
 | CA   | Verificación concreta                                                                                                                                                                                                                                                                                                                | Tarea  |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------ |
 | CA1  | `test -f docs/r4code/proxy-grok-bot.md`. La matriz tiene las 19 filas (operación + transporte) de §2.3, cada una con cita o `sin documentación`. `grep -n 'proxy-grok-bot.md' docs/r4code/plan.md`. `vp run check:changed` pasa.                                                                                                     | T1     |

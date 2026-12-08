@@ -1,12 +1,11 @@
 name: Agent review
 # Reusable: one agent review of a PR, on the self-hosted runner `oracle-agents-review-r4code` (label ai-review, user
-# `reviewer` on oracle-agents) with that user's account logins, not API keys. Called by gemini-review.yml and
-# codex-review.yml so each has its own run and check: docs/ai-review.md. The agent reviews the PR head and posts
-# or updates its comment.
+# `reviewer` on oracle-agents) with that user's account logins, not API keys. Called by gemini-review.yml so the
+# review has its own run and check: docs/ai-review.md. The agent reviews the PR head and posts or updates its comment.
 on:
   workflow_call:
     inputs:
-      reviewer: { type: string, required: true, description: codex or gemini }
+      reviewer: { type: string, required: true, description: gemini }
       title: { type: string, required: true, description: Name shown in the comment }
 env:
   PR: ${{ github.event.pull_request.number }}
@@ -59,8 +58,9 @@ jobs:
           clients. Wire contracts live in `packages/contracts` and shared client connection and domain state in
           `packages/client-runtime`. Servers are reached locally, over the network and through a relay, so remote
           clients are untrusted until authenticated.
-          The repository is checked out at the PR head. The diff against the base branch is in `.review/pr.diff`
-          and the PR title and body are in `.review/pr.md`. Read both, then open whatever files you need for context.
+          The repository is checked out at the PR head; its absolute path is at the end of this prompt. The diff
+          against the base branch is in `.review/pr.diff` and the PR title and body are in `.review/pr.md`, both under
+          that path. Read both, then open whatever files you need for context, always by absolute path.
           `AGENTS.md` and the matching page in `docs/internals/` describe the rules for each area.
 
           Rules for the review:
@@ -103,24 +103,16 @@ jobs:
           # Tokens have digits; URLs and paths that a review may cite usually do not.
           secrets = {t for p in sources if p.is_file()
                      for t in re.findall(r"[A-Za-z0-9_\-./+=]{24,}", p.read_text(errors="replace")) if re.search(r"\d", t)}
-          # Any 16-character run of a token counts, in case the agent cut or wrapped it, also after dropping every
-          # character a token cannot hold, in case it split one with spaces or punctuation. Encodings still pass:
-          # this narrows the leak, it is not a boundary.
-          windows = {s[i:i + 16] for s in secrets for i in range(len(s) - 15)}
-          squeezed = re.sub(r"[^A-Za-z0-9_\-./+=]", "", text)
-          text_windows = {t[i:i + 16] for t in (text, squeezed) for i in range(len(t) - 15)}
+          # Any 16-character run of a token counts, in case the agent cut or wrapped it, also with only letters and
+          # digits kept on both sides, in case it split one with spaces or punctuation. Encodings still pass: this
+          # narrows the leak, it is not a boundary.
+          def runs(*texts):
+              return {t[i:i + 16] for t in texts for i in range(len(t) - 15)}
+          alnum = lambda t: re.sub(r"[^A-Za-z0-9]", "", t)
+          windows = runs(*secrets, *map(alnum, secrets))
+          text_windows = runs(text, alnum(text))
           sys.exit(1 if windows & text_windows else 0)
           CHECK_EOF
-      - name: Review with Codex
-        if: inputs.reviewer == 'codex'
-        env:
-          MODEL: ${{ vars.CODEX_REVIEW_MODEL }}
-        run: |
-          export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"
-          codex exec --ephemeral --sandbox read-only --skip-git-repo-check -c model_reasoning_effort=high \
-            ${MODEL:+--model "$MODEL"} --output-last-message .review/out.md - < .review/prompt.md > .review/agent.log 2>&1
-          # Codex prints the model it used in its header.
-          sed -n 's/^model: *//p' .review/agent.log | head -n1 > .review/model.txt
       - name: Review with Gemini (Antigravity CLI)
         if: inputs.reviewer == 'gemini'
         env:
@@ -128,14 +120,22 @@ jobs:
         run: |
           export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"
           echo "$MODEL" > .review/model.txt
-          # Read only: no file writes or edits (write_file covers edit_file too) and no commands, so it reads with its
-          # file tools. Plan mode is not used: it answers with an implementation plan instead of the review.
+          # agy runs the hooks and MCP servers of its workspace (cwd, the git repo around it, and any --add-dir)
+          # before the first turn, and no permission rule stops them. So it runs from an empty directory outside the
+          # checkout and reads the PR by absolute path. Read only: it may read files; no writes or edits (write_file
+          # covers edit_file), commands, URLs or MCP. Headless mode denies anything not allowed here and then exits 0
+          # with no output. Plan mode is not used: it answers with an implementation plan instead of the review.
+          cwd="$RUNNER_TEMP/agy-cwd"
+          rm -rf "$cwd" && mkdir -p "$cwd"
           prompt="$(cat .review/prompt.md)
+
+          Repository path: $GITHUB_WORKSPACE
           Read files with your file tools only; do not run shell commands."
           # The prompt goes attached to --print: a separate argument would be taken for the next flag.
-          agy --sandbox --model "$MODEL" --print-timeout 20m \
-            --settings '{"permissions":{"deny":["write_file(*)","command(*)"]}}' \
-            --print="$prompt" < /dev/null > .review/out.md 2> .review/agent.log
+          (cd "$cwd" && agy --sandbox --model "$MODEL" --print-timeout 20m \
+            --settings '{"permissions":{"allow":["read_file(*)"],"deny":["write_file(*)","command(*)","read_url(*)","mcp(*)"]}}' \
+            --print="$prompt" < /dev/null) > .review/out.md 2> .review/agent.log
+          [ -s .review/out.md ] || { echo "::error::agy returned no output."; exit 1; }
       - name: Show the agent log
         if: failure()
         run: |

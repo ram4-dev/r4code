@@ -2787,6 +2787,39 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     }),
   );
 
+  it.effect("keeps a member's answer to a message-capable question as that member's", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("runtime-async-question-member");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("runtime-async-question-member-create"),
+        createdBy: "user",
+        creationSource: "web",
+        threadId,
+        projectId: ProjectId.make("runtime-async-question-member-project"),
+        title: "Async question from a member",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+      });
+      const { requestId } = yield* seedPendingQuestion(threadId, null, { type: "message" });
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make("runtime-async-question-member-answer"),
+        threadId,
+        requestId,
+        answers: { color: "Blue", sizes: ["Small"], note: "" },
+        requestedByMemberId: "ana",
+      });
+      const answered = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(answered.messages[0]?.requestedByMemberId, "ana");
+      assert.equal(answered.runs[0]?.requestedByMemberId, "ana");
+    }),
+  );
+
   it.effect("dismisses message-capable questions directly and while settling", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -13121,6 +13154,117 @@ it.layer(layerMemberQueueTest)("a member's queued message", (it) => {
       assert.deepEqual(
         after.runs.map((run) => run.status),
         ["interrupted", "cancelled"],
+      );
+    }),
+  );
+
+  const setUpMemberThread = Effect.fn(function* (threadId: ThreadId) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const grants = yield* ProjectMemberGrants.ProjectMemberGrants;
+    yield* grants.write("ana", {
+      name: "Ana",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      roles: new Map([[memberQueueProjectId, "editor"]]),
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make(`${threadId}:create`),
+      threadId,
+      projectId: memberQueueProjectId,
+      title: "Member queue",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+    });
+    const send = (
+      key: string,
+      dispatchMode: "defer_start" | "queue_after_active",
+      memberId?: string,
+    ) =>
+      orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}:message:${key}`),
+        threadId,
+        messageId: MessageId.make(`${threadId}:message:${key}`),
+        text: key,
+        attachments: [],
+        dispatchMode: { type: dispatchMode },
+        ...(memberId === undefined ? {} : { requestedByMemberId: memberId }),
+      });
+    const demote = grants.write("ana", {
+      name: "Ana",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      roles: new Map([[memberQueueProjectId, "viewer"]]),
+    });
+    return { orchestrator, send, demote };
+  });
+
+  it.effect("is the editor's once an editor rewrites someone else's queued message", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("member-edit-thread");
+      const { orchestrator, send, demote } = yield* setUpMemberThread(threadId);
+      yield* send("active", "defer_start");
+      yield* send("owner-queued", "queue_after_active");
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make(`${threadId}:stop`),
+        threadId,
+      });
+      const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.status === "queued",
+      )!;
+      yield* orchestrator.dispatch({
+        type: "queued-run.edit",
+        commandId: CommandId.make(`${threadId}:edit`),
+        threadId,
+        runId: queued.id,
+        text: "Ana's words",
+        requestedByMemberId: "ana",
+      });
+      yield* demote;
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make(`${threadId}:resume`),
+        threadId,
+      });
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        after.runs.map((run) => `${run.status}:${run.requestedByMemberId ?? "owner"}`),
+        ["interrupted:owner", "cancelled:ana"],
+      );
+    }),
+  );
+
+  it.effect("does not start a deferred first run once the member lost access during setup", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("member-deferred-thread");
+      const { orchestrator, send, demote } = yield* setUpMemberThread(threadId);
+      yield* send("launch", "defer_start", "ana");
+      const preparing = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      assert.equal(`${preparing.status}:${preparing.requestedByMemberId}`, "preparing:ana");
+      yield* demote;
+      yield* orchestrator.dispatch({
+        type: "prepared-run.release",
+        commandId: CommandId.make(`${threadId}:release`),
+        threadId,
+        runId: preparing.id,
+      });
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        after.runs.map((run) => run.status),
+        ["cancelled"],
+      );
+      assert.equal(
+        after.turnItems.find((item) => item.type === "command_execution")?.status,
+        "cancelled",
       );
     }),
   );

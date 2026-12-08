@@ -1567,11 +1567,23 @@ export const layerWsRpc = (
       const currentSessionId = currentSession.sessionId;
       // Only the server names the member behind a message, so a queued one is checked again later.
       const withMemberProvenance = (command: OrchestrationV2Command): OrchestrationV2Command => {
-        if (command.type !== "message.dispatch") return command;
-        const { requestedByMemberId: _claimed, ...rest } = command;
-        return memberAccess === undefined
-          ? rest
-          : { ...rest, requestedByMemberId: memberAccess.memberId };
+        const stamp =
+          memberAccess === undefined ? {} : { requestedByMemberId: memberAccess.memberId };
+        switch (command.type) {
+          case "message.dispatch":
+          case "queued-run.edit":
+          case "runtime-request.respond": {
+            const { requestedByMemberId: _claimed, ...rest } = command;
+            return { ...rest, ...stamp };
+          }
+          case "thread.create": {
+            if (command.initialMessage === undefined) return command;
+            const { requestedByMemberId: _claimed, ...initialMessage } = command.initialMessage;
+            return { ...command, initialMessage: { ...initialMessage, ...stamp } };
+          }
+          default:
+            return command;
+        }
       };
       const settingsForClient = (settings: ServerSettingsSchema) => {
         const redacted = ServerSettings.redactServerSettingsForClient(settings, settingsClient);
@@ -2444,6 +2456,9 @@ export const layerWsRpc = (
                                 ...(input.initialMessage.context === undefined
                                   ? {}
                                   : { context: input.initialMessage.context }),
+                                ...(memberAccess === undefined
+                                  ? {}
+                                  : { requestedByMemberId: memberAccess.memberId }),
                               },
                             }),
                         createdBy: "user",

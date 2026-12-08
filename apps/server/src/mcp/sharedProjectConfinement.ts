@@ -5,6 +5,7 @@ import * as Predicate from "effect/Predicate";
 
 import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ScheduledTasks from "../scheduledTasks/ScheduledTaskService.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
 const isThreadKey = (key: string) =>
@@ -77,6 +78,20 @@ export const confineSharedProjectAgent = Effect.fn("mcp.confineSharedProjectAgen
   if (remote) return yield* outsideProject("A linked environment");
   for (const projectId of targets.projectIds) {
     if (projectId !== ownProject) return yield* outsideProject(`Project ${projectId}`);
+  }
+  // This tool names its task only by id, so the task's own project decides.
+  if (toolName === "run_scheduled_task_now" && Predicate.hasProperty(params, "taskId")) {
+    const scheduler = yield* Effect.serviceOption(ScheduledTasks.ScheduledTaskService);
+    const tasks = Option.isNone(scheduler)
+      ? undefined
+      : (yield* scheduler.value.list().pipe(Effect.option)).pipe(
+          Option.map((listed) => listed.tasks),
+          Option.getOrUndefined,
+        );
+    const task = tasks?.find((candidate) => candidate.id === params.taskId);
+    if (task === undefined || task.projectId !== ownProject) {
+      return yield* outsideProject("The scheduled task");
+    }
   }
   if (targets.threadIds.size > 0) {
     const named = yield* threads.value.getThreadLinkMetadata([...targets.threadIds]).pipe(

@@ -6,6 +6,7 @@ import * as Option from "effect/Option";
 
 import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ScheduledTasks from "../scheduledTasks/ScheduledTaskService.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import { confineSharedProjectAgent } from "./sharedProjectConfinement.ts";
 
@@ -46,11 +47,20 @@ const call = (caller: ThreadId, toolName: string, params: unknown, remote = fals
   confineSharedProjectAgent(toolName, params, remote).pipe(
     Effect.provideService(McpInvocationContext.McpInvocationContext, agentIn(caller)),
     Effect.provide(
-      Layer.merge(
+      Layer.mergeAll(
         Layer.mock(ProjectMemberGrants.ProjectMemberGrants)({
           members: () => Effect.succeed(members),
           member: (memberId) => Effect.succeed(Option.fromNullishOr(members.get(memberId))),
           isSharedProject: (projectId) => Effect.succeed(projectId === shared),
+        }),
+        Layer.mock(ScheduledTasks.ScheduledTaskService)({
+          list: () =>
+            Effect.succeed({
+              tasks: [
+                { id: "task:shared", projectId: shared },
+                { id: "task:owner-only", projectId: ownerOnly },
+              ] as never,
+            }),
         }),
         Layer.mock(ThreadManagement.ThreadManagementService)({
           getThreadLinkMetadata: (threadIds) =>
@@ -76,6 +86,17 @@ it.effect.each([
   Effect.gen(function* () {
     const failure = yield* call(sharedThread, "t3_thread_read", params, remote).pipe(Effect.flip);
     expect(failure.code).toBe("capability_denied");
+  }),
+);
+
+it.effect("runs a scheduled task now only from the task's own shared project", () =>
+  Effect.gen(function* () {
+    const failure = yield* call(sharedThread, "run_scheduled_task_now", {
+      taskId: "task:owner-only",
+    }).pipe(Effect.flip);
+    expect(failure.code).toBe("capability_denied");
+    yield* call(sharedThread, "run_scheduled_task_now", { taskId: "task:shared" });
+    yield* call(ownerThread, "run_scheduled_task_now", { taskId: "task:shared" });
   }),
 );
 

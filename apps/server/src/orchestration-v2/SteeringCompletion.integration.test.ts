@@ -1529,6 +1529,7 @@ const declinedSteerTimings = [
   "stop-after-decline",
   "queued-model",
   "two-steers",
+  "member-lost-access",
 ] as const;
 
 it.effect.each(declinedSteerTimings)(
@@ -1631,6 +1632,8 @@ it.effect.each(declinedSteerTimings)(
           text: "follow up",
           attachments: [],
           ...(timing === "queued-model" ? { modelSelection: steerSelection } : {}),
+          // No member holds grants in this layer, as after the owner removed them.
+          ...(timing === "member-lost-access" ? { requestedByMemberId: "ana" } : {}),
           dispatchMode: { type: "steer_active", targetRunId: first.runId },
           createdBy: "user",
           creationSource: "web",
@@ -1728,6 +1731,12 @@ it.effect.each(declinedSteerTimings)(
         yield* worker.drain();
         yield* orchestrator.resumeQueuedRuns;
         yield* worker.drain();
+        if (timing === "member-lost-access") {
+          const after = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(started.length, 1);
+          assert.equal(after.runs.find((run) => run.id === queued?.id)?.status, "cancelled");
+          return;
+        }
         assert.equal(started.length, 2);
         assert.equal(started[1]?.message.messageId, messageId);
         assert.equal(started[1]?.runId, queued?.id);

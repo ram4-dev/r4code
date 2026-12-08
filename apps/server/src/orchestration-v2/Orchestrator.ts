@@ -3926,6 +3926,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : { scheduledTaskId: message.scheduledTaskId }),
         ...(message.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
         ...(message.linkedSender === undefined ? {} : { linkedSender: message.linkedSender }),
+        ...(message.requestedByMemberId === undefined
+          ? {}
+          : { requestedByMemberId: message.requestedByMemberId }),
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Failed to requeue an unread steer", {
@@ -6912,6 +6915,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly senderThreadId?: OrchestrationV2ConversationMessage["senderThreadId"];
     readonly linkedSender?: OrchestrationV2ConversationMessage["linkedSender"];
     readonly idleCompaction?: OrchestrationV2ConversationMessage["idleCompaction"];
+    readonly requestedByMemberId?: OrchestrationV2ConversationMessage["requestedByMemberId"];
     readonly delegatedCompletion?: OrchestrationV2ConversationMessage["delegatedCompletion"];
     readonly notification?: OrchestrationV2ConversationMessage["notification"];
     readonly forceRestart: boolean;
@@ -7067,6 +7071,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
           ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
           ...(input.idleCompaction === undefined ? {} : { idleCompaction: input.idleCompaction }),
+          ...(input.requestedByMemberId === undefined
+            ? {}
+            : { requestedByMemberId: input.requestedByMemberId }),
           id: input.messageId,
           threadId: input.command.threadId,
           runId: messageInput.runId,
@@ -8505,6 +8512,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
+        ...(command.requestedByMemberId === undefined
+          ? {}
+          : { requestedByMemberId: command.requestedByMemberId }),
         forceRestart: dispatchMode.type === "restart_active",
       });
       return;
@@ -8835,6 +8845,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         ...(followsThreadSelection ? { followsThreadSelection: true as const } : {}),
+        ...(command.requestedByMemberId === undefined
+          ? {}
+          : { requestedByMemberId: command.requestedByMemberId }),
         id: command.messageId,
         threadId: command.threadId,
         runId,
@@ -9202,6 +9215,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         rootNodeId,
         activeAttemptId: attemptId,
         status: dispatchMode.type === "defer_start" ? "preparing" : "starting",
+        ...(command.requestedByMemberId === undefined
+          ? {}
+          : { requestedByMemberId: command.requestedByMemberId }),
         queuePosition: null,
         requestedAt: now,
         startedAt: null,
@@ -9266,6 +9282,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
         ...(followsThreadSelection ? { followsThreadSelection: true as const } : {}),
+        ...(command.requestedByMemberId === undefined
+          ? {}
+          : { requestedByMemberId: command.requestedByMemberId }),
         id: command.messageId,
         threadId: command.threadId,
         runId,
@@ -10054,6 +10073,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       rootNodeId,
       activeAttemptId: attemptId,
       status: "starting",
+      ...(command.requestedByMemberId === undefined
+        ? {}
+        : { requestedByMemberId: command.requestedByMemberId }),
       queuePosition: null,
       requestedAt: now,
       startedAt: null,
@@ -10118,6 +10140,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
       ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
       ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
+      ...(command.requestedByMemberId === undefined
+        ? {}
+        : { requestedByMemberId: command.requestedByMemberId }),
       id: command.messageId,
       threadId: command.threadId,
       runId,
@@ -12731,6 +12756,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           createdBy: "user" as const,
           creationSource: "server" as const,
           dispatchMode,
+          ...(command.requestedByMemberId === undefined
+            ? {}
+            : { requestedByMemberId: command.requestedByMemberId }),
         };
         yield* dispatchMessage(answer, events, effects);
         return yield* recordSubagentFollowup(answer, events).pipe(mapDispatchError(answer));
@@ -13173,6 +13201,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(queuedMessage.idleCompaction === undefined
         ? {}
         : { idleCompaction: queuedMessage.idleCompaction }),
+      ...((queuedRun.requestedByMemberId ?? queuedMessage.requestedByMemberId) === undefined
+        ? {}
+        : {
+            requestedByMemberId: queuedRun.requestedByMemberId ?? queuedMessage.requestedByMemberId,
+          }),
       forceRestart: false,
     });
   });
@@ -13456,6 +13489,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.modelSelection === undefined
         ? queuedRun
         : { ...queuedRun, modelSelection, providerInstanceId: modelSelection.instanceId };
+    // The edited words are the editor's, so the run starts only while that member may run it.
+    if (
+      command.requestedByMemberId !== undefined &&
+      updatedRun.requestedByMemberId !== command.requestedByMemberId
+    ) {
+      updatedRun = { ...updatedRun, requestedByMemberId: command.requestedByMemberId };
+    }
     if (
       updatedRun.steerWhenReadyRunId !== undefined &&
       (isSlashCommand({
@@ -13493,6 +13533,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         text: command.text,
         ...editedAttachments,
         ...(command.context ? { context: command.context } : {}),
+        ...(command.requestedByMemberId === undefined
+          ? {}
+          : { requestedByMemberId: command.requestedByMemberId }),
         updatedAt: now,
       }),
     });
@@ -13658,6 +13701,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       const now = yield* DateTime.now;
+      const emitEvent = emit(events, command);
+      if (!(yield* memberMayStart(projection, state.run))) {
+        yield* emitEvent({
+          type: "turn-item.updated",
+          threadId: command.threadId,
+          runId: state.run.id,
+          nodeId: state.rootNode.id,
+          providerInstanceId: state.run.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...state.preparationItem,
+            status: "cancelled",
+            title: "Workspace preparation cancelled",
+            completedAt: now,
+            updatedAt: now,
+          },
+        });
+        return yield* emitQueuedRunCancellation({
+          command,
+          events,
+          projection,
+          run: state.run,
+          now,
+        });
+      }
       const resolvedRuntimePolicy = yield* runtimePolicy
         .resolve({ thread: projection.thread, modelSelection: state.run.modelSelection })
         .pipe(mapDispatchError(command));
@@ -13671,7 +13739,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           createdAt: now,
         })
         .pipe(mapDispatchError(command));
-      const emitEvent = emit(events, command);
       yield* emitEvent({
         type: "checkpoint-scope.created",
         threadId: command.threadId,

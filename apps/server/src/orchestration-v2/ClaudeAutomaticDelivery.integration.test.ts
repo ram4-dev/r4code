@@ -915,6 +915,9 @@ it.effect.each(["Claude cancels it twice", "the Claude process exits"] as const)
             dispatchMode,
             createdBy: "user",
             creationSource: "web",
+            ...(id === "steer" && outcome === "the Claude process exits"
+              ? { requestedByMemberId: "ana" }
+              : {}),
           });
         yield* send("first", { type: "start_immediately" });
         yield* worker.drain();
@@ -1011,6 +1014,11 @@ it.effect.each(["Claude cancels it twice", "the Claude process exits"] as const)
             [MessageId.make("after"), true],
           ]);
           assert.equal(offers.length, 2);
+          // The requeued steer stays its member's, so it runs only while they still may.
+          assert.deepEqual(
+            (yield* queued).map((run) => run.requestedByMemberId ?? null),
+            [null, "ana", null],
+          );
           return;
         }
 

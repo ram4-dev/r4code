@@ -303,7 +303,7 @@ describe("member thread streams", () => {
       const fiber = yield* ProjectMemberRpc.streamWhileThreadReadable(
         access(projectA),
         threadA,
-        Stream.fromQueue(domainEvents),
+        Effect.succeed(Stream.fromQueue(domainEvents)),
         Stream.fromQueue(items),
       ).pipe(
         Stream.runForEach((item) =>
@@ -325,12 +325,43 @@ describe("member thread streams", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("ends a stream whose thread moved while the stream was opening", () =>
+    Effect.gen(function* () {
+      const log: Array<unknown> = [];
+      const move = {
+        type: "thread.metadata-updated",
+        threadId: threadA,
+        payload: { id: threadA, projectId: projectB },
+      };
+      const items = yield* ProjectMemberRpc.streamWhileThreadReadable(
+        {
+          ...access(projectA),
+          threadProjects: () =>
+            Effect.sync(() => {
+              log.push(move);
+              return new Map([[threadA, projectA]]);
+            }),
+        },
+        threadA,
+        Effect.sync(() => {
+          const cursor = log.length;
+          return Stream.concat(
+            Stream.suspend(() => Stream.fromIterable(log.slice(cursor) as never[])),
+            Stream.never,
+          );
+        }),
+        Stream.never,
+      ).pipe(Stream.runCollect);
+      expect([...items]).toEqual([]);
+    }),
+  );
+
   it.effect("opens nothing for a thread that already left the member's projects", () =>
     Effect.gen(function* () {
       const items = yield* ProjectMemberRpc.streamWhileThreadReadable(
         access(projectB),
         threadA,
-        Stream.never,
+        Effect.succeed(Stream.never),
         Stream.make("leak"),
       ).pipe(Stream.runCollect);
       expect([...items]).toEqual([]);

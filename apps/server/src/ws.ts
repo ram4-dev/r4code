@@ -4107,7 +4107,13 @@ export const layerWsRpc = (
                 ProjectMemberRpc.streamWhileThreadReadable(
                   memberAccess,
                   threadId,
-                  orchestrationEngine.streamDomainEvents,
+                  Effect.map(
+                    orchestrationEngine.getThreadEventSequence(threadId),
+                    (afterSequence) =>
+                      orchestrationEngine
+                        .streamStoredEventsFrom({ threadId, afterSequence })
+                        .pipe(Stream.map((stored) => stored.event)),
+                  ),
                   stream,
                 );
               return ServerWsRpcGroup.of({

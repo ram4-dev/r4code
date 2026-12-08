@@ -342,19 +342,24 @@ const movesThreadOutOf = (
 
 /**
  * A thread stream a member opened ends once the thread moves to a project the member cannot
- * read; the member check ran only when the stream opened.
+ * read; the member check ran only when the stream opened. `watchThreadEvents` fixes its cursor
+ * when run, so it runs before the project read and a move committed in between is replayed.
  */
-export const streamWhileThreadReadable = <A, E, R, E2>(
+export const streamWhileThreadReadable = <A, E, R, E2, E3>(
   access: MemberAccess,
   threadId: ThreadId,
-  domainEvents: Stream.Stream<OrchestrationV2DomainEvent, E2>,
+  watchThreadEvents: Effect.Effect<Stream.Stream<OrchestrationV2DomainEvent, E2>, E3>,
   stream: Stream.Stream<A, E, R>,
 ): Stream.Stream<A, E, R> =>
   Stream.unwrap(
     Effect.gen(function* () {
+      const events = yield* Effect.option(watchThreadEvents);
+      if (Option.isNone(events)) return Stream.empty;
       const projects = yield* access.readableProjects();
+      const projectId = (yield* access.threadProjects([threadId])).get(threadId);
+      if (projectId === undefined || !projects.has(projectId)) return Stream.empty;
       const left = yield* Deferred.make<void>();
-      yield* domainEvents.pipe(
+      yield* events.value.pipe(
         Stream.filter((event) => movesThreadOutOf(event, threadId, projects)),
         Stream.take(1),
         Stream.runDrain,
@@ -362,9 +367,6 @@ export const streamWhileThreadReadable = <A, E, R, E2>(
         Effect.andThen(Deferred.succeed(left, undefined)),
         Effect.forkScoped,
       );
-      // A move committed before the watch began is caught here instead.
-      const projectId = (yield* access.threadProjects([threadId])).get(threadId);
-      if (projectId === undefined || !projects.has(projectId)) return Stream.empty;
       return stream.pipe(Stream.interruptWhen(Deferred.await(left)));
     }),
   );

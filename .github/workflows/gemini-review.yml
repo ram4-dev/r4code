@@ -1,0 +1,16 @@
+name: Gemini review
+# Review of every PR by Gemini through the Antigravity CLI. Required check: a PR merges only with a Gemini
+# review of its head. docs/ai-review.md.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions: {}
+concurrency:
+  group: gemini-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  gemini:
+    name: Gemini
+    uses: ./.github/workflows/agent-review.yml
+    permissions: { contents: read, pull-requests: write }
+    with: { reviewer: gemini, title: Gemini }

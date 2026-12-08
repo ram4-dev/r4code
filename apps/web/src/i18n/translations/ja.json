@@ -16866,23 +16866,23 @@
   "2aaeffe4fe3d29d7": "t3.json からインポート",
   "84f1752d64c3152e": "このチェックアウトで宣言されたアクションを、編集せずにそのまま追加します。",
   "3b893da0373ab50e": "アクションを追加",
-  "d3c5fe460ff57355": "Could not save the default machine",
-  "c53a265b6fc88071": "Default machine",
-  "3d7fd4b5b576db68": "Remove the default machine",
-  "bf13b7b1ed6c6473": "No default",
-  "cf657a39788f591f": "New threads for this project start on the machine you pick here.",
-  "d0b79c8d1cfe96d9": [["machine"], " is connected and hosts new threads."],
+  "d3c5fe460ff57355": "既定のマシンを保存できませんでした",
+  "c53a265b6fc88071": "既定のマシン",
+  "3d7fd4b5b576db68": "既定のマシンを削除",
+  "bf13b7b1ed6c6473": "既定なし",
+  "cf657a39788f591f": "このプロジェクトの新しいスレッドは、ここで選んだマシンで開始します。",
+  "d0b79c8d1cfe96d9": [["machine"], " は接続中で、新しいスレッドをホストします。"],
   "07d296e5deee29d1": [
     ["machine"],
-    " is offline. The project stays here and the choice is kept until it reconnects."
+    " はオフラインです。プロジェクトはここに残り、再接続するまで選択は保持されます。"
   ],
-  "8d729b69862f28ed": "This device is not paired with the default machine. Pair it again and the project returns to it.",
+  "8d729b69862f28ed": "このデバイスは既定のマシンとペアリングされていません。再度ペアリングすると、プロジェクトはそのマシンに戻ります。",
   "72268a8ef287185d": [
-    "This project is not on ",
+    "このプロジェクトは ",
     ["machine"],
-    ". Add it there to use it as the default."
+    " にありません。既定にするには、そちらに追加してください。"
   ],
-  "d1f72018a89a11ef": [["machine"], " has no ready provider."],
+  "d1f72018a89a11ef": [["machine"], " には利用可能なプロバイダーがありません。"],
   "7802c1a28d81ded4": "このプロバイダーはこの環境では利用できません。",
   "ac497701853768ee": [["provider"], " はオフになっています。"],
   "200ff55eaf23c2f1": [["provider"], " は利用できません。"],

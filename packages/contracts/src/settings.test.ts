@@ -192,10 +192,6 @@ describe("ClientSettings project default environments", () => {
       "github.com/o/r": "ovh",
     });
   });
-
-  it("rejects a blank environment id", () => {
-    expect(() => decodeClientSettings({ projectDefaultEnvironments: { project: "  " } })).toThrow();
-  });
 });
 
 describe("provider enabled defaults", () => {

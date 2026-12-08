@@ -18947,23 +18947,23 @@
   "2aaeffe4fe3d29d7": "Импортировать из t3.json",
   "84f1752d64c3152e": "Добавить действия, объявленные в этой копии, без предварительного редактирования.",
   "3b893da0373ab50e": "Добавить действие",
-  "d3c5fe460ff57355": "Could not save the default machine",
-  "c53a265b6fc88071": "Default machine",
-  "3d7fd4b5b576db68": "Remove the default machine",
-  "bf13b7b1ed6c6473": "No default",
-  "cf657a39788f591f": "New threads for this project start on the machine you pick here.",
-  "d0b79c8d1cfe96d9": [["machine"], " is connected and hosts new threads."],
+  "d3c5fe460ff57355": "Не удалось сохранить машину по умолчанию",
+  "c53a265b6fc88071": "Машина по умолчанию",
+  "3d7fd4b5b576db68": "Убрать машину по умолчанию",
+  "bf13b7b1ed6c6473": "Нет по умолчанию",
+  "cf657a39788f591f": "Новые треды этого проекта начинаются на выбранной здесь машине.",
+  "d0b79c8d1cfe96d9": [["machine"], " подключена и запускает новые треды."],
   "07d296e5deee29d1": [
     ["machine"],
-    " is offline. The project stays here and the choice is kept until it reconnects."
+    " не в сети. Проект остаётся здесь, а выбор сохраняется до повторного подключения."
   ],
-  "8d729b69862f28ed": "This device is not paired with the default machine. Pair it again and the project returns to it.",
+  "8d729b69862f28ed": "Это устройство не сопряжено с машиной по умолчанию. Сопрягите его снова, и проект вернётся на неё.",
   "72268a8ef287185d": [
-    "This project is not on ",
+    "Этого проекта нет на машине ",
     ["machine"],
-    ". Add it there to use it as the default."
+    ". Добавьте его туда, чтобы использовать её по умолчанию."
   ],
-  "d1f72018a89a11ef": [["machine"], " has no ready provider."],
+  "d1f72018a89a11ef": ["У машины ", ["machine"], " нет готового провайдера."],
   "7802c1a28d81ded4": "Этот провайдер недоступен в этом окружении.",
   "ac497701853768ee": [["provider"], " выключен."],
   "200ff55eaf23c2f1": [["provider"], " недоступен."],

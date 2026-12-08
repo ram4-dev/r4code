@@ -17811,23 +17811,23 @@
   "2aaeffe4fe3d29d7": "Importer depuis t3.json",
   "84f1752d64c3152e": "Ajoute les actions déclarées par ce checkout sans les modifier d’abord.",
   "3b893da0373ab50e": "Ajouter une action",
-  "d3c5fe460ff57355": "Could not save the default machine",
-  "c53a265b6fc88071": "Default machine",
-  "3d7fd4b5b576db68": "Remove the default machine",
-  "bf13b7b1ed6c6473": "No default",
-  "cf657a39788f591f": "New threads for this project start on the machine you pick here.",
-  "d0b79c8d1cfe96d9": [["machine"], " is connected and hosts new threads."],
+  "d3c5fe460ff57355": "Impossible d’enregistrer la machine par défaut",
+  "c53a265b6fc88071": "Machine par défaut",
+  "3d7fd4b5b576db68": "Retirer la machine par défaut",
+  "bf13b7b1ed6c6473": "Aucune par défaut",
+  "cf657a39788f591f": "Les nouveaux fils de ce projet démarrent sur la machine choisie ici.",
+  "d0b79c8d1cfe96d9": [["machine"], " est connectée et héberge les nouveaux fils."],
   "07d296e5deee29d1": [
     ["machine"],
-    " is offline. The project stays here and the choice is kept until it reconnects."
+    " est hors ligne. Le projet reste ici et le choix est conservé jusqu’à la reconnexion."
   ],
-  "8d729b69862f28ed": "This device is not paired with the default machine. Pair it again and the project returns to it.",
+  "8d729b69862f28ed": "Cet appareil n’est pas associé à la machine par défaut. Associez-le à nouveau et le projet y revient.",
   "72268a8ef287185d": [
-    "This project is not on ",
+    "Ce projet n’est pas sur ",
     ["machine"],
-    ". Add it there to use it as the default."
+    ". Ajoutez-le là-bas pour l’utiliser par défaut."
   ],
-  "d1f72018a89a11ef": [["machine"], " has no ready provider."],
+  "d1f72018a89a11ef": [["machine"], " n’a aucun fournisseur prêt."],
   "7802c1a28d81ded4": "Ce fournisseur n’est pas disponible dans cet environnement.",
   "ac497701853768ee": [["provider"], " est désactivé."],
   "200ff55eaf23c2f1": [["provider"], " n’est pas disponible."],

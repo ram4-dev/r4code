@@ -16771,23 +16771,23 @@
   "2aaeffe4fe3d29d7": "t3.json에서 가져오기",
   "84f1752d64c3152e": "이 체크아웃에 선언된 작업을 편집하지 않고 바로 추가합니다.",
   "3b893da0373ab50e": "작업 추가",
-  "d3c5fe460ff57355": "Could not save the default machine",
-  "c53a265b6fc88071": "Default machine",
-  "3d7fd4b5b576db68": "Remove the default machine",
-  "bf13b7b1ed6c6473": "No default",
-  "cf657a39788f591f": "New threads for this project start on the machine you pick here.",
-  "d0b79c8d1cfe96d9": [["machine"], " is connected and hosts new threads."],
+  "d3c5fe460ff57355": "기본 머신을 저장할 수 없습니다",
+  "c53a265b6fc88071": "기본 머신",
+  "3d7fd4b5b576db68": "기본 머신 제거",
+  "bf13b7b1ed6c6473": "기본값 없음",
+  "cf657a39788f591f": "이 프로젝트의 새 스레드는 여기서 선택한 머신에서 시작됩니다.",
+  "d0b79c8d1cfe96d9": [["machine"], " 머신이 연결되어 있으며 새 스레드를 호스팅합니다."],
   "07d296e5deee29d1": [
     ["machine"],
-    " is offline. The project stays here and the choice is kept until it reconnects."
+    " 머신이 오프라인입니다. 프로젝트는 여기에 그대로 남고, 다시 연결될 때까지 선택이 유지됩니다."
   ],
-  "8d729b69862f28ed": "This device is not paired with the default machine. Pair it again and the project returns to it.",
+  "8d729b69862f28ed": "이 기기는 기본 머신과 페어링되어 있지 않습니다. 다시 페어링하면 프로젝트가 그 머신으로 돌아갑니다.",
   "72268a8ef287185d": [
-    "This project is not on ",
+    "이 프로젝트는 ",
     ["machine"],
-    ". Add it there to use it as the default."
+    " 머신에 없습니다. 기본으로 사용하려면 그곳에 추가하세요."
   ],
-  "d1f72018a89a11ef": [["machine"], " has no ready provider."],
+  "d1f72018a89a11ef": [["machine"], " 머신에 준비된 제공자가 없습니다."],
   "7802c1a28d81ded4": "이 환경에서는 이 제공자를 사용할 수 없습니다.",
   "ac497701853768ee": [["provider"], "이(가) 꺼져 있습니다."],
   "200ff55eaf23c2f1": [["provider"], "을(를) 사용할 수 없습니다."],

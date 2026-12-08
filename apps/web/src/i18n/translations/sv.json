@@ -17625,23 +17625,23 @@
   "2aaeffe4fe3d29d7": "Importera från t3.json",
   "84f1752d64c3152e": "Lägg till åtgärder som den här utcheckningen deklarerar utan att redigera dem först.",
   "3b893da0373ab50e": "Lägg till åtgärd",
-  "d3c5fe460ff57355": "Could not save the default machine",
-  "c53a265b6fc88071": "Default machine",
-  "3d7fd4b5b576db68": "Remove the default machine",
-  "bf13b7b1ed6c6473": "No default",
-  "cf657a39788f591f": "New threads for this project start on the machine you pick here.",
-  "d0b79c8d1cfe96d9": [["machine"], " is connected and hosts new threads."],
+  "d3c5fe460ff57355": "Det gick inte att spara standardmaskinen",
+  "c53a265b6fc88071": "Standardmaskin",
+  "3d7fd4b5b576db68": "Ta bort standardmaskinen",
+  "bf13b7b1ed6c6473": "Ingen standard",
+  "cf657a39788f591f": "Nya trådar för det här projektet startar på maskinen du väljer här.",
+  "d0b79c8d1cfe96d9": [["machine"], " är ansluten och kör nya trådar."],
   "07d296e5deee29d1": [
     ["machine"],
-    " is offline. The project stays here and the choice is kept until it reconnects."
+    " är offline. Projektet finns kvar här och valet behålls tills den ansluter igen."
   ],
-  "8d729b69862f28ed": "This device is not paired with the default machine. Pair it again and the project returns to it.",
+  "8d729b69862f28ed": "Den här enheten är inte ihopparad med standardmaskinen. Para ihop den igen så återgår projektet dit.",
   "72268a8ef287185d": [
-    "This project is not on ",
+    "Det här projektet finns inte på ",
     ["machine"],
-    ". Add it there to use it as the default."
+    ". Lägg till det där för att använda den som standard."
   ],
-  "d1f72018a89a11ef": [["machine"], " has no ready provider."],
+  "d1f72018a89a11ef": [["machine"], " har ingen redo leverantör."],
   "7802c1a28d81ded4": "Leverantören är inte tillgänglig i den här miljön.",
   "ac497701853768ee": [["provider"], " är avstängd."],
   "200ff55eaf23c2f1": [["provider"], " är inte tillgänglig."],

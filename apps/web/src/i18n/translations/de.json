@@ -17798,23 +17798,23 @@
   "2aaeffe4fe3d29d7": "Aus t3.json importieren",
   "84f1752d64c3152e": "Von diesem Checkout deklarierte Aktionen hinzufügen, ohne sie vorher zu bearbeiten.",
   "3b893da0373ab50e": "Aktion hinzufügen",
-  "d3c5fe460ff57355": "Could not save the default machine",
-  "c53a265b6fc88071": "Default machine",
-  "3d7fd4b5b576db68": "Remove the default machine",
-  "bf13b7b1ed6c6473": "No default",
-  "cf657a39788f591f": "New threads for this project start on the machine you pick here.",
-  "d0b79c8d1cfe96d9": [["machine"], " is connected and hosts new threads."],
+  "d3c5fe460ff57355": "Der Standardrechner konnte nicht gespeichert werden",
+  "c53a265b6fc88071": "Standardrechner",
+  "3d7fd4b5b576db68": "Standardrechner entfernen",
+  "bf13b7b1ed6c6473": "Kein Standard",
+  "cf657a39788f591f": "Neue Threads für dieses Projekt starten auf dem hier gewählten Rechner.",
+  "d0b79c8d1cfe96d9": [["machine"], " ist verbunden und führt neue Threads aus."],
   "07d296e5deee29d1": [
     ["machine"],
-    " is offline. The project stays here and the choice is kept until it reconnects."
+    " ist offline. Das Projekt bleibt hier und die Auswahl bleibt erhalten, bis der Rechner wieder verbunden ist."
   ],
-  "8d729b69862f28ed": "This device is not paired with the default machine. Pair it again and the project returns to it.",
+  "8d729b69862f28ed": "Dieses Gerät ist nicht mit dem Standardrechner gekoppelt. Koppeln Sie es erneut, und das Projekt kehrt dorthin zurück.",
   "72268a8ef287185d": [
-    "This project is not on ",
+    "Dieses Projekt ist nicht auf ",
     ["machine"],
-    ". Add it there to use it as the default."
+    ". Fügen Sie es dort hinzu, um ihn als Standard zu verwenden."
   ],
-  "d1f72018a89a11ef": [["machine"], " has no ready provider."],
+  "d1f72018a89a11ef": [["machine"], " hat keinen bereiten Anbieter."],
   "7802c1a28d81ded4": "Dieser Anbieter ist in dieser Umgebung nicht verfügbar.",
   "ac497701853768ee": [["provider"], " ist ausgeschaltet."],
   "200ff55eaf23c2f1": [["provider"], " ist nicht verfügbar."],

@@ -17758,23 +17758,23 @@
   "2aaeffe4fe3d29d7": "Importar do t3.json",
   "84f1752d64c3152e": "Adiciona as ações declaradas por este checkout sem editá-las antes.",
   "3b893da0373ab50e": "Adicionar ação",
-  "d3c5fe460ff57355": "Could not save the default machine",
-  "c53a265b6fc88071": "Default machine",
-  "3d7fd4b5b576db68": "Remove the default machine",
-  "bf13b7b1ed6c6473": "No default",
-  "cf657a39788f591f": "New threads for this project start on the machine you pick here.",
-  "d0b79c8d1cfe96d9": [["machine"], " is connected and hosts new threads."],
+  "d3c5fe460ff57355": "Não foi possível salvar a máquina padrão",
+  "c53a265b6fc88071": "Máquina padrão",
+  "3d7fd4b5b576db68": "Remover a máquina padrão",
+  "bf13b7b1ed6c6473": "Nenhuma padrão",
+  "cf657a39788f591f": "Os novos threads deste projeto começam na máquina escolhida aqui.",
+  "d0b79c8d1cfe96d9": [["machine"], " está conectada e hospeda os novos threads."],
   "07d296e5deee29d1": [
     ["machine"],
-    " is offline. The project stays here and the choice is kept until it reconnects."
+    " está offline. O projeto continua aqui e a escolha é mantida até a reconexão."
   ],
-  "8d729b69862f28ed": "This device is not paired with the default machine. Pair it again and the project returns to it.",
+  "8d729b69862f28ed": "Este dispositivo não está pareado com a máquina padrão. Pareie novamente e o projeto volta para ela.",
   "72268a8ef287185d": [
-    "This project is not on ",
+    "Este projeto não está em ",
     ["machine"],
-    ". Add it there to use it as the default."
+    ". Adicione-o lá para usá-la como padrão."
   ],
-  "d1f72018a89a11ef": [["machine"], " has no ready provider."],
+  "d1f72018a89a11ef": [["machine"], " não tem nenhum provedor pronto."],
   "7802c1a28d81ded4": "Este provedor não está disponível neste ambiente.",
   "ac497701853768ee": [["provider"], " está desativado."],
   "200ff55eaf23c2f1": [["provider"], " está indisponível."],

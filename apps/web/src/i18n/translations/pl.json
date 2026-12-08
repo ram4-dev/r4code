@@ -19148,23 +19148,23 @@
   "2aaeffe4fe3d29d7": "Zaimportuj z t3.json",
   "84f1752d64c3152e": "Dodaj akcje zadeklarowane przez ten checkout bez ich wcześniejszej edycji.",
   "3b893da0373ab50e": "Dodaj akcję",
-  "d3c5fe460ff57355": "Could not save the default machine",
-  "c53a265b6fc88071": "Default machine",
-  "3d7fd4b5b576db68": "Remove the default machine",
-  "bf13b7b1ed6c6473": "No default",
-  "cf657a39788f591f": "New threads for this project start on the machine you pick here.",
-  "d0b79c8d1cfe96d9": [["machine"], " is connected and hosts new threads."],
+  "d3c5fe460ff57355": "Nie udało się zapisać maszyny domyślnej",
+  "c53a265b6fc88071": "Maszyna domyślna",
+  "3d7fd4b5b576db68": "Usuń maszynę domyślną",
+  "bf13b7b1ed6c6473": "Brak domyślnej",
+  "cf657a39788f591f": "Nowe wątki tego projektu zaczynają się na maszynie wybranej tutaj.",
+  "d0b79c8d1cfe96d9": [["machine"], " jest połączona i hostuje nowe wątki."],
   "07d296e5deee29d1": [
     ["machine"],
-    " is offline. The project stays here and the choice is kept until it reconnects."
+    " jest offline. Projekt zostaje tutaj, a wybór jest zachowany do czasu ponownego połączenia."
   ],
-  "8d729b69862f28ed": "This device is not paired with the default machine. Pair it again and the project returns to it.",
+  "8d729b69862f28ed": "To urządzenie nie jest sparowane z maszyną domyślną. Sparuj je ponownie, a projekt do niej wróci.",
   "72268a8ef287185d": [
-    "This project is not on ",
+    "Tego projektu nie ma na maszynie ",
     ["machine"],
-    ". Add it there to use it as the default."
+    ". Dodaj go tam, aby używać jej jako domyślnej."
   ],
-  "d1f72018a89a11ef": [["machine"], " has no ready provider."],
+  "d1f72018a89a11ef": [["machine"], " nie ma gotowego dostawcy."],
   "7802c1a28d81ded4": "Ten dostawca nie jest dostępny w tym środowisku.",
   "ac497701853768ee": [["provider"], " jest wyłączony."],
   "200ff55eaf23c2f1": [["provider"], " jest niedostępny."],

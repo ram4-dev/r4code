@@ -240,6 +240,7 @@ export function SnapShotCoordinator() {
     defaultProjectRef,
     defaultProjectFallbackReady,
     handleNewThread,
+    redirectToDefaultEnvironment,
     routeDraftId,
     routeThreadRef,
   } = useHandleNewThread();
@@ -316,6 +317,7 @@ export function SnapShotCoordinator() {
       activeThread: activeThread ?? undefined,
       defaultProjectRef,
       handleNewThread,
+      redirectToDefaultEnvironment,
     });
     if (!projectRef) return null;
     const created = await handleNewThread(projectRef);

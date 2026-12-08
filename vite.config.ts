@@ -195,6 +195,9 @@ export default defineConfig({
       "infra/task-cache/vendor/**",
       // Macroscope requires one glob per line; Markdown formatting corrupts it.
       ".macroscope/ignore.md",
+      // Vendored from ram4-dev/pstack and ram4-dev/rstack; formatting them would drift from upstream.
+      "tooling/pstack/**",
+      "tooling/rstack/**",
       ".alchemy",
       "dist",
       "dist-electron",
@@ -231,6 +234,11 @@ export default defineConfig({
       ".repos",
       ".repos/**",
       "infra/task-cache/vendor/**",
+      // Vendored pstack scripts, also reached through the skill symlinks in .agents and .claude.
+      "tooling/pstack/**",
+      ".agents/skills/poteto-mode/**",
+      ".agents/skills/statechart/**",
+      ".claude/skills/**",
       "dist",
       "dist-electron",
       "node_modules",

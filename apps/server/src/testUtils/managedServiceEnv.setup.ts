@@ -1,6 +1,6 @@
-import { SERVICE_LAUNCHER_CONTEXT_ENV } from "../cloud/serviceProtocol.ts";
+import { Distribution } from "@t3tools/shared/distribution";
 
-// Agents inside a managed T3 service inherit its home and launcher context; CI has neither.
-for (const name of ["T3CODE_HOME", "T3_BOOT_SERVICE_UNIT", SERVICE_LAUNCHER_CONTEXT_ENV]) {
+// Agents inside a managed service inherit its home and launcher context; CI has neither.
+for (const name of Object.values(Distribution.env)) {
   delete process.env[name];
 }

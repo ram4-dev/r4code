@@ -25,6 +25,7 @@ import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { Distribution } from "@t3tools/shared/distribution";
 import packageJson from "../../package.json" with { type: "json" };
 import { ServiceLauncherHostProcess } from "../cloud/serviceLauncherClient.ts";
 import {
@@ -321,7 +322,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
                 env: {
                   T3CODE_MODE: "web",
                   T3CODE_BOOTSTRAP_FD: String(fd),
-                  T3CODE_HOME: baseDir,
+                  [Distribution.env.home]: baseDir,
                   T3CODE_NO_BROWSER: "true",
                   T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "true",
                   T3CODE_LOG_WS_EVENTS: "true",
@@ -434,6 +435,33 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     tailscaleServePort: Option.none<number>(),
     lan: Option.none<boolean>(),
   });
+
+  it.effect("reads R4CODE_HOME and ignores T3CODE_HOME", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-home-env-" });
+      const ownHome = path.join(root, "own-home");
+      const t3Home = path.join(root, "t3-home");
+      const resolveBaseDirFrom = (env: Record<string, string>) =>
+        resolveServerConfig(
+          { ...minimalWebFlags(root), baseDir: Option.none() },
+          Option.none(),
+        ).pipe(
+          Effect.map((config) => config.baseDir),
+          Effect.provide(
+            Layer.merge(NetService.layer, ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+          ),
+          Effect.provideService(HostProcess.HomeDirectory, root),
+        );
+
+      expect(yield* resolveBaseDirFrom({ R4CODE_HOME: ownHome, T3CODE_HOME: t3Home })).toBe(
+        ownHome,
+      );
+      expect(yield* resolveBaseDirFrom({ T3CODE_HOME: t3Home })).toBe(path.join(root, ".r4code"));
+      expect(yield* fs.exists(t3Home)).toBe(false);
+    }),
+  );
 
   it.effect("binds, selects a port for and announces 127.0.0.1 when the host is localhost", () =>
     Effect.gen(function* () {

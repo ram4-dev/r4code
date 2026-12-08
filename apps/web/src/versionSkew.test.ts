@@ -1,3 +1,4 @@
+import { Distribution } from "@t3tools/shared/distribution";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const branding = vi.hoisted(() => ({ APP_VERSION: "0.0.34" }));
@@ -9,12 +10,26 @@ const MISMATCH_HINT =
 
 describe("versionSkew", () => {
   it("updates only the proven install and safely quotes its paths", () => {
+    const viaCli = `${Distribution.cliCommand} update 0.0.45`;
     expect(manualServerUpdateCommand("0.0.45", { kind: "npm-global", prefix: "/opt/node" })).toBe(
-      "npm install --global --prefix '/opt/node' t3@0.0.45",
+      Distribution.npmPackage
+        ? `npm install --global --prefix '/opt/node' ${Distribution.npmPackage}@0.0.45`
+        : viaCli,
     );
     expect(
       manualServerUpdateCommand("0.0.45", { kind: "npm-global", prefix: "/opt/maria's node" }),
-    ).toBe("npm install --global --prefix '/opt/maria'\\''s node' t3@0.0.45");
+    ).toBe(
+      Distribution.npmPackage
+        ? `npm install --global --prefix '/opt/maria'\\''s node' ${Distribution.npmPackage}@0.0.45`
+        : viaCli,
+    );
+    for (const installation of [undefined, { kind: "npx" }, { kind: "bunx" }] as const) {
+      expect(manualServerUpdateCommand("0.0.45", installation)).toBe(
+        Distribution.npmPackage
+          ? `${installation?.kind ?? "npx"} ${Distribution.npmPackage}@0.0.45`
+          : viaCli,
+      );
+    }
     expect(
       manualServerUpdateCommand("0.0.45", {
         kind: "t3-launcher",

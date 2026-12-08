@@ -204,6 +204,8 @@ export class IconExportAssetsStaleError extends Schema.TaggedError<IconExportAss
   }
 }
 
+// The Icon Composer projects draw T3's icons, so preview and production render into T3's own sets;
+// BRAND_ASSET_PATHS points those channels at the hand-made R4Code icons, which this must not overwrite.
 const ICON_VARIANTS = [
   {
     label: "development",
@@ -226,15 +228,15 @@ const ICON_VARIANTS = [
     source: BRAND_ASSET_PATHS.nightlyIconComposerProject,
     outputs: {
       ios: BRAND_ASSET_PATHS.nightlyIosIconPng,
-      macos: BRAND_ASSET_PATHS.nightlyMacIconPng,
-      universal: BRAND_ASSET_PATHS.nightlyLinuxIconPng,
-      appleTouch: BRAND_ASSET_PATHS.nightlyWebAppleTouchIconPng,
-      webIcon192: BRAND_ASSET_PATHS.nightlyWebIcon192Png,
-      webIcon512: BRAND_ASSET_PATHS.nightlyWebIcon512Png,
-      favicon16: BRAND_ASSET_PATHS.nightlyWebFavicon16Png,
-      favicon32: BRAND_ASSET_PATHS.nightlyWebFavicon32Png,
-      faviconIco: BRAND_ASSET_PATHS.nightlyWebFaviconIco,
-      windowsIco: BRAND_ASSET_PATHS.nightlyWindowsIconIco,
+      macos: "assets/nightly/nightly-macos-1024.png",
+      universal: "assets/nightly/nightly-universal-1024.png",
+      appleTouch: "assets/nightly/nightly-web-apple-touch-180.png",
+      webIcon192: "assets/nightly/nightly-web-icon-192x192.png",
+      webIcon512: "assets/nightly/nightly-web-icon-512x512.png",
+      favicon16: "assets/nightly/nightly-web-favicon-16x16.png",
+      favicon32: "assets/nightly/nightly-web-favicon-32x32.png",
+      faviconIco: "assets/nightly/nightly-web-favicon.ico",
+      windowsIco: "assets/nightly/nightly-windows.ico",
     },
   },
   {
@@ -242,15 +244,15 @@ const ICON_VARIANTS = [
     source: BRAND_ASSET_PATHS.productionIconComposerProject,
     outputs: {
       ios: BRAND_ASSET_PATHS.productionIosIconPng,
-      macos: BRAND_ASSET_PATHS.productionMacIconPng,
-      universal: BRAND_ASSET_PATHS.productionLinuxIconPng,
-      appleTouch: BRAND_ASSET_PATHS.productionWebAppleTouchIconPng,
-      webIcon192: BRAND_ASSET_PATHS.productionWebIcon192Png,
-      webIcon512: BRAND_ASSET_PATHS.productionWebIcon512Png,
-      favicon16: BRAND_ASSET_PATHS.productionWebFavicon16Png,
-      favicon32: BRAND_ASSET_PATHS.productionWebFavicon32Png,
-      faviconIco: BRAND_ASSET_PATHS.productionWebFaviconIco,
-      windowsIco: BRAND_ASSET_PATHS.productionWindowsIconIco,
+      macos: "assets/prod/black-macos-1024.png",
+      universal: "assets/prod/black-universal-1024.png",
+      appleTouch: "assets/prod/t3-black-web-apple-touch-180.png",
+      webIcon192: "assets/prod/t3-black-web-icon-192x192.png",
+      webIcon512: "assets/prod/t3-black-web-icon-512x512.png",
+      favicon16: "assets/prod/t3-black-web-favicon-16x16.png",
+      favicon32: "assets/prod/t3-black-web-favicon-32x32.png",
+      faviconIco: "assets/prod/t3-black-web-favicon.ico",
+      windowsIco: "assets/prod/t3-black-windows.ico",
     },
   },
 ] as const satisfies ReadonlyArray<IconVariant>;

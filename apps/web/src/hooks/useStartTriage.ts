@@ -6,6 +6,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts";
+import { Distribution } from "@t3tools/shared/distribution";
 import { useRouter } from "@tanstack/react-router";
 import { msg } from "gt-react";
 
@@ -19,7 +20,9 @@ import { writeTextToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useScratchProject } from "./useScratchProject";
 
-export const TRIAGE_CLI_COMMAND = "npx t3 triage";
+export const TRIAGE_CLI_COMMAND = Distribution.npmPackage
+  ? `npx ${Distribution.npmPackage} triage`
+  : `${Distribution.cliCommand} triage`;
 
 const copyTriageCliCommand = () =>
   writeTextToClipboard(TRIAGE_CLI_COMMAND, {

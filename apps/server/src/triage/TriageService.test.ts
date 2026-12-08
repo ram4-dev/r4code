@@ -50,6 +50,7 @@ const makeTriage = (
   Effect.gen(function* () {
     const git = yield* GitVcsDriver.GitVcsDriver;
     const commands: string[] = [];
+    const args: Array<ReadonlyArray<string>> = [];
     const triage = yield* Layer.build(TriageService.layer).pipe(
       Effect.map(Context.get(TriageService.TriageService)),
       Effect.provideService(GitVcsDriver.GitVcsDriver, {
@@ -57,6 +58,7 @@ const makeTriage = (
         execute: (input) => {
           const command = input.args[0] ?? "";
           commands.push(command);
+          args.push(input.args);
           return answer(command).pipe(
             Effect.map((stdout) => ({
               exitCode: ChildProcessSpawner.ExitCode(0),
@@ -69,7 +71,7 @@ const makeTriage = (
         },
       }),
     );
-    return { triage, commands };
+    return { triage, commands, args };
   });
 
 const readContext = Effect.gen(function* () {
@@ -87,11 +89,12 @@ it.effect("reuses a finished clone without fetching", () =>
     yield* fs.makeDirectory(`${config.baseDir}/source/${RELEASE_COMMIT}/.git`, {
       recursive: true,
     });
-    const { triage, commands } = yield* makeTriage();
+    const { triage, commands, args } = yield* makeTriage();
 
     yield* triage.prepare({ client: {} });
 
     assert.deepEqual(commands, ["ls-remote", "rev-parse"]);
+    assert.equal(args[0]?.[1], "https://github.com/ram4-dev/r4code");
     assert.include(yield* readContext, "The server cloned the source for its own version");
   }).pipe(Effect.provide(TestLayer)),
 );

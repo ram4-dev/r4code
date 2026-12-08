@@ -41,7 +41,7 @@ const makeService = Effect.fnUntraced(function* (
   for (const name of ["npm", "npm.cmd"]) {
     yield* fs.writeFileString(path.join(npmBin, name), "", { mode: 0o755 });
   }
-  return yield* NpmRelease.make().pipe(
+  return yield* NpmRelease.make("t3").pipe(
     Effect.provideService(ProcessRunner.ProcessRunner, { run }),
     Effect.provideService(HttpClient.HttpClient, publicRegistry),
     Effect.provideService(HostProcess.Environment, {
@@ -149,6 +149,23 @@ it.effect("falls back to public npm only when npm is not installed", () =>
       "https://registry.npmjs.org/t3/9.9.9",
       "https://registry.npmjs.org/t3/latest",
     ]);
+  }),
+);
+
+it.effect("reports no release without an npm package", () =>
+  Effect.gen(function* () {
+    const service = yield* NpmRelease.make().pipe(
+      Effect.provideService(ProcessRunner.ProcessRunner, {
+        run: () => Effect.die("must not run npm"),
+      }),
+      Effect.provideService(
+        HttpClient.HttpClient,
+        HttpClient.make(() => Effect.die("must not query a registry")),
+      ),
+      Effect.provide(NodeServices.layer),
+    );
+    expect(yield* service.get({ spec: "latest" })).toBeNull();
+    expect(yield* service.get({ spec: version })).toBeNull();
   }),
 );
 

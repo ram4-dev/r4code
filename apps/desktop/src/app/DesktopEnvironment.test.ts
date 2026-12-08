@@ -1,6 +1,7 @@
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import { Distribution } from "@t3tools/shared/distribution";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
@@ -68,8 +69,38 @@ describe("DesktopEnvironment", () => {
       );
       const production = yield* makeEnvironment();
 
-      assert.equal(development.stateDir, "/Users/alice/.t3/dev");
-      assert.equal(production.stateDir, "/Users/alice/.t3/userdata");
+      assert.equal(development.stateDir, `/Users/alice/${Distribution.homeDirName}/dev`);
+      assert.equal(production.stateDir, `/Users/alice/${Distribution.homeDirName}/userdata`);
+    }),
+  );
+
+  it.effect("ignores T3CODE_HOME and honors its own home variable", () =>
+    Effect.gen(function* () {
+      const inheritedFromT3 = yield* makeEnvironment({}, { T3CODE_HOME: "/Users/alice/.t3" });
+      const own = yield* makeEnvironment(
+        {},
+        { T3CODE_HOME: "/Users/alice/.t3", [Distribution.env.home]: "/isolated" },
+      );
+
+      assert.equal(inheritedFromT3.baseDir, `/Users/alice/${Distribution.homeDirName}`);
+      assert.equal(own.baseDir, "/isolated");
+      assert.equal(own.stateDir, "/isolated/userdata");
+    }),
+  );
+
+  it.effect("names the app and its Windows AUMID after this distribution", () =>
+    Effect.gen(function* () {
+      const development = yield* makeEnvironment(
+        {},
+        { VITE_DEV_SERVER_URL: "http://localhost:5173" },
+      );
+      const production = yield* makeEnvironment();
+
+      assert.equal(production.displayName, `${Distribution.name} (Beta)`);
+      assert.equal(development.displayName, `${Distribution.name} (Dev)`);
+      assert.equal(production.appUserModelId, Distribution.reverseDns);
+      assert.equal(development.appUserModelId, `${Distribution.reverseDns}.dev`);
+      assert.equal(production.linuxDesktopEntryName, `${Distribution.desktopEntryId}.desktop`);
     }),
   );
 });

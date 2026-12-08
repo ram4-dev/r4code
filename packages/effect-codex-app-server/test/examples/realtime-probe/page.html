@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <title>R4Code · probe realtime de Codex</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        max-width: 40rem;
+        margin: 2rem auto;
+        line-height: 1.5;
+      }
+      button {
+        font-size: 1rem;
+        padding: 0.5rem 1rem;
+        margin-right: 0.5rem;
+      }
+      meter {
+        width: 10rem;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Probe realtime de Codex</h1>
+    <p id="status">Preparando el micrófono…</p>
+    <p id="round">Todavía no empezó ninguna ronda.</p>
+    <p id="instruction">Cuando la llamada esté establecida, apretá «Siguiente ronda».</p>
+    <p>
+      <button id="next" type="button">Siguiente ronda</button>
+      <button id="hangup" type="button">Colgar</button>
+    </p>
+    <p>
+      Micrófono <meter id="mic-level" min="0" max="0.2" value="0"></meter> Codex
+      <meter id="remote-level" min="0" max="0.2" value="0"></meter>
+    </p>
+    <audio id="remote" autoplay></audio>
+    <script type="module">
+      // Replaced by the probe with the detector constants it also writes to the report.
+      const THRESHOLDS = __THRESHOLDS__;
+      const SAMPLE_INTERVAL_MS = 100;
+      const FLUSH_INTERVAL_MS = 1000;
+      const ROUNDS = [...Array(5).fill("ask"), ...Array(3).fill("barge-in"), "tool-task"];
+      const INSTRUCTIONS = {
+        ask: "Hacé una pregunta corta y esperá la respuesta completa.",
+        "barge-in":
+          "Pedí algo largo (por ejemplo «contame en detalle la historia de Unix») y hablá encima apenas Codex empiece.",
+        "tool-task": "Pedí «listá los archivos de esta carpeta» y esperá la respuesta.",
+      };
+
+      const auto = new URLSearchParams(location.search).has("auto");
+      const statusLine = document.getElementById("status");
+      const roundLine = document.getElementById("round");
+      const instructionLine = document.getElementById("instruction");
+      const nextButton = document.getElementById("next");
+      const hangupButton = document.getElementById("hangup");
+      const micLevel = document.getElementById("mic-level");
+      const remoteLevel = document.getElementById("remote-level");
+      const remoteAudio = document.getElementById("remote");
+      const audioContext = new AudioContext();
+      const pending = [];
+      const meters = [];
+      let pc = null;
+      let mic = null;
+      let nextRound = 0;
+      let sending = Promise.resolve();
+
+      const push = (event, t = performance.now()) => pending.push({ ...event, t });
+      const postJson = (path, body) =>
+        fetch(path, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      // Batches go out one at a time so the last one lands before the hangup.
+      const flush = () => {
+        sending = sending.then(async () => {
+          if (pending.length === 0) return;
+          await postJson("/events", { events: pending.splice(0) });
+        });
+        return sending;
+      };
+
+      /** Emits start/end events from the RMS level; an end is stamped where the quiet began. */
+      const addMeter = (stream, element, startKind, endKind) => {
+        const analyser = audioContext.createAnalyser();
+        analyser.fftSize = 2048;
+        audioContext.createMediaStreamSource(stream).connect(analyser);
+        const samples = new Float32Array(analyser.fftSize);
+        let active = false;
+        let quietSince = null;
+        meters.push(() => {
+          analyser.getFloatTimeDomainData(samples);
+          let sum = 0;
+          for (const sample of samples) sum += sample * sample;
+          const rms = Math.sqrt(sum / samples.length);
+          const now = performance.now();
+          element.value = rms;
+          if (!active) {
+            if (rms >= THRESHOLDS.speechRms) {
+              active = true;
+              quietSince = null;
+              push({ kind: startKind }, now);
+            }
+            return;
+          }
+          if (rms >= THRESHOLDS.silenceRms) {
+            quietSince = null;
+            return;
+          }
+          quietSince ??= now;
+          if (now - quietSince >= THRESHOLDS.hangoverMs) {
+            active = false;
+            push({ kind: endKind }, quietSince);
+            quietSince = null;
+          }
+        });
+      };
+
+      const iceGatheringComplete = (connection) =>
+        new Promise((resolve) => {
+          if (connection.iceGatheringState === "complete") return resolve();
+          connection.addEventListener("icegatheringstatechange", () => {
+            if (connection.iceGatheringState === "complete") resolve();
+          });
+          setTimeout(resolve, 5000);
+        });
+
+      const connect = async () => {
+        mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true } });
+        addMeter(mic, micLevel, "mic-speech-start", "mic-speech-end");
+        pc = new RTCPeerConnection();
+        pc.addEventListener("connectionstatechange", () =>
+          push({ kind: "pc-state", state: pc.connectionState }),
+        );
+        pc.addEventListener("track", (event) => {
+          const stream = event.streams[0] ?? new MediaStream([event.track]);
+          remoteAudio.srcObject = stream;
+          addMeter(stream, remoteLevel, "remote-audio-start", "remote-audio-silence");
+        });
+        // One sendrecv transceiver: adding a recvonly one as well yields two m=audio sections.
+        for (const track of mic.getAudioTracks()) pc.addTrack(track, mic);
+        await pc.setLocalDescription(await pc.createOffer());
+        await iceGatheringComplete(pc);
+        statusLine.textContent = "Negociando la llamada…";
+        const response = await postJson("/offer", { sdp: pc.localDescription.sdp });
+        const body = await response.json();
+        if (!response.ok) {
+          statusLine.textContent = `La negociación falló: ${body.error}. Podés colgar igual.`;
+          return;
+        }
+        // The mock answer carries no media, so headless runs stop at the offer.
+        if (!auto) await pc.setRemoteDescription({ type: "answer", sdp: body.sdp });
+        statusLine.textContent = "Llamada establecida.";
+      };
+
+      nextButton.addEventListener("click", () => {
+        void audioContext.resume();
+        const round = ROUNDS[nextRound];
+        if (round === undefined) return;
+        nextRound += 1;
+        push({ kind: "round", round });
+        roundLine.textContent = `Ronda ${nextRound} de ${ROUNDS.length}: ${round}`;
+        instructionLine.textContent = INSTRUCTIONS[round];
+        if (nextRound === ROUNDS.length) {
+          nextButton.disabled = true;
+          instructionLine.textContent += " Después, apretá «Colgar».";
+        }
+      });
+
+      hangupButton.addEventListener("click", async () => {
+        nextButton.disabled = true;
+        hangupButton.disabled = true;
+        push({ kind: "round", round: "hangup" });
+        statusLine.textContent = "Colgando y escribiendo el reporte…";
+        clearInterval(sampler);
+        clearInterval(flusher);
+        await flush();
+        const response = await postJson("/hangup", {});
+        const body = await response.json();
+        pc?.close();
+        for (const track of mic?.getTracks() ?? []) track.stop();
+        statusLine.textContent = body.done
+          ? "Reporte escrito."
+          : "El probe no confirmó el reporte.";
+      });
+
+      const sampler = setInterval(() => {
+        for (const sample of meters) sample();
+      }, SAMPLE_INTERVAL_MS);
+      const flusher = setInterval(flush, FLUSH_INTERVAL_MS);
+
+      push({ kind: "browser", userAgent: navigator.userAgent });
+      await flush();
+      connect().catch((error) => {
+        statusLine.textContent = `Error: ${error.message}. Podés colgar igual.`;
+      });
+    </script>
+  </body>
+</html>

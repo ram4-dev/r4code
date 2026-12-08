@@ -4,6 +4,7 @@ import {
   type ServerNpmRelease,
 } from "@t3tools/contracts";
 import { npmReleaseDatabaseMigration } from "@t3tools/shared/cliRelease";
+import { Distribution } from "@t3tools/shared/distribution";
 import { resolveCommandPath } from "@t3tools/shared/shell";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
@@ -55,7 +56,26 @@ function toRelease(spec: string, json: string) {
   });
 }
 
-export const make = Effect.fn("NpmRelease.make")(function* () {
+const decodeSpec = (input: ServerNpmReleaseInput) =>
+  decodeInput(input).pipe(
+    Effect.map(({ spec }) => spec),
+    Effect.mapError(
+      () => new ServerNpmReleaseError({ reason: "Invalid release version or track." }),
+    ),
+  );
+
+export const make = Effect.fn("NpmRelease.make")(function* (
+  npmPackage: string | null = Distribution.npmPackage,
+) {
+  // Without a package of its own, a lookup would report another distribution's releases.
+  if (npmPackage === null) {
+    return NpmRelease.of({
+      get: Effect.fn("NpmRelease.get")(function* (input) {
+        yield* decodeSpec(input);
+        return null;
+      }),
+    });
+  }
   const runner = yield* ProcessRunner.ProcessRunner;
   const http = yield* HttpClient.HttpClient;
   const lookupPublic = Effect.fn("NpmRelease.lookupPublic")(function* (spec: string) {
@@ -63,7 +83,7 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
       reason: "npm is not installed and the public npm registry could not be reached.",
     });
     const json = yield* Effect.gen(function* () {
-      const response = yield* http.get(`https://registry.npmjs.org/t3/${spec}`);
+      const response = yield* http.get(`https://registry.npmjs.org/${npmPackage}/${spec}`);
       if (response.status === 404) return Option.none<string>();
       if (response.status < 200 || response.status >= 300) return yield* unreachable;
       return Option.some(yield* response.text);
@@ -87,7 +107,7 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
           runner.run({
             command: npmPath,
             // Named fields keep the output small; the full package document grows with every release.
-            args: ["view", "--global", "--json", `t3@${spec}`, "version", "t3code"],
+            args: ["view", "--global", "--json", `${npmPackage}@${spec}`, "version", "t3code"],
             timeout: Duration.seconds(15),
             maxOutputBytes: 256 * 1024,
           }),
@@ -117,12 +137,7 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
   });
   return NpmRelease.of({
     get: Effect.fn("NpmRelease.get")(function* (input) {
-      const { spec } = yield* decodeInput(input).pipe(
-        Effect.mapError(
-          () => new ServerNpmReleaseError({ reason: "Invalid release version or track." }),
-        ),
-      );
-      return yield* Cache.get(cache, spec);
+      return yield* Cache.get(cache, yield* decodeSpec(input));
     }),
   });
 });

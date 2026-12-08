@@ -1534,12 +1534,23 @@ export default function ChatView(props: ChatViewProps) {
     loadBalancingEnabled: settings.loadBalancingEnabled,
     loadBalancingWeights: settings.loadBalancingWeights,
   }));
+  const projectDefaultEnvironmentId = activeDraftLogicalProjectKey
+    ? settings.projectDefaultEnvironments?.[activeDraftLogicalProjectKey]
+    : undefined;
+  // A project default decides the machine until the user explicitly asks for auto balancing.
+  const defersToProjectDefault =
+    projectDefaultEnvironmentId !== undefined &&
+    draftThread?.environmentSelection !== "auto" &&
+    logicalProjectEnvironments.some(
+      (candidate) => candidate.environmentId === projectDefaultEnvironmentId,
+    );
   const automaticEnvironment = Boolean(
     clientSettingsHydrated &&
     draftId &&
     !envLocked &&
     canAutoBalanceEnvironments &&
     loadBalancingSettings.loadBalancingEnabled &&
+    !defersToProjectDefault &&
     draftThread?.environmentSelection !== "manual" &&
     (!composerHasAttachments || Boolean(draftThread?.loadBalancedEnvironmentId)) &&
     (!draftThread?.branch || draftThread.environmentSelection === "auto") &&

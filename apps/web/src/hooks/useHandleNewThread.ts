@@ -433,6 +433,22 @@ export function createNewThreadHandler(router: AnyRouter) {
   };
 }
 
+function projectOnDefaultEnvironment(
+  project: EnvironmentProject,
+  projects: ReadonlyArray<EnvironmentProject>,
+  settings: ProjectGroupingSettings,
+) {
+  const defaultEnvironmentId =
+    settings.projectDefaultEnvironments?.[deriveLogicalProjectKeyFromSettings(project, settings)];
+  if (!defaultEnvironmentId || project.environmentId === defaultEnvironmentId) return undefined;
+  const groupKey = deriveLogicalProjectKeyFromSettings(project, settings);
+  return projects.find(
+    (candidate) =>
+      candidate.environmentId === defaultEnvironmentId &&
+      deriveLogicalProjectKeyFromSettings(candidate, settings) === groupKey,
+  );
+}
+
 export function resolveDefaultProjectRef(
   projects: ReadonlyArray<EnvironmentProject>,
   projectOrder: readonly string[],
@@ -459,7 +475,11 @@ export function resolveDefaultProjectRef(
   });
   if (!firstProject) return null;
   const defaultProject = groupingSettings
-    ? resolveGroupDefaultProject(firstProject, liveProjects, groupingSettings)
+    ? resolveGroupDefaultProject(
+        projectOnDefaultEnvironment(firstProject, liveProjects, groupingSettings) ?? firstProject,
+        liveProjects,
+        groupingSettings,
+      )
     : firstProject;
   return scopeProjectRef(defaultProject.environmentId, defaultProject.id);
 }

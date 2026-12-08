@@ -21,12 +21,13 @@ export const SECOND_HOME = `${T3_HOME}-second-environment`;
 const runSecondServer = Effect.fn("scenario.secondServer")(function* (
   devUrl: string,
   paired: (target: { readonly host: string; readonly token: string }) => void,
+  options: SecondServerOptions,
 ) {
   const path = yield* Path.Path;
   const node = yield* HostProcess.ExecutablePath;
   const hostEnvironment = yield* HostProcess.Environment;
-  const port = yield* (yield* NetService.NetService).reserveLoopbackPort();
-  yield* prepareHome(SECOND_HOME);
+  const port = options.port ?? (yield* (yield* NetService.NetService).reserveLoopbackPort());
+  if (!options.restart) yield* prepareHome(SECOND_HOME);
   const token = yield* Deferred.make<string>();
   const server = yield* start({
     cwd: APP_DIR,
@@ -48,6 +49,7 @@ const runSecondServer = Effect.fn("scenario.secondServer")(function* (
       HOME: hostEnvironment.HOME,
       T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "0",
       ...SCENARIO_MACHINE_ENV,
+      ...(options.label === undefined ? {} : { T3CODE_ENVIRONMENT_LABEL: options.label }),
     },
     onLine: (line) => {
       const value = /^Token:\s*(\S+)/.exec(line)?.[1];
@@ -63,16 +65,25 @@ const runSecondServer = Effect.fn("scenario.secondServer")(function* (
   );
   paired({
     host: `http://127.0.0.1:${port}`,
-    token: yield* Effect.raceFirst(Deferred.await(token), exited),
+    // A restarted server keeps its pairings, so it has no token to wait for.
+    token: options.restart ? "" : yield* Effect.raceFirst(Deferred.await(token), exited),
   });
   return yield* Effect.never;
 });
 
+export interface SecondServerOptions {
+  readonly label?: string;
+  /** Binds this port instead of a free one, so a restart is reachable at its saved address. */
+  readonly port?: number;
+  /** Boots on the existing home, with its database and pairings, instead of a fresh one. */
+  readonly restart?: boolean;
+}
+
 /** Starts the second server for the web app at `devUrl`. `ready` settles with its pairing input. */
-export function startSecondServer(devUrl: string) {
+export function startSecondServer(devUrl: string, options: SecondServerOptions = {}) {
   const pairing = Promise.withResolvers<{ readonly host: string; readonly token: string }>();
   const server = Effect.runFork(
-    runSecondServer(devUrl, pairing.resolve).pipe(
+    runSecondServer(devUrl, pairing.resolve, options).pipe(
       Effect.scoped,
       Effect.provide([NodeServices.layer, NetService.layer]),
     ),

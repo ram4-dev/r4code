@@ -18,6 +18,15 @@ Use the **"Applying settings for …"** selector at the top of Settings (web/des
 - **Archive**: Archive finished projects in **Settings → Projects** (mobile: **Settings → Projects → Organize**). Archived projects leave pickers while keeping their threads, settings, and files; unarchive anytime from Settings.
 - Pinning or archiving a project that exists on multiple machines requires all of those machines to be connected.
 
+## Default machine
+
+When a project lives on several machines, pick the one that hosts its new threads in **Settings → Projects → Default machine**. Choose **No default** (or the reset button) to remove it, or pick another machine to change it.
+
+- The choice is saved on this device and follows the project, not a connection: pairing a second device, or losing the connection to the default machine, never clears it.
+- The project must already exist on the machine, which keeps its own checkout, worktrees, dependencies, and provider logins. T3 Code does not copy any of them. The setting says when the machine is offline, is no longer paired, does not have the project, or has no ready provider.
+- While the default machine is offline, the project stays in the sidebar and new threads still target it. Switch the machine in the thread's environment picker to run elsewhere, or wait for the reconnect.
+- A default machine takes precedence over [load balancing](./remote-access.md) for new threads; choose **Auto balance** in the thread's environment picker to balance that one thread.
+
 ## Project icons and multi-repo projects
 
 - **Icons**: In **Settings → Projects**, set an icon, emoji, monogram, or image (applies across checkouts). Without one, T3 Code generates a two-character monogram (or single CJK character) from the project name.

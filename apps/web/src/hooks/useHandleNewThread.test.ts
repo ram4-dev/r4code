@@ -242,6 +242,7 @@ vi.mock("../lib/utils", () => ({
 vi.mock("@t3tools/client-runtime/state/project-grouping", () => ({
   deriveLogicalProjectKeyFromSettings: () => "remote-project",
   getProjectOrderKey: () => "remote-project",
+  resolveGroupDefaultProject: (project: unknown) => project,
   selectProjectGroupingSettings: () => ({}),
 }));
 vi.mock("../state/entities", () => {
@@ -375,5 +376,35 @@ describe("default project selection", () => {
         "last-used:project",
       ),
     ).toEqual({ environmentId: "first", projectId: "project" });
+  });
+
+  it("opens the project's stored default environment and keeps the last-used rule without one", () => {
+    const projects = ["first", "default-host"].map((environmentId) => ({
+      id: "project" as ProjectId,
+      environmentId: environmentId as EnvironmentId,
+      workspaceRoot: `/${environmentId}`,
+      title: environmentId,
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: "2026-11-09T00:00:00.000Z",
+      updatedAt: "2026-11-09T00:00:00.000Z",
+    }));
+    const grouping = (projectDefaultEnvironments?: Record<string, string>) => ({
+      sidebarProjectGroupingMode: "repository" as const,
+      sidebarProjectGroupingOverrides: {},
+      projectDefaultEnvironments,
+    });
+    const resolve = (projectDefaultEnvironments?: Record<string, string>) =>
+      resolveDefaultProjectRef(projects, [], null, true, grouping(projectDefaultEnvironments));
+
+    expect(resolve()).toEqual({ environmentId: "first", projectId: "project" });
+    expect(resolve({ "remote-project": "default-host" })).toEqual({
+      environmentId: "default-host",
+      projectId: "project",
+    });
+    expect(resolve({ "remote-project": "unpaired-host" })).toEqual({
+      environmentId: "first",
+      projectId: "project",
+    });
   });
 });

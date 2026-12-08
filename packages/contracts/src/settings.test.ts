@@ -182,6 +182,22 @@ describe("ClientSettings quit confirmation", () => {
   });
 });
 
+describe("ClientSettings project default environments", () => {
+  it("defaults to none and round-trips a stored choice for an unpaired host", () => {
+    expect(decodeClientSettings({}).projectDefaultEnvironments).toEqual({});
+    const stored = decodeClientSettings({
+      projectDefaultEnvironments: { "github.com/o/r": "ovh" },
+    });
+    expect(encodeClientSettings(stored).projectDefaultEnvironments).toEqual({
+      "github.com/o/r": "ovh",
+    });
+  });
+
+  it("rejects a blank environment id", () => {
+    expect(() => decodeClientSettings({ projectDefaultEnvironments: { project: "  " } })).toThrow();
+  });
+});
+
 describe("provider enabled defaults", () => {
   it("resolves instance enabled state with explicit false winning", () => {
     const cursor = ProviderDriverKind.make("cursor");

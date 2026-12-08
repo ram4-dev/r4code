@@ -18,6 +18,8 @@ const SCRATCH_PROJECT_SCOPE_KEY = "\0no-project";
 export interface ProjectGroupingSettings {
   readonly sidebarProjectGroupingMode: SidebarProjectGroupingMode;
   readonly sidebarProjectGroupingOverrides: Record<string, SidebarProjectGroupingMode>;
+  /** Logical project key to the environment that hosts its new threads. */
+  readonly projectDefaultEnvironments?: Record<string, string> | undefined;
 }
 
 export type ProjectGroupingMode = SidebarProjectGroupingMode;
@@ -26,6 +28,7 @@ export function selectProjectGroupingSettings(settings: ClientSettings): Project
   return {
     sidebarProjectGroupingMode: settings.sidebarProjectGroupingMode,
     sidebarProjectGroupingOverrides: settings.sidebarProjectGroupingOverrides,
+    projectDefaultEnvironments: settings.projectDefaultEnvironments,
   };
 }
 
@@ -524,12 +527,17 @@ export function buildProjectGroups<TProject extends EnvironmentProject>(
     const projects = entries.map((entry) => entry.winner);
     const pickableProjects = projects.filter(isPickableProjectMember);
     const candidates = pickableProjects.length > 0 ? pickableProjects : projects;
-    const representative =
-      (preferredEnvironmentId
+    const defaultEnvironmentId = input.settings.projectDefaultEnvironments?.[key];
+    const representativeOn = (environmentId: string | null | undefined) =>
+      environmentId
         ? selectGroupDefaultProject(
-            candidates.filter((project) => project.environmentId === preferredEnvironmentId),
+            candidates.filter((project) => project.environmentId === environmentId),
           )
-        : undefined) ?? selectGroupDefaultProject(candidates)!;
+        : undefined;
+    const representative =
+      representativeOn(defaultEnvironmentId) ??
+      representativeOn(preferredEnvironmentId) ??
+      selectGroupDefaultProject(candidates)!;
     return {
       key,
       label:

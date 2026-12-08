@@ -10,12 +10,11 @@
 
 - Cuenta: alias `cuenta-dueño`. El plan no se informó.
 - App oficial: Grok Bot de escritorio 1.9.0 (bundle `com.anysphere.sand`, esquemas de URL `grokbot` y `sand`), abierta. macOS 26.5.2 arm64. La app no trae CLI.
-- Entorno R4Code: "MacBook Air de Ramiro", servidor 0.1.13, con T3 Connect ya encendido.
+- Entorno R4Code: la Mac del dueño, servidor 0.1.13, con T3 Connect ya encendido.
 - Bot: "Grok bot", primario. El ID del Share link quedó registrado durante el ensayo y no se publica.
 - Fecha: 2026-12-06 a 2026-12-08. Runs usados: 0 de 30.
 - Qué no se hizo: no se creó ninguna rutina, no se pidió ningún secreto, no se envió ningún mensaje al bot y no se concedió acceso MCP.
 - Sondeo local de solo lectura: ningún proceso escucha en el puerto TCP 1340, y ningún proceso de Grok Bot escucha en otro puerto. La app guarda en su carpeta de Application Support un descriptor del gateway local y claves de webhook por rutina. Por decisión del dueño, esos archivos no se abrieron ni se usaron.
-- Restos del ensayo: el proyecto "G1 ensayo Grok Bot" y su thread "G1 retorno" están archivados. Queda la carpeta vacía `~/r4code-g1-ensayo`.
 
 ## Matriz
 
@@ -63,7 +62,7 @@ P2 no habilita la llamada al bot para Grok Bot. La voz en app no se observó, y 
 | retorno de audio        | P2      | no soportado: ningún transporte documentado           | P2 no habilita la llamada al bot.                                                        |
 | identidad               | P1      | parcial: el MCP autentica la cuenta, no el bot        | Condición: P1 mapea rutina → bot localmente.                                             |
 
-Para desbloquear P1, el dueño hace los pasos **(dueño)** de los tramos 1 y 11 de la sección siguiente, y una sesión de la Mac corre los tramos 1 a 3. Si el retorno llega con la respuesta literal, una nueva PR actualiza estas filas.
+Para desbloquear P1, el dueño hace la parte **(dueño)** del paso 1 de la sección siguiente, y una sesión de la Mac corre los pasos 1 a 3. Si el retorno llega con la respuesta literal, una nueva PR actualiza estas filas.
 
 ## Cómo repetir el ensayo
 

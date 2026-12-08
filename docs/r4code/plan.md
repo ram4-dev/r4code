@@ -80,7 +80,7 @@ Identidad, rutas, instalación y decisiones: [distribucion.md](distribucion.md).
 - [ ] Enviar desde R4Code, recibir respuesta literal, continuar desde la app oficial, cerrar el cliente y volver. Comprobar si el mensaje externo vuelve, si llegan eventos espontáneos y si se recuperan mensajes previos. Repetir tras revocación y reintento. Un canal sin sincronización completa se etiqueta como tal.
 - [ ] Evaluar por separado llamada con ese bot real y retorno de audio. Una API genérica de voz no prueba esa identidad. Si hace falta un puente con UI oficial, validar soporte, autenticación en perfil dedicado, reinicio y límites antes de desarrollar el conector. Registrar capacidades, duplicados y latencia adicional para cada transporte. [Grok Bot](https://docs.grok.com/grok-bot/chat-and-collaboration) · [dots](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot)
 
-D1 se cerró sin ensayo con cuenta por decisión del dueño. La [decisión de capacidad de dots](proxy-dots.md) explica el veredicto y qué lo reabriría. Los puntos anteriores siguen vigentes para G1.
+D1 se cerró sin ensayo con cuenta por decisión del dueño. La [decisión de capacidad de dots](proxy-dots.md) explica el veredicto y qué lo reabriría. G1 también se cerró sin ensayo con cuenta; los puntos anteriores quedan pendientes para repetirlo con la cuenta.
 
 ### H1 · Servidor por defecto
 

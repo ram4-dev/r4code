@@ -3,14 +3,17 @@ name: Gemini review
 # review of its head. docs/ai-review.md.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    # edited covers a base branch change, which changes what the review must cover without a new head.
+    types: [opened, synchronize, reopened, ready_for_review, edited]
 permissions: {}
 concurrency:
-  group: gemini-review-${{ github.event.pull_request.number }}
+  # An edit that leaves the base alone gets its own group so it cannot cancel a review in progress.
+  group: ${{ github.event.action == 'edited' && !github.event.changes.base && format('gemini-review-edit-{0}', github.run_id) || format('gemini-review-{0}', github.event.pull_request.number) }}
   cancel-in-progress: true
 jobs:
   gemini:
     name: Gemini
+    if: github.event.action != 'edited' || github.event.changes.base != null
     uses: ./.github/workflows/agent-review.yml
     permissions: { contents: read, pull-requests: write }
     with: { reviewer: gemini, title: Gemini }

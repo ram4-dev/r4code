@@ -29,12 +29,18 @@ jobs:
         run: |
           echo "::error::Las PRs desde forks no reciben review de agentes. Un admin puede mergearla con bypass."
           exit 1
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           # The PR head, not the merge commit: the diff and the prompt describe the head.
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
+          # .repos/ holds vendored references with submodule entries but no .gitmodules, which breaks checkout.
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
       - name: Prepare the review
         env:
           GH_TOKEN: ${{ github.token }}

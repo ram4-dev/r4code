@@ -49,6 +49,21 @@ export class ProjectMemberGrants extends Context.Service<
   }
 >()("t3/auth/ProjectMemberGrants") {}
 
+/**
+ * Whether work a member sent may still start in a project. Work with no member is the owner's; a
+ * member's work is refused when grants are unavailable.
+ */
+export const memberMayRunProject = Effect.fnUntraced(function* (
+  grants: Option.Option<ProjectMemberGrants["Service"]>,
+  memberId: string | undefined,
+  projectId: ProjectId,
+) {
+  if (memberId === undefined) return true;
+  if (Option.isNone(grants)) return false;
+  const member = yield* grants.value.member(memberId);
+  return Option.isSome(member) && memberRoleAllows(member.value.roles.get(projectId), "editor");
+});
+
 const toEntry = (record: AuthMembers.AuthMemberRecord): MemberEntry => ({
   name: record.name,
   createdAt: record.createdAt,

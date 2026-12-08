@@ -2120,6 +2120,99 @@ it.effect("queues a limited caller's steer into a turn that is not running yet",
   }),
 );
 
+it.effect("does not start a turn whose member lost access", () =>
+  Effect.gen(function* () {
+    const { started, layer } = yield* nextTurnSelectionHarness("member-start-revoked");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = ThreadId.make("thread:member-start-revoked");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create"),
+        threadId,
+        projectId: ProjectId.make("project:member-start-revoked"),
+        title: "Revoked member",
+        modelSelection: runSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      // No member holds grants in this layer, as after the owner removed them; restart and
+      // usage-limit continuations of a member's turn reach this start the same way.
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("member-start"),
+        threadId,
+        messageId: MessageId.make("message:member-start"),
+        text: "Continue where you left off.",
+        attachments: [],
+        modelSelection: runSelection,
+        dispatchMode: { type: "start_immediately" },
+        requestedByMemberId: "ana",
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      yield* worker.drain();
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(started, []);
+      assert.equal(after.runs[0]?.status, "failed");
+      assert.equal(
+        after.turnItems.find((item) => item.type === "error")?.title,
+        "Turn not started",
+      );
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("does not steer a queued message whose member lost access when promoted", () =>
+  Effect.gen(function* () {
+    const { steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+      "member-promote-revoked",
+      false,
+      true,
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      const running = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      // No member holds grants in this layer, as after the owner removed them.
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("member-queued"),
+        threadId,
+        messageId: MessageId.make("message:member-queued"),
+        text: "revoked member words",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        requestedByMemberId: "ana",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.userMessageId === MessageId.make("message:member-queued"),
+      )!;
+      yield* orchestrator.dispatch({
+        type: "queued-message.promote-to-steer",
+        commandId: CommandId.make("promote"),
+        threadId,
+        queuedRunId: queued.id,
+        targetRunId: running.id,
+      });
+      yield* worker.drain();
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(steered, []);
+      assert.equal(after.runs.find((run) => run.id === queued.id)?.status, "cancelled");
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
 it.effect("drops a parked steer whose member lost access before the turn ran", () =>
   Effect.gen(function* () {
     const { steered, started, layer, startFirstTurn, events } = yield* nextTurnSelectionHarness(

@@ -110,7 +110,7 @@ Manage pairing links and active client sessions in **Settings → Sharing & acce
 
 To let someone into some projects without handing them your whole machine, add them under **Settings → Sharing & access → Members**, pick a role for each project, and send them the member's pairing link. A **viewer** reads that project's threads; an **editor** can also start and steer them. Members never get terminals, files, settings, or other projects, and the projects you had before stay yours alone.
 
-- Changing someone's projects applies at once on every device they paired; removing them signs those devices out. Anything an editor wrote that hasn't started yet is dropped if they lose editor access first: a queued or edited message, an unread steer, a question answer or a new thread's first message.
+- Changing someone's projects applies at once on every device they paired; removing them signs those devices out. When an editor loses access, nothing they wrote that hasn't started yet will start: a queued or edited message, a steer, a question answer or a new thread's first message. A turn of theirs that is running finishes, but T3 Code won't carry it on after a restart or a usage-limit reset.
 - An editor's agents run on your machine as you, so make someone an editor only if you would trust them at your keyboard.
 
 ## Desktop app as a remote only

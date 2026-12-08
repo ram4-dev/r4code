@@ -13161,6 +13161,13 @@ it.layer(layerMemberQueueTest)("a member's queued message", (it) => {
   const setUpMemberThread = Effect.fn(function* (threadId: ThreadId) {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const grants = yield* ProjectMemberGrants.ProjectMemberGrants;
+    yield* seedProject({
+      projectId: memberQueueProjectId,
+      title: "Member queue",
+      workspaceRoot: process.cwd(),
+      defaultModelSelection: modelSelection,
+      createdAt: DateTime.formatIso(yield* DateTime.now),
+    });
     yield* grants.write("ana", {
       name: "Ana",
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -13238,6 +13245,136 @@ it.layer(layerMemberQueueTest)("a member's queued message", (it) => {
       assert.deepEqual(
         after.runs.map((run) => `${run.status}:${run.requestedByMemberId ?? "owner"}`),
         ["interrupted:owner", "cancelled:ana"],
+      );
+    }),
+  );
+
+  // The provider start refuses a run whose member lost the project; see SteeringCompletion.
+  const assertContinuationIsMembers = Effect.fn(function* (
+    threadId: ThreadId,
+    isContinuation: (run: OrchestrationV2Run) => boolean,
+  ) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const continued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+      isContinuation,
+    )!;
+    assert.equal(`${continued.status}:${continued.requestedByMemberId}`, "starting:ana");
+  });
+
+  it.effect("keeps a restart continuation of a member's turn as that member's", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("member-restart-thread");
+      const { orchestrator, send, demote } = yield* setUpMemberThread(threadId);
+      yield* send("member-turn", "defer_start", "ana");
+      const source = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      yield* (yield* EventSink.EventSinkV2).write({
+        commandId: CommandId.make(`${threadId}:restart-cancel`),
+        events: [
+          {
+            id: EventId.make(`${threadId}:restart-cancel`),
+            type: "run.updated",
+            threadId,
+            runId: source.id,
+            occurredAt: now,
+            payload: { ...source, status: "cancelled", completedAt: now },
+          },
+        ],
+      });
+      yield* demote;
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`${threadId}:continue`),
+        threadId,
+        messageId: MessageId.make(`${threadId}:continue`),
+        text: "Continue where you left off.",
+        notification: {
+          source: { kind: "system" },
+          outcome: "updated",
+          summary: "T3 Code restarted and resumed this turn",
+        },
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "agent",
+        creationSource: "server",
+        restartContinuationOfRunId: source.id,
+      });
+      yield* assertContinuationIsMembers(
+        threadId,
+        (run) => run.restartContinuationOfRunId === source.id,
+      );
+    }),
+  );
+
+  it.effect("keeps a usage-limit auto-resume of a member's turn as that member's", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("member-limit-thread");
+      const { orchestrator, send, demote } = yield* setUpMemberThread(threadId);
+      yield* send("member-turn", "defer_start", "ana");
+      const source = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 1 }));
+      yield* (yield* EventSink.EventSinkV2).write({
+        commandId: CommandId.make(`${threadId}:limited`),
+        events: [
+          {
+            id: EventId.make(`${threadId}:limited-run`),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...source, status: "failed", completedAt: now },
+          },
+          {
+            id: EventId.make(`${threadId}:limited-error`),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(`${threadId}:limited-error`),
+              type: "error",
+              threadId,
+              runId: source.id,
+              nodeId: source.rootNodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 2,
+              status: "failed",
+              title: "Usage limit reached",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              failure: {
+                class: "usage_limit",
+                message: "Plan limit reached.",
+                code: "usageLimitExceeded",
+                retryable: null,
+                resetAt,
+              },
+            },
+          },
+        ],
+      });
+      const shellOf = Effect.map(orchestrator.getShellSnapshot(), (shell) =>
+        shell.threads.find((thread) => thread.id === threadId)!,
+      );
+      const arm = limitRecoveryCommand(yield* shellOf, true, DateTime.toEpochMillis(now));
+      assert(arm?.type === "thread.metadata.update" && arm.limitRecovery != null);
+      yield* orchestrator.autoArmLimitRecovery({
+        commandId: arm.commandId,
+        threadId,
+        limitRecovery: arm.limitRecovery,
+      });
+      const armed = yield* shellOf;
+      yield* TestClock.adjust("1 minute");
+      const resume = limitRecoveryCommand(armed, true, DateTime.toEpochMillis(yield* DateTime.now));
+      assert(resume?.type === "message.dispatch");
+      yield* demote;
+      yield* orchestrator.dispatch(resume);
+      yield* assertContinuationIsMembers(
+        threadId,
+        (run) => run.usageLimitContinuationOfRunId === source.id,
       );
     }),
   );

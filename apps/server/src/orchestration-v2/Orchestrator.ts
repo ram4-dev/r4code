@@ -1798,21 +1798,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
   const memberGrants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
   // A member's queued message runs only while the member may still run the thread's project.
-  const memberMayStart = Effect.fnUntraced(function* (
+  const memberMayStart = (
     projection: Pick<OrchestrationV2ThreadProjection, "thread">,
-    run: OrchestrationV2Run,
-  ) {
-    if (run.requestedByMemberId === undefined) return true;
-    if (Option.isNone(memberGrants)) return false;
-    const member = yield* memberGrants.value.member(run.requestedByMemberId);
-    return (
-      Option.isSome(member) &&
-      ProjectMemberGrants.memberRoleAllows(
-        member.value.roles.get(projection.thread.projectId),
-        "editor",
-      )
+    run: Pick<OrchestrationV2Run, "requestedByMemberId">,
+  ) =>
+    ProjectMemberGrants.memberMayRunProject(
+      memberGrants,
+      run.requestedByMemberId,
+      projection.thread.projectId,
     );
-  });
   const nextTurnItemOrdinal = (
     projection: Pick<OrchestrationV2ThreadProjection, "thread"> &
       Partial<Pick<OrchestrationV2ThreadProjection, "turnItems">>,
@@ -7735,40 +7729,51 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
-    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    dispatched: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
-    yield* ensureWithinTurnInputLimit(command, command.text);
+    yield* ensureWithinTurnInputLimit(dispatched, dispatched.text);
     const keepRunIds = [
-      command.manualContinuationOfRunId,
-      command.restartContinuationOfRunId,
-      command.usageLimitContinuationOfRunId,
-      command.steerFollowUpOfRunId,
-      command.delegatedCompletion?.parentRunId,
-      ...(command.dispatchMode.type === "steer_active" ||
-      command.dispatchMode.type === "restart_active"
-        ? [command.dispatchMode.targetRunId]
+      dispatched.manualContinuationOfRunId,
+      dispatched.restartContinuationOfRunId,
+      dispatched.usageLimitContinuationOfRunId,
+      dispatched.steerFollowUpOfRunId,
+      dispatched.delegatedCompletion?.parentRunId,
+      ...(dispatched.dispatchMode.type === "steer_active" ||
+      dispatched.dispatchMode.type === "restart_active"
+        ? [dispatched.dispatchMode.targetRunId]
         : []),
     ].flatMap((runId) => (runId === undefined ? [] : [runId]));
     // Idle compaction's busy check looks for a delegated result's message under any old run.
     let projection = yield* getProjectionWithPendingEvents(
-      command.threadId,
+      dispatched.threadId,
       events,
-      command.idleCompaction === undefined
+      dispatched.idleCompaction === undefined
         ? {
             keepRunIds,
-            keepMessageId: command.messageId,
-            ...(command.createdBy === "user" &&
-            command.dispatchMode.type === "start_immediately" &&
-            (command.deliveryIntent === undefined || command.deliveryIntent === "auto") &&
-            command.notification === undefined &&
+            keepMessageId: dispatched.messageId,
+            ...(dispatched.createdBy === "user" &&
+            dispatched.dispatchMode.type === "start_immediately" &&
+            (dispatched.deliveryIntent === undefined || dispatched.deliveryIntent === "auto") &&
+            dispatched.notification === undefined &&
             keepRunIds.length === 0
               ? { omitOlderCompletedRuns: true }
               : {}),
           }
         : undefined,
     );
+    // An automatic continuation carries on the turn it continues, so it stays that member's work.
+    const automaticContinuationOf =
+      dispatched.restartContinuationOfRunId ?? dispatched.usageLimitContinuationOfRunId;
+    const inheritedMemberId =
+      dispatched.requestedByMemberId === undefined && automaticContinuationOf !== undefined
+        ? projection.runs.find((run) => run.id === automaticContinuationOf)?.requestedByMemberId
+        : undefined;
+    const command =
+      inheritedMemberId === undefined
+        ? dispatched
+        : { ...dispatched, requestedByMemberId: inheritedMemberId };
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
       if (
@@ -12967,6 +12972,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandType: command.type,
         cause: "Automatic completion deliveries cannot be promoted to Steer.",
       });
+    }
+    // Promoting is another way a queued message reaches the agent, so it gets the same check.
+    if (!(yield* memberMayStart(projection, queuedRun))) {
+      yield* emitQueuedRunCancellation({
+        command,
+        events,
+        projection,
+        run: queuedRun,
+        now: yield* DateTime.now,
+      });
+      return;
     }
 
     const now = yield* DateTime.now;

@@ -78,6 +78,7 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION,
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetShellSnapshotError,
+  OrchestrationV2CommandOutputError,
   OrchestrationV2GetThreadProjectionError,
   OrchestrationV2ThreadLaunchError,
   type OrchestrationProjectShell,
@@ -4103,16 +4104,21 @@ export const layerWsRpc = (
                 projects: ReadonlySet<ProjectId>,
                 requested: ReadonlyArray<ProjectId> | undefined,
               ) => (requested ?? [...projects]).filter((projectId) => projects.has(projectId));
-              const whileReadable = <A, E, R>(threadId: ThreadId, stream: Stream.Stream<A, E, R>) =>
+              const whileReadable = <A, E, R, E2>(
+                threadId: ThreadId,
+                stream: Stream.Stream<A, E, R>,
+                onCursorFailure: (cause: unknown) => Effect.Effect<never, E2>,
+              ) =>
                 ProjectMemberRpc.streamWhileThreadReadable(
                   memberAccess,
                   threadId,
-                  Effect.map(
-                    orchestrationEngine.getThreadEventSequence(threadId),
-                    (afterSequence) =>
+                  orchestrationEngine.getThreadEventSequence(threadId).pipe(
+                    Effect.catch(onCursorFailure),
+                    Effect.map((afterSequence) =>
                       orchestrationEngine
                         .streamStoredEventsFrom({ threadId, afterSequence })
                         .pipe(Stream.map((stored) => stored.event)),
+                    ),
                   ),
                   stream,
                 );
@@ -4122,16 +4128,33 @@ export const layerWsRpc = (
                   whileReadable(
                     input.threadId,
                     allHandlers[ORCHESTRATION_V2_WS_METHODS.subscribeThread](input),
+                    (cause) =>
+                      Effect.fail(
+                        new OrchestrationV2GetThreadProjectionError({
+                          threadId: input.threadId,
+                          message: `Failed to watch orchestration V2 thread ${input.threadId}`,
+                          cause,
+                        }),
+                      ),
                   ),
                 [ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput]: (input) =>
                   whileReadable(
                     input.threadId,
                     allHandlers[ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput](input),
+                    (cause) =>
+                      Effect.fail(
+                        new OrchestrationV2CommandOutputError({
+                          threadId: input.threadId,
+                          message: `Failed to watch orchestration V2 thread ${input.threadId}`,
+                          cause,
+                        }),
+                      ),
                   ),
                 [ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion]: (input) =>
                   whileReadable(
                     input.threadId,
                     allHandlers[ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion](input),
+                    Effect.die,
                   ),
                 [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (input) =>
                   Stream.unwrap(

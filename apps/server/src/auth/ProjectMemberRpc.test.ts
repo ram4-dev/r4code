@@ -356,6 +356,18 @@ describe("member thread streams", () => {
     }),
   );
 
+  it.effect("fails the stream when its move watcher cannot start", () =>
+    Effect.gen(function* () {
+      const exit = yield* ProjectMemberRpc.streamWhileThreadReadable(
+        access(projectA),
+        threadA,
+        Effect.fail("cursor unavailable"),
+        Stream.make("item"),
+      ).pipe(Stream.runCollect, Effect.flip);
+      expect(exit).toBe("cursor unavailable");
+    }),
+  );
+
   it.effect("opens nothing for a thread that already left the member's projects", () =>
     Effect.gen(function* () {
       const items = yield* ProjectMemberRpc.streamWhileThreadReadable(

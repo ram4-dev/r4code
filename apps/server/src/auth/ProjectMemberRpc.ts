@@ -350,16 +350,15 @@ export const streamWhileThreadReadable = <A, E, R, E2, E3>(
   threadId: ThreadId,
   watchThreadEvents: Effect.Effect<Stream.Stream<OrchestrationV2DomainEvent, E2>, E3>,
   stream: Stream.Stream<A, E, R>,
-): Stream.Stream<A, E, R> =>
+): Stream.Stream<A, E | E3, R> =>
   Stream.unwrap(
     Effect.gen(function* () {
-      const events = yield* Effect.option(watchThreadEvents);
-      if (Option.isNone(events)) return Stream.empty;
+      const events = yield* watchThreadEvents;
       const projects = yield* access.readableProjects();
       const projectId = (yield* access.threadProjects([threadId])).get(threadId);
       if (projectId === undefined || !projects.has(projectId)) return Stream.empty;
       const left = yield* Deferred.make<void>();
-      yield* events.value.pipe(
+      yield* events.pipe(
         Stream.filter((event) => movesThreadOutOf(event, threadId, projects)),
         Stream.take(1),
         Stream.runDrain,

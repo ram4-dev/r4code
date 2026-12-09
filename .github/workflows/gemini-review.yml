@@ -1,6 +1,6 @@
 name: Gemini review
-# Review of every PR by Gemini through the Antigravity CLI. Required check: a PR merges only with a Gemini
-# review of its head. docs/ai-review.md.
+# Review of every PR by Gemini through the Antigravity CLI. Informational: Claude / review is the required check.
+# docs/ai-review.md.
 on:
   pull_request:
     # edited covers a base branch change, which changes what the review must cover without a new head.

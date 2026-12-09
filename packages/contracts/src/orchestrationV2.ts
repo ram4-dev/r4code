@@ -1515,6 +1515,7 @@ export function isQueuedProviderThreadPlaceholder(
 /**
  * Whether a recorded answer reached the turn that asked, kept apart from the answer itself: the
  * first valid answer wins when it is recorded, and reaching the provider can still fail after.
+ * `not_applied` means delivery was never confirmed, not that the provider surely never saw it.
  */
 export const OrchestrationV2RuntimeRequestDelivery = Schema.Literals([
   "pending",

@@ -919,7 +919,7 @@ export function answerDeliveryLabel(
     pending: gt`Answer received · not applied yet`,
     applied: gt`Applied to the turn`,
     next_turn: gt`Goes with the next turn`,
-    not_applied: gt`Not applied: the agent never got this answer`,
+    not_applied: gt`Not confirmed: the agent may not have got this answer`,
   }[delivery];
 }
 

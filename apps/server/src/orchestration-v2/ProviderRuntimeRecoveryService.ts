@@ -674,7 +674,7 @@ export const make = Effect.gen(function* () {
         });
       }
       // The provider process that would have taken these answers is gone. An answer sent as a
-      // message goes again with the next turn; one owed to a live callback never arrives.
+      // message goes again with the next turn; one owed to a live callback stays unconfirmed.
       for (const request of projection.runtimeRequests) {
         if (request.status !== "resolved" || request.delivery !== "pending") continue;
         events.push({

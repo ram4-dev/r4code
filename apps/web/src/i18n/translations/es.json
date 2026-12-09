@@ -10909,11 +10909,11 @@
   "bbe34284050132a0": "Abrir el hilo creado",
   "8fb2556815ae2a75": "Abrir el hilo del subagente",
   "dc805a651b3d23a7": "Continuar",
+  "42b633fa314d2bfd": "Continuar el hilo",
   "eac51ac4baae31fe": "Respuesta recibida · aún sin aplicar",
   "3555f835bb240346": "Aplicada al turno",
   "a50abf6ff84c25b7": "Va con el próximo turno",
-  "ea8a7d84f3ffe44f": "Sin aplicar: el agente nunca recibió esta respuesta",
-  "42b633fa314d2bfd": "Continuar el hilo",
+  "bad072e2767795b0": "Sin confirmar: puede que el agente no haya recibido esta respuesta",
   "d75cf9ecf4f0be12": [
     {
       "t": "span",

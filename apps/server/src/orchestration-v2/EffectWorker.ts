@@ -161,7 +161,7 @@ export const layerExecutor: Layer.Layer<
             ),
         ),
       );
-    // Losing this record only leaves the answer shown as received; the answer itself stands.
+    // Retried, since a lost record leaves an answer the provider took looking unconfirmed.
     const dispatchAnswerDelivery = (
       effect: EffectOutbox.OrchestrationEffectV2,
       requestId: RuntimeRequestId,
@@ -176,6 +176,7 @@ export const layerExecutor: Layer.Layer<
           delivery,
         })
         .pipe(
+          Effect.retry({ times: 3, schedule: Schedule.exponential("100 millis") }),
           Effect.catchCause((cause) =>
             Effect.logWarning("Failed to record answer delivery", {
               effectId: effect.id,

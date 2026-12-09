@@ -10986,11 +10986,11 @@
   "bbe34284050132a0": "Ouvrir le fil créé",
   "8fb2556815ae2a75": "Ouvrir le fil du sous-agent",
   "dc805a651b3d23a7": "Continue",
+  "42b633fa314d2bfd": "Continue thread",
   "eac51ac4baae31fe": "Answer received · not applied yet",
   "3555f835bb240346": "Applied to the turn",
   "a50abf6ff84c25b7": "Goes with the next turn",
-  "ea8a7d84f3ffe44f": "Not applied: the agent never got this answer",
-  "42b633fa314d2bfd": "Continue thread",
+  "bad072e2767795b0": "Not confirmed: the agent may not have got this answer",
   "d75cf9ecf4f0be12": [
     {
       "t": "span",

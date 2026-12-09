@@ -37,6 +37,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+        # Only the header lines this workflow writes count, by exact match: the rest of the comment is agent output.
         # A review of an older base ref does not count; one still running for this head is awaited, because this run
         # is the newest and would otherwise decide the check before that review publishes.
         run: |
@@ -44,8 +45,9 @@ jobs:
           for _ in $(seq 75); do
             id=$(gh api "repos/$GH_REPO/issues/$PR/comments" --paginate --jq '.[]' | jq -r --arg m "$marker" \
               --arg h "<!-- ai-review-sha:$HEAD_SHA -->" --arg b "<!-- ai-review-base:$BASE_REF -->" '
-              select(.user.login == "github-actions[bot]" and (.body | startswith($m)) and (.body | contains($h))
-                and ((.body | contains("<!-- ai-review-base:") | not) or (.body | contains($b)))) | .id' | head -n1)
+              (.body | gsub("\r"; "") | split("\n")) as $l
+              | select(.user.login == "github-actions[bot]" and $l[0] == $m and $l[1] == $h
+                and (($l[2] | startswith("<!-- ai-review-base:") | not) or $l[2] == $b)) | .id' | head -n1)
             if [ -n "$id" ]; then echo "$TITLE already reviewed ${HEAD_SHA:0:7} against $BASE_REF (comment $id)."; exit 0; fi
             sleep 20
           done
@@ -211,7 +213,8 @@ jobs:
           { echo "$marker"; echo "<!-- ai-review-sha:$HEAD_SHA -->"
             echo "<!-- ai-review-base:$BASE_REF -->"; echo "## Review de $TITLE${model:+ ($model)}"; echo
             echo "_Sobre ${HEAD_SHA:0:7}._"; echo
-            cat .review/out.md; } > .review/comment.md
+            # The agent's text must not be able to forge the header lines the edit check trusts.
+            sed 's/<!--[[:space:]]*ai-review/\&lt;!-- ai-review/Ig' .review/out.md; } > .review/comment.md
           cat .review/comment.md >> "$GITHUB_STEP_SUMMARY"
           id=$(gh api "repos/$GH_REPO/issues/$PR/comments" --paginate \
             --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | head -n1)

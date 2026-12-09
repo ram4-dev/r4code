@@ -1318,7 +1318,9 @@ export function WorkflowInbox({
                         (row.key === closedElsewhere?.key
                           ? row.thread === undefined
                             ? gt`Closed elsewhere`
-                            : gt({ context: "a thread's question, no longer waiting" })`Answered`
+                            : gt({
+                                context: "a thread's question or approval, no longer open",
+                              })`No longer waiting`
                           : null)
                       }
                       pending={pending.get(askKey) ?? null}

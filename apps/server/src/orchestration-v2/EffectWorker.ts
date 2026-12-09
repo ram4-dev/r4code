@@ -165,7 +165,7 @@ export const layerExecutor: Layer.Layer<
     const dispatchAnswerDelivery = (
       effect: EffectOutbox.OrchestrationEffectV2,
       requestId: RuntimeRequestId,
-      delivery: "applied" | "next_turn",
+      delivery: "applied" | "next_turn" | "not_applied",
     ) =>
       threads
         .dispatch({
@@ -188,7 +188,7 @@ export const layerExecutor: Layer.Layer<
     const confirmAnswerDelivery = (
       effect: EffectOutbox.OrchestrationEffectV2,
       messageId: string,
-      delivery: "applied" | "next_turn",
+      delivery: "applied" | "next_turn" | "not_applied",
     ) =>
       messageId.startsWith(ASYNC_ANSWER_MESSAGE_PREFIX)
         ? dispatchAnswerDelivery(
@@ -517,10 +517,21 @@ export const layerExecutor: Layer.Layer<
                                 projectId: disabledError.projectId,
                                 instanceId: disabledError.instanceId,
                               },
+                            ).pipe(
+                              Effect.andThen(
+                                confirmAnswerDelivery(effect, message.id, "not_applied"),
+                              ),
                             ),
                         }),
                       );
                   }),
+                ),
+                Effect.tapCause((cause) =>
+                  willRetry ||
+                  Cause.hasInterruptsOnly(cause) ||
+                  effect.request.type !== "provider-turn.steer"
+                    ? Effect.void
+                    : confirmAnswerDelivery(effect, effect.request.messageId, "not_applied"),
                 ),
                 Effect.mapError(
                   (cause) =>

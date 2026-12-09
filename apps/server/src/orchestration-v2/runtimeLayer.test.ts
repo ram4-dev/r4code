@@ -2903,7 +2903,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         );
         assert.deepEqual(deliveries, {
           [requestId]: ["resolved", "not_applied"],
-          [viaMessage]: ["resolved", "next_turn"],
+          [viaMessage]: ["resolved", "not_applied"],
           [applied]: ["resolved", "applied"],
         });
         // Settled, a later recovery leaves them as they are.

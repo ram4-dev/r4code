@@ -4233,7 +4233,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     requestId: RuntimeRequestId,
-    delivery: Schema.Literals(["applied", "next_turn"]),
+    delivery: Schema.Literals(["applied", "next_turn", "not_applied"]),
   }),
   /** The provider did not confirm a Stop of this turn in time. */
   Schema.Struct({

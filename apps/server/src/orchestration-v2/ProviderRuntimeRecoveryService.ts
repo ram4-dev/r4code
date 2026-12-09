@@ -673,8 +673,8 @@ export const make = Effect.gen(function* () {
           payload: { ...question, responseCapability: { type: "message" } },
         });
       }
-      // The provider process that would have taken these answers is gone. An answer sent as a
-      // message goes again with the next turn; one owed to a live callback stays unconfirmed.
+      // The provider process that would have taken these answers is gone, and its steer and
+      // respond effects are not sent again, so whether the agent got them stays unconfirmed.
       for (const request of projection.runtimeRequests) {
         if (request.status !== "resolved" || request.delivery !== "pending") continue;
         events.push({
@@ -683,10 +683,7 @@ export const make = Effect.gen(function* () {
           threadId: projection.thread.id,
           nodeId: request.nodeId,
           occurredAt: now,
-          payload: {
-            ...request,
-            delivery: request.responseCapability.type === "message" ? "next_turn" : "not_applied",
-          },
+          payload: { ...request, delivery: "not_applied" },
         });
       }
       for (const request of requests) {

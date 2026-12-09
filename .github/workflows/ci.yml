@@ -609,7 +609,8 @@ jobs:
     name: Mobile Native Static Analysis
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.mobile_native != 'false' }}
-    runs-on: macos-latest
+    # Hosted macOS arm64 runners often go unassigned for lack of capacity; the Intel pool is separate.
+    runs-on: macos-26-intel
     timeout-minutes: 10
     steps:
       - name: Checkout

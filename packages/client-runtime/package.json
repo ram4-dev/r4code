@@ -363,6 +363,10 @@
       "types": "./src/state/peerLinks.ts",
       "default": "./src/state/peerLinks.ts"
     },
+    "./state/projectMembers": {
+      "types": "./src/state/projectMembers.ts",
+      "default": "./src/state/projectMembers.ts"
+    },
     "./state/environmentHttpAuth": {
       "types": "./src/state/environmentHttpAuth.ts",
       "default": "./src/state/environmentHttpAuth.ts"

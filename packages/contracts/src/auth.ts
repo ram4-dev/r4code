@@ -128,6 +128,7 @@ export interface SessionGrantInput {
   readonly scopes?: ReadonlyArray<AuthEnvironmentScope> | undefined;
   readonly permissions?: ReadonlyArray<AuthEnvironmentScope> | undefined;
   readonly auth?: { readonly serverUpdateScope?: string | undefined } | undefined;
+  readonly projectMember?: true | undefined;
 }
 
 export function sessionGrantsScope(
@@ -146,6 +147,7 @@ export function sessionHasLegacyPermissions(session: SessionGrantInput): boolean
   const permissions = session.permissions;
   return (
     session.authenticated &&
+    session.projectMember !== true &&
     permissions !== undefined &&
     permissions.every((scope) => legacyScopes.has(scope)) &&
     Object.values(legacyParents).some((parent) => permissions.includes(parent))
@@ -539,6 +541,8 @@ export const AuthSessionState = Schema.Struct({
   /** This client's own session, so it can tell what it did from what another client did. */
   sessionId: Schema.optionalKey(AuthSessionId),
   expiresAt: Schema.optionalKey(Schema.DateTimeUtc),
+  /** A project member's narrow grant is deliberate, not a pre-scope leftover to re-pair. */
+  projectMember: Schema.optionalKey(Schema.Literal(true)),
 });
 export type AuthSessionState = typeof AuthSessionState.Type;
 

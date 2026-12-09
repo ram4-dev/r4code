@@ -741,6 +741,73 @@ it.effect("a side chat of an idle parent still starts with the framing note", ()
   }).pipe(Effect.provide(forkCases[0]!.layer)),
 );
 
+it.effect("a side chat's digest leaves out a removed member's unsent words", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const parentId = ThreadId.make("side-chat-member-parent");
+    const sideChatId = ThreadId.make("side-chat-member-child");
+    const memberRunId = RunId.make("side-chat-member-unsent-run");
+    yield* createParent(parentId);
+    yield* writeParentRun({
+      threadId: parentId,
+      runId: RunId.make("side-chat-member-stable-run"),
+      ordinal: 1,
+      status: "completed",
+      text: "Parent work",
+      stable: true,
+    });
+    yield* writeParentRun({
+      threadId: parentId,
+      runId: memberRunId,
+      ordinal: 2,
+      status: "interrupted",
+      text: "ANA_UNSENT_MARKER",
+    });
+    yield* writeParentRun({
+      threadId: parentId,
+      runId: RunId.make("side-chat-member-owner-run"),
+      ordinal: 3,
+      status: "completed",
+      text: "OWNER_AFTER_MARKER",
+    });
+    // No member holds grants in this layer, as after the owner removed Ana.
+    const now = yield* DateTime.now;
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [
+        {
+          id: EventId.make("side-chat-member-message"),
+          type: "message.updated",
+          threadId: parentId,
+          runId: memberRunId,
+          occurredAt: now,
+          payload: {
+            id: MessageId.make(`${memberRunId}:message`),
+            threadId: parentId,
+            runId: memberRunId,
+            nodeId: null,
+            role: "user",
+            text: "ANA_UNSENT_MARKER",
+            attachments: [],
+            streaming: false,
+            createdBy: "user",
+            creationSource: "web",
+            requestedByMemberId: "ana",
+            createdAt: now,
+            updatedAt: now,
+          },
+        },
+      ],
+    });
+
+    yield* forkSideChat("side-chat-member-fork", parentId, sideChatId);
+    yield* askSideChat(sideChatId, "side-chat-member-first-message");
+
+    const [handoff] = (yield* orchestrator.getThreadProjection(sideChatId)).contextHandoffs;
+    assert.include(handoff!.summaryText, "OWNER_AFTER_MARKER");
+    assert.notInclude(handoff!.summaryText, "ANA_UNSENT_MARKER");
+  }).pipe(Effect.provide(forkCases[0]!.layer)),
+);
+
 it.effect("a side chat waits for the parent's new worktree, also after its setup ended", () =>
   Effect.gen(function* () {
     for (const status of ["preparing", "failed", "interrupted"] as const) {

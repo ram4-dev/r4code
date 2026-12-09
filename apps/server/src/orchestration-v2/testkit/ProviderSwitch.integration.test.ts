@@ -61,6 +61,7 @@ import {
   GROK_MODEL_SELECTION,
 } from "./fixtures/shared.ts";
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
+import { revocableEditor } from "./memberGrants.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as EffectAcpErrors from "effect-acp/errors";
@@ -1386,6 +1387,156 @@ describe("orchestration v2 provider switching", () => {
               },
               layerRegistry,
             ),
+          ),
+        );
+      }),
+  );
+
+  it.live.each(["dropped prompt", "failed start", "provider switch", "resume fallback"] as const)(
+    "leaves a removed member's unsent words out of the owner's next turn after a %s",
+    (path) =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace(`member-unsent-${path.replace(" ", "-")}`);
+        const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
+        const failStartOnce = yield* Ref.make(false);
+        const failResumeOnce = yield* Ref.make(false);
+        const generation = yield* Ref.make(0);
+        const grants = revocableEditor(projectId);
+        const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
+          makeTestAdapter({
+            instanceId: CODEX_MODEL_SELECTION.instanceId,
+            driver: CODEX_DRIVER,
+            capabilities: CodexProviderCapabilitiesV2,
+            modelSelection: CODEX_MODEL_SELECTION,
+            responseByRunOrdinal: {},
+            capturedTurns,
+            injectedHistory,
+            failStartOnce,
+            failResumeOnce,
+            nativeThreadGeneration: generation,
+            promptDroppedRunOrdinals: new Set(path === "failed start" ? [] : [2]),
+            interruptedRunOrdinals: new Set(path === "failed start" ? [] : [2]),
+          }),
+          makeTestAdapter({
+            instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+            driver: CLAUDE_DRIVER,
+            capabilities: ClaudeProviderCapabilitiesV2,
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            responseByRunOrdinal: {},
+            capturedTurns,
+            injectedHistory,
+          }),
+        ]);
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const anaImage: ChatAttachment = {
+            type: "image",
+            id: "ana-unsent-image",
+            name: "ana.png",
+            mimeType: "image/png",
+            sizeBytes: 100_000,
+          };
+          const send = Effect.fn("memberUnsent.send")(function* (
+            ordinal: number,
+            text: string,
+            selection: ModelSelection,
+            requestedByMemberId?: string,
+          ) {
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`member-unsent:${ordinal}`),
+              threadId,
+              messageId: MessageId.make(`member-unsent:${ordinal}`),
+              createdBy: "user",
+              creationSource: "web",
+              text,
+              attachments: requestedByMemberId === undefined ? [] : [anaImage],
+              modelSelection: selection,
+              dispatchMode: { type: "start_immediately" },
+              ...(requestedByMemberId === undefined ? {} : { requestedByMemberId }),
+            });
+            yield* orchestrator.streamStoredEvents.pipe(
+              Stream.filter(
+                ({ event }) =>
+                  event.type === "run.updated" &&
+                  event.payload.ordinal === ordinal &&
+                  (event.payload.status === "completed" ||
+                    event.payload.status === "failed" ||
+                    event.payload.status === "interrupted"),
+              ),
+              Stream.runHead,
+            );
+            yield* worker.drain();
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("member-unsent:create"),
+            threadId,
+            projectId,
+            createdBy: "user",
+            creationSource: "web",
+            title: "Member unsent words",
+            modelSelection: CODEX_MODEL_SELECTION,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+          yield* send(1, "Owner opening request", CODEX_MODEL_SELECTION);
+          yield* Ref.set(failStartOnce, path === "failed start");
+          yield* send(2, "Ana's unsent words", CODEX_MODEL_SELECTION, "ana");
+          yield* grants.revoke;
+          if (path === "resume fallback") {
+            const target = (yield* orchestrator.getThreadProjection(threadId)).providerThreads.at(
+              0,
+            )!;
+            yield* orchestrator.dispatch({
+              type: "provider-session.detach",
+              commandId: CommandId.make("member-unsent:detach"),
+              threadId,
+              providerSessionId: target.providerSessionId!,
+            });
+            yield* worker.drain();
+            yield* Ref.set(failResumeOnce, true);
+          }
+          yield* send(
+            3,
+            "Owner follow-up",
+            path === "provider switch" ? CLAUDE_MODEL_SELECTION : CODEX_MODEL_SELECTION,
+          );
+
+          const after = yield* orchestrator.getThreadProjection(threadId);
+          assert.deepEqual(
+            after.runs.map((run) => run.status),
+            ["completed", path === "failed start" ? "failed" : "interrupted", "completed"],
+          );
+          const turns = yield* Ref.get(capturedTurns);
+          assert.include(turns.at(-1)!.text, "Owner follow-up");
+          assert.deepEqual(turns.at(-1)!.attachments, []);
+          // Only Ana's own attempt carried her words; no later provider input repeats them.
+          assert.equal(
+            turns.filter((turn) => turn.text.includes("Ana's unsent words")).length,
+            path === "failed start" ? 0 : 1,
+          );
+          assert.notInclude(
+            yield* encodeJson(yield* Ref.get(injectedHistory)),
+            "Ana's unsent words",
+          );
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              {
+                name: `member-unsent-${path.replace(" ", "-")}`,
+                runtimePolicyOverride: {
+                  cwd,
+                  approvalPolicy: "never",
+                  sandboxPolicy: { type: "readOnly" },
+                },
+              },
+              layerRegistry,
+            ).pipe(Layer.provide(grants.layer)),
           ),
         );
       }),

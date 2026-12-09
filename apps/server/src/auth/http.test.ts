@@ -1,10 +1,14 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  AuthOrchestrationReadScope,
+  AuthSessionId,
   AuthTokenExchangeGrantType,
   AuthEnvironmentBootstrapTokenType,
   AuthAccessTokenType,
+  EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
+  projectMemberSubject,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
@@ -231,4 +235,25 @@ it.live("checks token-endpoint DPoP proofs without writing replay state", () =>
       (environment) => Effect.promise(() => environment.dispose()),
     );
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+const memberHttpSessionId = Schema.decodeSync(AuthSessionId)("member-http");
+
+it.effect.each([
+  { subject: "pairing-link", allowed: true },
+  { subject: projectMemberSubject("ana"), allowed: false },
+])("lets $subject reach scoped HTTP routes: $allowed", ({ subject, allowed }) =>
+  Effect.gen(function* () {
+    // A member's grants are checked per RPC; HTTP routes have no project check, so they refuse it.
+    const result = yield* AuthHttp.requireEnvironmentScope(AuthOrchestrationReadScope).pipe(
+      Effect.provideService(EnvironmentAuthenticatedPrincipal, {
+        sessionId: memberHttpSessionId,
+        subject,
+        method: "bearer-access-token",
+        scopes: new Set([AuthOrchestrationReadScope]),
+      }),
+      Effect.result,
+    );
+    expect(result._tag).toBe(allowed ? "Success" : "Failure");
+  }),
 );

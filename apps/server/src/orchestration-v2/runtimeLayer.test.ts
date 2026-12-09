@@ -70,6 +70,7 @@ import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -2783,6 +2784,39 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       assert.equal(answered.messages.length, 1);
       assert.equal(answered.messages[0]?.text, "Which color?\n\nWhich sizes?\nSmall");
       assert.deepEqual(answered.messages[0]?.attachments, [screenshot]);
+    }),
+  );
+
+  it.effect("keeps a member's answer to a message-capable question as that member's", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("runtime-async-question-member");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("runtime-async-question-member-create"),
+        createdBy: "user",
+        creationSource: "web",
+        threadId,
+        projectId: ProjectId.make("runtime-async-question-member-project"),
+        title: "Async question from a member",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+      });
+      const { requestId } = yield* seedPendingQuestion(threadId, null, { type: "message" });
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make("runtime-async-question-member-answer"),
+        threadId,
+        requestId,
+        answers: { color: "Blue", sizes: ["Small"], note: "" },
+        requestedByMemberId: "ana",
+      });
+      const answered = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(answered.messages[0]?.requestedByMemberId, "ana");
+      assert.equal(answered.runs[0]?.requestedByMemberId, "ana");
     }),
   );
 
@@ -13024,3 +13058,390 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
     );
   },
 );
+
+const memberQueueProjectId = ProjectId.make("project:member-queue");
+
+const layerMemberQueueTest = Layer.mergeAll(
+  RuntimeLayer.layer,
+  RuntimeLayer.layerEventSink,
+  ProjectStore.layer,
+  ProjectionStore.layer,
+  EffectOutbox.layer,
+  ThreadCommandExecutor.layer,
+  ProjectMemberGrants.layerGrants,
+).pipe(
+  Layer.provide(McpSessionRegistryTestkit.layer),
+  Layer.provide(McpProviderSessions.layer),
+  Layer.provide(ProjectMemberGrants.layerGrants),
+  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provide(layerCheckpointStoreTest),
+  Layer.provide(layerServerConfig),
+  Layer.provide(ServerSettings.layerTest()),
+  Layer.provide(layerTestProviderInstanceRegistry),
+  Layer.provide(layerGitWorkflowTest),
+  Layer.provide(layerProjectServiceTest),
+  Layer.provide(layerPlatformTest),
+);
+
+it.layer(layerMemberQueueTest)("a member's queued message", (it) => {
+  it.effect("is cancelled at start once the member can no longer run the project", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const grants = yield* ProjectMemberGrants.ProjectMemberGrants;
+      const threadId = ThreadId.make("member-queue-thread");
+      yield* grants.write("ana", {
+        name: "Ana",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        roles: new Map([[memberQueueProjectId, "editor"]]),
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}:create`),
+        threadId,
+        projectId: memberQueueProjectId,
+        title: "Member queue",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const send = (
+        key: string,
+        dispatchMode: "defer_start" | "queue_after_active",
+        memberId?: string,
+      ) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:message:${key}`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:message:${key}`),
+          text: key,
+          attachments: [],
+          dispatchMode: { type: dispatchMode },
+          ...(memberId === undefined ? {} : { requestedByMemberId: memberId }),
+        });
+      yield* send("active", "defer_start");
+      yield* send("member", "queue_after_active", "ana");
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make(`${threadId}:stop`),
+        threadId,
+      });
+      const stopped = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        stopped.runs.map((run) => `${run.status}:${run.requestedByMemberId ?? "owner"}`),
+        ["interrupted:owner", "queued:ana"],
+      );
+
+      // The owner takes the project back while Ana's message waits.
+      yield* grants.write("ana", {
+        name: "Ana",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        roles: new Map([[memberQueueProjectId, "viewer"]]),
+      });
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make(`${threadId}:resume`),
+        threadId,
+      });
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        after.runs.map((run) => run.status),
+        ["interrupted", "cancelled"],
+      );
+    }),
+  );
+
+  const setUpMemberThread = Effect.fn(function* (threadId: ThreadId) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const grants = yield* ProjectMemberGrants.ProjectMemberGrants;
+    yield* seedProject({
+      projectId: memberQueueProjectId,
+      title: "Member queue",
+      workspaceRoot: process.cwd(),
+      defaultModelSelection: modelSelection,
+      createdAt: DateTime.formatIso(yield* DateTime.now),
+    });
+    yield* grants.write("ana", {
+      name: "Ana",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      roles: new Map([[memberQueueProjectId, "editor"]]),
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make(`${threadId}:create`),
+      threadId,
+      projectId: memberQueueProjectId,
+      title: "Member queue",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+    });
+    const send = (
+      key: string,
+      dispatchMode: "defer_start" | "queue_after_active",
+      memberId?: string,
+    ) =>
+      orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}:message:${key}`),
+        threadId,
+        messageId: MessageId.make(`${threadId}:message:${key}`),
+        text: key,
+        attachments: [],
+        dispatchMode: { type: dispatchMode },
+        ...(memberId === undefined ? {} : { requestedByMemberId: memberId }),
+      });
+    const demote = grants.write("ana", {
+      name: "Ana",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      roles: new Map([[memberQueueProjectId, "viewer"]]),
+    });
+    return { orchestrator, send, demote };
+  });
+
+  it.effect("is the editor's once an editor rewrites someone else's queued message", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("member-edit-thread");
+      const { orchestrator, send, demote } = yield* setUpMemberThread(threadId);
+      yield* send("active", "defer_start");
+      yield* send("owner-queued", "queue_after_active");
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make(`${threadId}:stop`),
+        threadId,
+      });
+      const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.status === "queued",
+      )!;
+      yield* orchestrator.dispatch({
+        type: "queued-run.edit",
+        commandId: CommandId.make(`${threadId}:edit`),
+        threadId,
+        runId: queued.id,
+        text: "Ana's words",
+        requestedByMemberId: "ana",
+      });
+      yield* demote;
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make(`${threadId}:resume`),
+        threadId,
+      });
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        after.runs.map((run) => `${run.status}:${run.requestedByMemberId ?? "owner"}`),
+        ["interrupted:owner", "cancelled:ana"],
+      );
+    }),
+  );
+
+  it.effect("is the owner's once the owner rewrites a removed member's queued message", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("owner-edit-thread");
+      const { orchestrator, send, demote } = yield* setUpMemberThread(threadId);
+      yield* send("active", "defer_start");
+      yield* send("ana-queued", "queue_after_active", "ana");
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make(`${threadId}:stop`),
+        threadId,
+      });
+      yield* demote;
+      const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.status === "queued",
+      )!;
+      yield* orchestrator.dispatch({
+        type: "queued-run.edit",
+        commandId: CommandId.make(`${threadId}:edit`),
+        threadId,
+        runId: queued.id,
+        text: "The owner's words",
+      });
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make(`${threadId}:resume`),
+        threadId,
+      });
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        after.runs.map((run) => `${run.status}:${run.requestedByMemberId ?? "owner"}`),
+        ["interrupted:owner", "starting:owner"],
+      );
+      assert.isUndefined(
+        after.messages.find((message) => message.id === queued.userMessageId)?.requestedByMemberId,
+      );
+    }),
+  );
+
+  // The provider start refuses a run whose member lost the project; see SteeringCompletion.
+  const assertContinuationIsMembers = Effect.fn(function* (
+    threadId: ThreadId,
+    isContinuation: (run: OrchestrationV2Run) => boolean,
+  ) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const continued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+      isContinuation,
+    )!;
+    assert.equal(`${continued.status}:${continued.requestedByMemberId}`, "starting:ana");
+  });
+
+  it.effect("keeps a restart continuation of a member's turn as that member's", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("member-restart-thread");
+      const { orchestrator, send, demote } = yield* setUpMemberThread(threadId);
+      yield* send("member-turn", "defer_start", "ana");
+      const source = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      yield* (yield* EventSink.EventSinkV2).write({
+        commandId: CommandId.make(`${threadId}:restart-cancel`),
+        events: [
+          {
+            id: EventId.make(`${threadId}:restart-cancel`),
+            type: "run.updated",
+            threadId,
+            runId: source.id,
+            occurredAt: now,
+            payload: { ...source, status: "cancelled", completedAt: now },
+          },
+        ],
+      });
+      yield* demote;
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`${threadId}:continue`),
+        threadId,
+        messageId: MessageId.make(`${threadId}:continue`),
+        text: "Continue where you left off.",
+        notification: {
+          source: { kind: "system" },
+          outcome: "updated",
+          summary: "T3 Code restarted and resumed this turn",
+        },
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "agent",
+        creationSource: "server",
+        restartContinuationOfRunId: source.id,
+      });
+      yield* assertContinuationIsMembers(
+        threadId,
+        (run) => run.restartContinuationOfRunId === source.id,
+      );
+    }),
+  );
+
+  it.effect("keeps a usage-limit auto-resume of a member's turn as that member's", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("member-limit-thread");
+      const { orchestrator, send, demote } = yield* setUpMemberThread(threadId);
+      yield* send("member-turn", "defer_start", "ana");
+      const source = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 1 }));
+      yield* (yield* EventSink.EventSinkV2).write({
+        commandId: CommandId.make(`${threadId}:limited`),
+        events: [
+          {
+            id: EventId.make(`${threadId}:limited-run`),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...source, status: "failed", completedAt: now },
+          },
+          {
+            id: EventId.make(`${threadId}:limited-error`),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(`${threadId}:limited-error`),
+              type: "error",
+              threadId,
+              runId: source.id,
+              nodeId: source.rootNodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 2,
+              status: "failed",
+              title: "Usage limit reached",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              failure: {
+                class: "usage_limit",
+                message: "Plan limit reached.",
+                code: "usageLimitExceeded",
+                retryable: null,
+                resetAt,
+              },
+            },
+          },
+        ],
+      });
+      const shellOf = Effect.map(orchestrator.getShellSnapshot(), (shell) =>
+        shell.threads.find((thread) => thread.id === threadId)!,
+      );
+      const arm = limitRecoveryCommand(yield* shellOf, true, DateTime.toEpochMillis(now));
+      assert(arm?.type === "thread.metadata.update" && arm.limitRecovery != null);
+      yield* orchestrator.autoArmLimitRecovery({
+        commandId: arm.commandId,
+        threadId,
+        limitRecovery: arm.limitRecovery,
+      });
+      const armed = yield* shellOf;
+      yield* TestClock.adjust("1 minute");
+      const resume = limitRecoveryCommand(armed, true, DateTime.toEpochMillis(yield* DateTime.now));
+      assert(resume?.type === "message.dispatch");
+      yield* demote;
+      yield* orchestrator.dispatch(resume);
+      yield* assertContinuationIsMembers(
+        threadId,
+        (run) => run.usageLimitContinuationOfRunId === source.id,
+      );
+    }),
+  );
+
+  it.effect("does not start a deferred first run once the member lost access during setup", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("member-deferred-thread");
+      const { orchestrator, send, demote } = yield* setUpMemberThread(threadId);
+      yield* send("launch", "defer_start", "ana");
+      const preparing = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      assert.equal(`${preparing.status}:${preparing.requestedByMemberId}`, "preparing:ana");
+      yield* demote;
+      yield* orchestrator.dispatch({
+        type: "prepared-run.release",
+        commandId: CommandId.make(`${threadId}:release`),
+        threadId,
+        runId: preparing.id,
+      });
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        after.runs.map((run) => run.status),
+        ["cancelled"],
+      );
+      assert.equal(
+        after.turnItems.find((item) => item.type === "command_execution")?.status,
+        "cancelled",
+      );
+    }),
+  );
+});

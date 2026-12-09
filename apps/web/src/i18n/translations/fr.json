@@ -22859,5 +22859,34 @@
   "8a7fde7c3ead39fc": "Guide de revue prêt",
   "6d7f7e9d1c304fbf": "Échec du guide de revue",
   "3c0251c48f1b09b1": "Ouvrir le guide",
-  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue"
+  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue",
+  "c3f2b2c1de8d49a8": "Éditeur",
+  "7530bec2c4cc13fe": "Lecteur",
+  "870561906726e7b1": "Aucun accès",
+  "872121653d24d138": "Impossible d'enregistrer le membre",
+  "599a3cdba5361e40": "Impossible de mettre à jour les membres.",
+  "cb2bfbe2f7007efa": "Impossible de retirer le membre",
+  "167c851c385abf32": "Lien d'appairage créé",
+  "0e49f8decd3205b3": ["Copiez-le depuis Clients autorisés et envoyez-le à ", ["name"], "."],
+  "f0f3dd0d8ecefa18": "Impossible de créer le lien d'appairage",
+  "78a8aed74241440b": "ex. Ana",
+  "b3d885e76b86bb1f": ["Accès à ", ["project"]],
+  "408d75b9a4dad253": "Les personnes que vous laissez entrer dans certains projets. Un lecteur lit les fils d'un projet ; un éditeur les exécute aussi. Les membres n'ont ni terminal, ni fichiers, ni réglages, et vous gardez tous les projets.",
+  "2204aec5bd4be989": "Ajouter un membre",
+  "55ebc5eefe9a8fe8": "Aucun membre pour l'instant. Seuls vous et les clients que vous avez appairés pouvez ouvrir ces projets.",
+  "56a35a99f908382f": "Aucun projet",
+  "dc9a147d73800961": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " connectés"
+  ],
+  "840e06ffdd3fa9cf": "Lien d'appairage",
+  "6576d7ff2d4e069e": "Modifier le membre",
+  "5822c184cf3b2813": "Choisissez ce que cette personne peut faire dans chaque projet. Retirer un projet met fin à son accès immédiatement, sur tous les appareils qu'elle a appairés.",
+  "3a16e63273d7d383": "Projets",
+  "9a0d7de1841b13ef": "Cet environnement n'a pas encore de projets.",
+  "7cbb077c92b90863": "Membres",
+  "7390d74abb72fed4": "membres personnes équipe partager projet rôles lecteur éditeur inviter révoquer"
 }

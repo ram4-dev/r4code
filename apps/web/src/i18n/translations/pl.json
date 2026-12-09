@@ -24385,5 +24385,34 @@
   "8a7fde7c3ead39fc": "Przewodnik przeglądu gotowy",
   "6d7f7e9d1c304fbf": "Przewodnik przeglądu nie powiódł się",
   "3c0251c48f1b09b1": "Otwórz przewodnik",
-  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu"
+  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu",
+  "c3f2b2c1de8d49a8": "Edytor",
+  "7530bec2c4cc13fe": "Czytelnik",
+  "870561906726e7b1": "Brak dostępu",
+  "872121653d24d138": "Nie udało się zapisać członka",
+  "599a3cdba5361e40": "Nie udało się zaktualizować członków.",
+  "cb2bfbe2f7007efa": "Nie udało się usunąć członka",
+  "167c851c385abf32": "Utworzono link parowania",
+  "0e49f8decd3205b3": ["Skopiuj go z sekcji Autoryzowani klienci i wyślij do: ", ["name"], "."],
+  "f0f3dd0d8ecefa18": "Nie udało się utworzyć linku parowania",
+  "78a8aed74241440b": "np. Ana",
+  "b3d885e76b86bb1f": ["Dostęp do ", ["project"]],
+  "408d75b9a4dad253": "Osoby, które wpuszczasz do wybranych projektów. Czytelnik czyta wątki projektu, a edytor także je uruchamia. Członkowie nie mają terminala, plików ani ustawień, a ty zachowujesz wszystkie projekty.",
+  "2204aec5bd4be989": "Dodaj członka",
+  "55ebc5eefe9a8fe8": "Brak członków. Tylko ty i sparowani przez ciebie klienci możecie otwierać te projekty.",
+  "56a35a99f908382f": "Brak projektów",
+  "dc9a147d73800961": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " połączonych"
+  ],
+  "840e06ffdd3fa9cf": "Link parowania",
+  "6576d7ff2d4e069e": "Edytuj członka",
+  "5822c184cf3b2813": "Wybierz, co ta osoba może robić w każdym projekcie. Usunięcie projektu natychmiast odbiera jej dostęp na wszystkich sparowanych urządzeniach.",
+  "3a16e63273d7d383": "Projekty",
+  "9a0d7de1841b13ef": "To środowisko nie ma jeszcze projektów.",
+  "7cbb077c92b90863": "Członkowie",
+  "7390d74abb72fed4": "członkowie osoby zespół udostępnianie projekt role czytelnik edytor zaproszenie odwołanie"
 }

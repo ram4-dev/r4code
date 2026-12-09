@@ -22764,5 +22764,34 @@
   "8a7fde7c3ead39fc": "Guia de revisão pronto",
   "6d7f7e9d1c304fbf": "O guia de revisão falhou",
   "3c0251c48f1b09b1": "Abrir guia",
-  "f105ebba00bd4f07": "Não foi possível iniciar um guia de revisão"
+  "f105ebba00bd4f07": "Não foi possível iniciar um guia de revisão",
+  "c3f2b2c1de8d49a8": "Editor",
+  "7530bec2c4cc13fe": "Leitor",
+  "870561906726e7b1": "Sem acesso",
+  "872121653d24d138": "Não foi possível salvar o membro",
+  "599a3cdba5361e40": "Não foi possível atualizar os membros.",
+  "cb2bfbe2f7007efa": "Não foi possível remover o membro",
+  "167c851c385abf32": "Link de pareamento criado",
+  "0e49f8decd3205b3": ["Copie-o em Clientes autorizados e envie para ", ["name"], "."],
+  "f0f3dd0d8ecefa18": "Não foi possível criar o link de pareamento",
+  "78a8aed74241440b": "ex.: Ana",
+  "b3d885e76b86bb1f": ["Acesso a ", ["project"]],
+  "408d75b9a4dad253": "Pessoas que você deixa entrar em alguns projetos. Um leitor lê as threads de um projeto; um editor também as executa. Membros não têm terminal, arquivos nem configurações, e você mantém todos os projetos.",
+  "2204aec5bd4be989": "Adicionar membro",
+  "55ebc5eefe9a8fe8": "Ainda não há membros. Só você e os clientes que você pareou podem abrir esses projetos.",
+  "56a35a99f908382f": "Nenhum projeto",
+  "dc9a147d73800961": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " conectados"
+  ],
+  "840e06ffdd3fa9cf": "Link de pareamento",
+  "6576d7ff2d4e069e": "Editar membro",
+  "5822c184cf3b2813": "Escolha o que essa pessoa pode fazer em cada projeto. Remover um projeto encerra o acesso dela na hora, em todos os dispositivos que ela pareou.",
+  "3a16e63273d7d383": "Projetos",
+  "9a0d7de1841b13ef": "Este ambiente ainda não tem projetos.",
+  "7cbb077c92b90863": "Membros",
+  "7390d74abb72fed4": "membros pessoas equipe compartilhar projeto papéis leitor editor convidar revogar"
 }

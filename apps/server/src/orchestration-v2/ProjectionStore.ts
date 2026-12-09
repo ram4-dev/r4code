@@ -636,6 +636,8 @@ export interface ProjectionStoreV2Shape {
   readonly getMessagesById: (
     threadId: ThreadId,
     messageIds: ReadonlyArray<MessageId>,
+    /** Only messages a project member sent. */
+    options?: { readonly sentByMember?: true },
   ) => Effect.Effect<
     ReadonlyMap<MessageId, OrchestrationV2ConversationMessage>,
     ProjectionStoreV2Error
@@ -674,6 +676,16 @@ export interface ProjectionStoreV2Shape {
   ) => Effect.Effect<OrchestrationV2ThreadShellSnapshot, ProjectionStoreV2Error>;
   readonly listActiveSubagentThreadIds: () => Effect.Effect<
     ReadonlyArray<ThreadId>,
+    ProjectionStoreV2Error
+  >;
+  /** A member's runs that have not reached a provider yet: queued, preparing or starting. */
+  readonly listMemberPendingRuns: (memberId: string) => Effect.Effect<
+    ReadonlyArray<{
+      readonly threadId: ThreadId;
+      readonly projectId: ProjectId;
+      readonly runId: RunId;
+      readonly status: "queued" | "preparing" | "starting";
+    }>,
     ProjectionStoreV2Error
   >;
   /** Threads that are not deleted, archived ones included. */
@@ -1044,6 +1056,12 @@ function preserveRunRecordedFields(
       : {}),
     ...(next.explicitQueue === undefined && current.explicitQueue !== undefined
       ? { explicitQueue: current.explicitQueue }
+      : {}),
+    // An edit of a queued run says whose words it now holds, so there the write decides.
+    ...(next.requestedByMemberId === undefined &&
+    current.requestedByMemberId !== undefined &&
+    !(current.status === "queued" && next.status === "queued")
+      ? { requestedByMemberId: current.requestedByMemberId }
       : {}),
     // Only a submission sets the output; a lifecycle write carries it as it was when read.
     ...(current.output !== undefined ? { output: current.output } : {}),
@@ -2546,6 +2564,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ELSE ${payload}
       END
     `;
+    const keepRecordedRunMember = (payload: Statement.Fragment) => sql`
+      CASE
+        WHEN excluded.status = 'queued' AND orchestration_v2_projection_runs.status = 'queued'
+        THEN ${payload}
+        ELSE ${keepRecordedRunField(payload, "$.requestedByMemberId")}
+      END
+    `;
     // Only a submission sets the output; a lifecycle write carries it as it was when read.
     const keepRecordedRunOutput = (payload: Statement.Fragment) => sql`
       CASE
@@ -2792,12 +2817,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 requested_at = excluded.requested_at,
                 completed_at = excluded.completed_at,
                 payload_json = ${keepRecordedRunOutput(
-                  keepRecordedRunField(
+                  keepRecordedRunMember(
                     keepRecordedRunField(
-                      keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
-                      "$.restartCancelledBackgroundWork",
+                      keepRecordedRunField(
+                        keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
+                        "$.restartCancelledBackgroundWork",
+                      ),
+                      "$.explicitQueue",
                     ),
-                    "$.explicitQueue",
                   ),
                 )}
             `;
@@ -7430,7 +7457,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     );
 
     const getMessagesById = Effect.fn("ProjectionStore.getMessagesById")(
-      function* (threadId: ThreadId, messageIds: ReadonlyArray<MessageId>) {
+      function* (
+        threadId: ThreadId,
+        messageIds: ReadonlyArray<MessageId>,
+        options?: { readonly sentByMember?: true },
+      ) {
         if (messageIds.length === 0)
           return new Map<MessageId, OrchestrationV2ConversationMessage>();
         const rows = yield* sql<PayloadRow>`
@@ -7439,6 +7470,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           CROSS JOIN orchestration_v2_projection_messages AS message
             ON message.message_id = requested.value
           WHERE message.thread_id = ${threadId}
+          ${
+            options?.sentByMember === true
+              ? sql`AND json_type(message.payload_json, '$.requestedByMemberId') IS NOT NULL`
+              : sql``
+          }
         `;
         const messages = yield* decodeRows(decodeMessagePayload, threadId)(rows);
         return new Map(messages.map((message) => [message.id, message]));
@@ -10325,6 +10361,30 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       Effect.mapError(shellSnapshotReadError),
     );
 
+    const listMemberPendingRuns = Effect.fn("ProjectionStore.listMemberPendingRuns")(function* (
+      memberId: string,
+    ) {
+      const rows = yield* sql<{
+        readonly thread_id: string;
+        readonly project_id: string;
+        readonly run_id: string;
+        readonly status: "queued" | "preparing" | "starting";
+      }>`
+        SELECT run.thread_id, thread.project_id, run.run_id, run.status
+        FROM orchestration_v2_projection_runs AS run
+        JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = run.thread_id
+        WHERE run.status IN ('queued', 'preparing', 'starting')
+          AND json_extract(run.payload_json, '$.requestedByMemberId') = ${memberId}
+        ORDER BY run.thread_id, run.ordinal
+      `;
+      return rows.map((row) => ({
+        threadId: ThreadId.make(row.thread_id),
+        projectId: ProjectId.make(row.project_id),
+        runId: RunId.make(row.run_id),
+        status: row.status,
+      }));
+    }, Effect.mapError(shellSnapshotReadError));
+
     const findAppOwnedTaskThreadId: ProjectionStoreV2Shape["findAppOwnedTaskThreadId"] = (taskId) =>
       sql<{ readonly thread_id: string }>`SELECT thread_id
         FROM orchestration_v2_projection_subagents
@@ -10719,6 +10779,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getShellSnapshot: readOnReader(getShellSnapshot),
       getPullRequestSnapshot: readOnReader(getPullRequestSnapshot),
       listActiveSubagentThreadIds: readOnReader(listActiveSubagentThreadIds),
+      listMemberPendingRuns: readOnReader(listMemberPendingRuns),
       countThreads: readOnReader(countThreads),
       listActiveShellIndex: readOnReader(listActiveShellIndex),
       listActiveThreads: readOnReader(listActiveThreads),

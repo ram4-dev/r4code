@@ -43,6 +43,16 @@ model.
 
 ## Non-standard principals
 
+- **Project members are confined per RPC, not by scopes.** A member's pairing link and the
+  sessions it mints carry the subject `member:<id>`; sessions without it act as the owner and keep
+  every project. Scopes cannot name a project, so after the scope check each member RPC must also
+  pass [`ProjectMemberRpc.ts`](../../apps/server/src/auth/ProjectMemberRpc.ts): a method either
+  names the threads or projects it touches, filters its own result by the member's grants, or is
+  refused. New methods are refused until someone adds a rule. HTTP routes have no project check,
+  so they refuse member sessions outright. A grant change ends the member's socket so its
+  subscriptions start again under the new grants, and a queued message records its member and is
+  checked again when it starts. An agent in a project some member can open reaches only that
+  project through MCP; agents in the owner's own projects keep what they had.
 - **Guest links are not sessions.** [GuestShareService](../../apps/server/src/guest/GuestShareService.ts)
   issues HMAC tokens bound to one share in the thread projection—never `SessionStore` rows—so no
   RPC, WebSocket, or MCP route can accept one. Closing, replacing, or archiving the share revokes
@@ -148,6 +158,10 @@ Projects are organizational boundaries, not filesystem sandboxes. `filesystem:re
 any file the server's OS user can read (for example, artifacts an agent writes in a temp directory,
 or a folder a worktree links in from outside it). Writes stay inside the workspace root, symlinks
 included; see [`WorkspaceFileSystem.ts`](../../apps/server/src/workspace/WorkspaceFileSystem.ts).
+
+The same holds for project members. A viewer only reads its projects through the server. An
+editor runs agents, and an agent runs as the server's OS user, so giving someone the editor role
+means trusting them with the host.
 
 Signed asset URLs are bearer credentials for a single canonical file, rechecked by device/inode
 identity on serve ([`AssetAccess.ts`](../../apps/server/src/assets/AssetAccess.ts)). They never

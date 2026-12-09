@@ -907,6 +907,8 @@ export const OrchestrationV2Run = Schema.Struct({
   queueHeld: Schema.optional(Schema.Boolean),
   /** The sender asked for a separate turn; it is not an ordering barrier for a later auto send. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
+  /** A queued run a project member sent starts only while that member may still run the thread. */
+  requestedByMemberId: Schema.optional(TrimmedNonEmptyString),
   steerWhenReadyRunId: Schema.optional(RunId),
   requestedAt: Schema.DateTimeUtc,
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -1422,6 +1424,23 @@ export const OrchestrationV2ContextHandoff = Schema.Struct({
       omittedItemIds: Schema.optional(Schema.Array(TurnItemId)),
     }),
   ),
+  /**
+   * The lines a side chat's context was rendered from, with the item each came from. Each turn
+   * renders it again, so words no longer allowed to reach a provider drop out.
+   */
+  digest: Schema.optional(
+    Schema.Struct({
+      parentThreadId: ThreadId,
+      omitted: Schema.Boolean,
+      lines: Schema.Array(
+        Schema.Struct({
+          text: Schema.String,
+          itemId: Schema.optional(TurnItemId),
+          threadId: Schema.optional(ThreadId),
+        }),
+      ),
+    }),
+  ),
   detailInTurnItem: Schema.optional(Schema.Literal(true)),
   createdByProviderInstanceId: Schema.NullOr(ProviderInstanceId),
   createdAt: Schema.DateTimeUtc,
@@ -1609,6 +1628,8 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   scheduledTaskId: Schema.optional(ScheduledTaskId),
   /** A message that named no model; it runs on the thread's selection at start. */
   followsThreadSelection: Schema.optional(Schema.Literal(true)),
+  /** The project member whose session sent it; a run rebuilt from it is checked as theirs. */
+  requestedByMemberId: Schema.optional(TrimmedNonEmptyString),
   senderThreadId: Schema.optional(ThreadId),
   linkedSender: Schema.optional(OrchestrationV2LinkedSender),
   idleCompaction: Schema.optional(OrchestrationV2IdleCompaction),
@@ -3495,6 +3516,7 @@ export const OrchestrationV2Command = Schema.Union([
         titleSeed: Schema.optional(TrimmedNonEmptyString),
         scheduledTaskId: Schema.optional(ScheduledTaskId),
         senderThreadId: Schema.optional(ThreadId),
+        requestedByMemberId: Schema.optional(TrimmedNonEmptyString),
         outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
         workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
       }),
@@ -3784,6 +3806,8 @@ export const OrchestrationV2Command = Schema.Union([
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
     explicitQueue: Schema.optional(Schema.Literal(true)),
+    /** Only the server sets this: the project member whose session sent the message. */
+    requestedByMemberId: Schema.optional(TrimmedNonEmptyString),
     delegatedCompletion: Schema.optional(
       Schema.Struct({
         parentRunId: RunId,
@@ -3890,12 +3914,16 @@ export const OrchestrationV2Command = Schema.Union([
     text: Schema.String,
     // Replaces all attachments; absent preserves them for older clients editing text.
     attachments: Schema.optional(Schema.Array(ChatAttachment)),
+    /** Only the server sets this: the project member whose session edited the run. */
+    requestedByMemberId: Schema.optional(TrimmedNonEmptyString),
   }),
   Schema.Struct({
     type: Schema.Literal("runtime-request.respond"),
     commandId: CommandId,
     threadId: ThreadId,
     requestId: RuntimeRequestId,
+    /** Only the server sets this: the project member whose session answered. */
+    requestedByMemberId: Schema.optional(TrimmedNonEmptyString),
     decision: Schema.optional(ProviderApprovalDecision),
     feedback: Schema.optional(Schema.String),
     answers: Schema.optional(ProviderUserInputAnswers),

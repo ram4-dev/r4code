@@ -4,6 +4,7 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
+import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubReviewRecipes from "./GitHubReviewRecipes.ts";
@@ -92,4 +93,27 @@ it.effect(
       assert.include(calls, "POST repos/acme/widgets/pulls/12/reviews repo-cred");
     }).pipe(Effect.provide(layer));
   },
+);
+
+it.effect("leaves a version for a retry while the server has no GitHub credential", () =>
+  Effect.gen(function* () {
+    const api = yield* GitHubReviewRecipes.make;
+    const target = { host: "github.com", repository: "acme/widgets", number: 12 };
+    const signedOut = yield* api.readPullRequest(target).pipe(Effect.flip);
+    const unpublished = yield* api
+      .createReview({ ...target, commitId: "6dcb09b5b57875f334f61aebed695e2e4193db5e", body: "x" })
+      .pipe(Effect.flip);
+    assert.deepEqual([signedOut.retryable, unpublished.retryable], [true, true]);
+    assert.include(signedOut.message, "gh auth login");
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.mock(GitHubRest.GitHubRest)({}),
+        Layer.mock(GitHubAppAccess.GitHubAppAccess)({
+          credentialFor: (host) =>
+            Effect.fail(new GitHubCredentials.GitHubNotSignedInError({ host })),
+        }),
+      ),
+    ),
+  ),
 );

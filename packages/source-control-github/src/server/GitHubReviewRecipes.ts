@@ -36,6 +36,15 @@ const retryable = (error: GitHubRequestPolicy.GitHubApiError): boolean => {
     case "GitHubApiRequestError":
     case "GitHubApiRateLimitError":
     case "SourceControlRateLimitPausedError":
+    // A missing or refused credential is fixed by signing in, not by a new push.
+    case "GitHubApiAuthenticationError":
+    case "GitHubAppSessionError":
+    case "GitHubCliMissingError":
+    case "GitHubNotSignedInError":
+    case "GitHubHostDisabledError":
+    case "GitHubCliFailedError":
+    case "GitHubCliTimeoutError":
+    case "SettingsSecretUnresolvedError":
       return true;
     case "GitHubApiResponseError":
       return error.status >= 500 || error.status === 429;

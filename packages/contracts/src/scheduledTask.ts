@@ -340,8 +340,10 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
-  /** Omitted: keep the stored recipe. Null: remove it. */
+  /** Omitted or null: keep the stored recipe, unless `removeGitHub` is set. */
   github: Schema.optional(Schema.NullOr(ScheduledTaskGitHubRecipe)),
+  /** True: remove the stored recipe, whatever `github` holds. */
+  removeGitHub: Schema.optional(Schema.Boolean),
   createdBy: Schema.optional(OrchestrationV2Actor),
   creationSource: Schema.optional(OrchestrationV2CreationSource),
 });

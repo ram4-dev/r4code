@@ -1868,7 +1868,11 @@ function ScheduledTaskEditorForm({
         : offersThreadModes
           ? { threadMode: draft.threadMode }
           : {}),
-      ...(github.recipe === undefined ? {} : { github: github.recipe }),
+      ...(github.recipe === null
+        ? { removeGitHub: true }
+        : github.recipe === undefined
+          ? {}
+          : { github: github.recipe }),
       workspaceStrategy,
       modelSelection: selection,
       // Tasks have no mode picker; a mode above the administrator's ceiling would fail every run.

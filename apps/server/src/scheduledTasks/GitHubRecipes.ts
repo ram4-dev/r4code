@@ -149,12 +149,13 @@ export const make = Effect.fn("GitHubRecipes.make")(function* (deps: {
     version: GitHubPullRequestVersion,
   ) {
     const at = yield* now;
+    // The `fork` column holds whether the head is untrusted, which a bot's head is too.
     const rows = yield* sql<{ task_id: string }>`
       INSERT INTO scheduled_task_github_versions (task_id, version_key, delivery_id, installation,
         github_delivery, repository, number, head_sha, fork, state, created_at, updated_at)
       VALUES (${taskId}, ${versionKey(version)}, ${deliveryId}, ${version.installation},
         ${version.githubDelivery}, ${version.repository}, ${version.number}, ${version.headSha},
-        ${version.fork ? 1 : 0}, 'queued', ${at}, ${at})
+        ${version.untrusted ? 1 : 0}, 'queued', ${at}, ${at})
       ON CONFLICT (task_id, version_key) DO NOTHING
       RETURNING task_id
     `;
@@ -178,8 +179,12 @@ export const make = Effect.fn("GitHubRecipes.make")(function* (deps: {
       repository: row.repository,
       number: row.number,
       headSha: row.head_sha,
-      fork: row.fork === 1,
+      untrusted: row.fork === 1,
     };
+    // A restart found the run already launched: its context is in the thread, so nothing is read.
+    if (row.state !== "queued") {
+      return { context: null, untrusted: version.untrusted, readError: null, skip: null };
+    }
     const read = !recipe.permissions.readPullRequest
       ? { pullRequest: null, readError: null, retryable: false }
       : api === null
@@ -199,20 +204,21 @@ export const make = Effect.fn("GitHubRecipes.make")(function* (deps: {
     // A passing failure leaves the version unclaimed, so GitHub's redelivery can try it again.
     if (read.readError !== null && read.retryable) {
       const skip = `${read.readError} Redeliver the event from GitHub to try again.`;
-      return { context: null, fork: version.fork, readError: null, skip };
+      yield* deps.reportFailure(task.id, skip);
+      return { context: null, untrusted: version.untrusted, readError: null, skip };
     }
     // A review without the pull request in front of it is no review, so the version fails instead.
     if (read.readError !== null)
-      return { context: null, fork: version.fork, readError: read.readError, skip: null };
+      return { context: null, untrusted: version.untrusted, readError: read.readError, skip: null };
     // GitHub serves the head as it is now, so a version a later push replaced is not reviewed.
     if (read.pullRequest !== null && read.pullRequest.headSha !== row.head_sha) {
       const skip = `The pull request moved on to ${read.pullRequest.headSha.slice(0, 7)} before this commit was reviewed.`;
       yield* finish(deliveryId, ["queued"], "superseded", { error: skip });
-      return { context: null, fork: version.fork, readError: null, skip };
+      return { context: null, untrusted: version.untrusted, readError: null, skip };
     }
     return {
       context: recipeContext({ recipe, version, pullRequest: read.pullRequest, budget }),
-      fork: version.fork,
+      untrusted: version.untrusted,
       readError: null,
       skip: null,
     };
@@ -241,14 +247,29 @@ export const make = Effect.fn("GitHubRecipes.make")(function* (deps: {
     return moved.length > 0;
   });
 
-  const startIssue = (row: VersionRow, from: ReadonlyArray<string>, error: string) => {
+  const startIssue = Effect.fn("GitHubRecipes.startIssue")(function* (
+    row: VersionRow,
+    from: ReadonlyArray<string>,
+    error: string,
+  ) {
+    // The issue says only what is safe to publish; the raw error stays in this log and the task.
+    yield* Effect.logWarning("A GitHub recipe review failed", {
+      taskId: row.task_id,
+      version: row.version_key,
+      error,
+    });
     const issue = failureIssue({
       version: { repository: row.repository, number: row.number, headSha: row.head_sha },
       error,
       marker: effectMarker("issue", row.task_id, row.version_key),
     });
-    return startEffect(row, from, { kind: "issue", title: issue.title, body: issue.body }, error);
-  };
+    return yield* startEffect(
+      row,
+      from,
+      { kind: "issue", title: issue.title, body: issue.body },
+      error,
+    );
+  });
 
   /** One attempt at the row's effect; true when the row moved on to another effect to publish. */
   const publishOnce = Effect.fn("GitHubRecipes.publishOnce")(function* (deliveryId: string) {
@@ -362,7 +383,7 @@ export const make = Effect.fn("GitHubRecipes.make")(function* (deps: {
       return;
     }
     if (outcome._tag === "replied") {
-      // A fork's author can steer the run, so its reply is never published without the owner.
+      // An untrusted author can steer the run, so its reply is never published without the owner.
       if (!recipe.permissions.publishReview || row.fork === 1) {
         yield* finish(deliveryId, from, "kept", {});
         return;

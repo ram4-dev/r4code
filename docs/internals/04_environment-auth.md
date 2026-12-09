@@ -56,9 +56,14 @@ model.
 - **GitHub recipes publish as the server, never as the agent.** A webhook task with a `github`
   recipe ([GitHubRecipes.ts](../../apps/server/src/scheduledTasks/GitHubRecipes.ts)) reads the
   pull request and publishes its review or failure issue with the server's own GitHub credential,
-  after the run ends; the run never holds it. A head from a fork, or one whose origin is unknown,
-  runs in plan mode with every command needing approval, and its reply is kept in the thread
-  rather than published, since the fork's author can steer it. The recipe's own modes live in
+  after the run ends; the credential is never put in the prompt or the run's environment. That is
+  not isolation: a run allowed to execute commands is the same OS user and could read the sign-in
+  (`gh auth token`), so the guarantee rests on who may steer the run. A head from a fork, a pull
+  request a bot opened (its text is often a third party's), or one whose origin is unknown runs in
+  plan mode with every command needing approval, and its reply is kept in the thread rather than
+  published. Wrapper-shaped tags in the pull request's text are escaped so it cannot close
+  `<github-pull-request>`, and failure issues publish a redacted error, since the repository may
+  be public. The recipe's own modes live in
   `github_json`; the mode columns hold the restricted ones, so a server without recipes runs those
   deliveries only with approvals. A run that carries a project member's
   words (`requestedByMemberId`) is withheld, since publishing it would speak for the owner. Only the

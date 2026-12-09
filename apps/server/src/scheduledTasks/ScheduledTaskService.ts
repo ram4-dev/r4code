@@ -1256,7 +1256,7 @@ export const layer = Layer.effect(
                 .pipe(
                   Effect.orElseSucceed(() => ({
                     context: null,
-                    fork: true,
+                    untrusted: true,
                     readError: "The pull request could not be prepared for review.",
                     skip: null,
                   })),
@@ -1290,7 +1290,7 @@ export const layer = Layer.effect(
         const commandId = CommandId.make(`scheduled-task:${fireKey}`);
         const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
         const untrustedHead =
-          webhook !== undefined && active.github !== undefined && recipeRun?.fork !== false;
+          webhook !== undefined && active.github !== undefined && recipeRun?.untrusted !== false;
         const prompt =
           webhook === undefined
             ? active.prompt
@@ -1350,8 +1350,8 @@ export const layer = Layer.effect(
                         title: active.title,
                         titleRenamed: true,
                         modelSelection: active.modelSelection,
-                        // A fork's author is not trusted with this repository: nothing runs
-                        // unless someone approves it, and nothing is edited. Unknown counts as a fork.
+                        // A fork's or a bot's author is not trusted with this repository: nothing
+                        // runs unless someone approves it, and nothing is edited. Unknown counts too.
                         runtimeMode: untrustedHead ? "approval-required" : active.runtimeMode,
                         interactionMode: untrustedHead ? "plan" : active.interactionMode,
                         workspaceStrategy,
@@ -1819,8 +1819,9 @@ export const layer = Layer.effect(
         return yield* taskError(RECIPE_REFUSED, { taskId: id });
       }
       const threadMode = resolveThreadMode(input, existingTask);
+      // JSON carries an explicit undefined as null, so only `removeGitHub` removes the recipe.
       const github =
-        input.github === undefined ? existingTask?.github : (input.github ?? undefined);
+        input.removeGitHub === true ? undefined : (input.github ?? existingTask?.github);
       if (github !== undefined) {
         const signature = input.schedule.type === "webhook" ? input.schedule.signature : null;
         if (

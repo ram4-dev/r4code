@@ -52,6 +52,7 @@ import {
   ProjectFaviconPickerDialog,
 } from "./ProjectFaviconPickerDialog";
 import { ProjectActionsSettings } from "./ProjectActionsSettings";
+import { ProjectDefaultHostSetting } from "./ProjectDefaultHostSetting";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ProjectRepositoriesSettings } from "./ProjectRepositoriesSettings";
 import { ProjectWorktreeLayoutSettings } from "./ProjectWorktreeLayoutSettings";
@@ -593,6 +594,10 @@ function ProjectDetail({
                 }}
               />
             }
+          />
+          <ProjectDefaultHostSetting
+            projectKey={group.projectKey}
+            memberEnvironmentIds={[...new Set(allMembers.map((member) => member.environmentId))]}
           />
           <SettingsRow
             title={gt`Project icon`}

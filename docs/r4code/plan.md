@@ -87,6 +87,8 @@ D1 se cerró sin ensayo con cuenta por decisión del dueño. La [decisión de ca
 - [ ] Extender selección y reconexión de entorno en client-runtime y Settings. Reusar el servicio de usuario y pairing. Repositorio, worktrees, dependencias y proveedor deben existir en el host. El usuario puede cambiar o quitar el predeterminado.
 - [ ] Iniciar trabajo, suspender físicamente el cliente Mac y observar avance desde otro dispositivo. Reiniciar el host por separado y documentar qué workflow reanuda, qué turno necesita intervención y cómo se muestra. Medir tiempo de reconexión hasta el estado vigente. [Servicio actual](../user/background-service.md)
 
+Estado: la preferencia vive en la configuración del cliente (`projectDefaultEnvironments`, por clave lógica de proyecto) y se edita en Settings → Projects → Default machine ([guía](../user/project-settings.md#default-machine)). El host desconectado conserva la selección. Resumen de reanudación tras reiniciar el host en [Servicio actual](../user/background-service.md#after-the-host-restarts). Pendiente del dueño, sólo con hardware: suspensión física de la Mac con un segundo dispositivo físico observando.
+
 ### A1 · Identidades y permisos
 
 - [ ] Extender contratos, auth, persistencia y política del servidor. Mantener el acceso del dueño para proyectos previos. Administrar miembros y roles en Settings. Revocar capacidades en RPC, MCP, suscripciones y entrega diferida.

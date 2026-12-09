@@ -240,6 +240,34 @@ describe("buildProjectGroups", () => {
     expect(resolveGroupDefaultProject(archivedTool, all, settings("separate")).id).toBe("old-tool");
   });
 
+  it("hosts a project's group on its stored default environment and keeps it while unreachable", () => {
+    const remoteEnvironmentId = EnvironmentId.make("remote");
+    const local = makeProject("workspace", "/work/workspace");
+    const remote = makeProject("remote-workspace", "/srv/workspace", {
+      environmentId: remoteEnvironmentId,
+      repositoryIdentity: { ...repositoryIdentity, rootPath: "/srv/workspace" },
+    });
+    const groupKey = buildProjectGroups({
+      projects: [local, remote],
+      settings: settings("repository"),
+    })[0]!.key;
+    const representativeOf = (
+      projectDefaultEnvironments: Record<string, string> | undefined,
+      preferredEnvironmentId: EnvironmentId | null = environmentId,
+    ) =>
+      buildProjectGroups({
+        projects: [local, remote],
+        settings: { ...settings("repository"), projectDefaultEnvironments },
+        preferredEnvironmentId,
+      })[0]?.representative.id;
+
+    expect(representativeOf(undefined)).toBe("workspace");
+    expect(representativeOf({ [groupKey]: remoteEnvironmentId })).toBe("remote-workspace");
+    expect(representativeOf({ [groupKey]: environmentId }, remoteEnvironmentId)).toBe("workspace");
+    expect(representativeOf({ other: remoteEnvironmentId })).toBe("workspace");
+    expect(representativeOf({ [groupKey]: "unpaired-host" })).toBe("workspace");
+  });
+
   it("keeps a fork apart from its upstream checkout and labels it by its own remote", () => {
     const fork = makeProject("fork", "/work/t3code-fork", {
       repositoryIdentity: {

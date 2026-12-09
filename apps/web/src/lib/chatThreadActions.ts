@@ -16,6 +16,7 @@ type ComposerModelSelectionState = Pick<
 interface ThreadContextLike {
   environmentId: EnvironmentId;
   projectId: ProjectId;
+  environmentSelection?: "auto" | "manual" | undefined;
 }
 
 interface NewThreadHandler {
@@ -35,6 +36,8 @@ export interface ChatThreadActionContext {
   readonly activeThread: ThreadContextLike | undefined;
   readonly defaultProjectRef: ScopedProjectRef | null;
   readonly handleNewThread: NewThreadHandler;
+  /** Moves a project ref to the project's default machine, when it has one. */
+  readonly redirectToDefaultEnvironment?: (projectRef: ScopedProjectRef) => ScopedProjectRef;
 }
 
 export function resolveNewDraftStartFromOrigin(input: {
@@ -89,14 +92,20 @@ export function draftModelSelectionApplies(
 export function resolveThreadActionProjectRef(
   context: ChatThreadActionContext,
 ): ScopedProjectRef | null {
+  const redirect = context.redirectToDefaultEnvironment ?? ((projectRef) => projectRef);
   if (context.activeThread) {
-    return scopeProjectRef(context.activeThread.environmentId, context.activeThread.projectId);
+    return redirect(
+      scopeProjectRef(context.activeThread.environmentId, context.activeThread.projectId),
+    );
   }
   if (context.activeDraftThread) {
-    return scopeProjectRef(
+    const draftRef = scopeProjectRef(
       context.activeDraftThread.environmentId,
       context.activeDraftThread.projectId,
     );
+    return context.activeDraftThread.environmentSelection === "manual"
+      ? draftRef
+      : redirect(draftRef);
   }
   return context.defaultProjectRef;
 }

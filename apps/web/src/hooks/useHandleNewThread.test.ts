@@ -242,6 +242,7 @@ vi.mock("../lib/utils", () => ({
 vi.mock("@t3tools/client-runtime/state/project-grouping", () => ({
   deriveLogicalProjectKeyFromSettings: () => "remote-project",
   getProjectOrderKey: () => "remote-project",
+  resolveGroupDefaultProject: (project: unknown) => project,
   selectProjectGroupingSettings: () => ({}),
 }));
 vi.mock("../state/entities", () => {
@@ -279,7 +280,12 @@ vi.mock("../uiStateStore", () => ({
 vi.mock("./useSettings", () => ({ getClientSettings: () => ({}) }));
 
 import { readPendingWorkspaceDefault } from "../lib/draftWorkspaceDefaults";
-import { resolveDefaultProjectRef, useNewThreadHandler } from "./useHandleNewThread";
+import { resolveThreadActionProjectRef } from "../lib/chatThreadActions";
+import {
+  redirectToDefaultEnvironment,
+  resolveDefaultProjectRef,
+  useNewThreadHandler,
+} from "./useHandleNewThread";
 
 describe.each([
   ["new", null],
@@ -375,5 +381,107 @@ describe("default project selection", () => {
         "last-used:project",
       ),
     ).toEqual({ environmentId: "first", projectId: "project" });
+  });
+
+  it("opens the project's stored default environment and keeps the last-used rule without one", () => {
+    const projects = ["first", "default-host"].map((environmentId) => ({
+      id: "project" as ProjectId,
+      environmentId: environmentId as EnvironmentId,
+      workspaceRoot: `/${environmentId}`,
+      title: environmentId,
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: "2026-11-09T00:00:00.000Z",
+      updatedAt: "2026-11-09T00:00:00.000Z",
+    }));
+    const grouping = (projectDefaultEnvironments?: Record<string, string>) => ({
+      sidebarProjectGroupingMode: "repository" as const,
+      sidebarProjectGroupingOverrides: {},
+      projectDefaultEnvironments,
+    });
+    const resolve = (projectDefaultEnvironments?: Record<string, string>) =>
+      resolveDefaultProjectRef(projects, [], null, true, grouping(projectDefaultEnvironments));
+
+    expect(resolve()).toEqual({ environmentId: "first", projectId: "project" });
+    expect(resolve({ "remote-project": "default-host" })).toEqual({
+      environmentId: "default-host",
+      projectId: "project",
+    });
+    expect(resolve({ "remote-project": "unpaired-host" })).toEqual({
+      environmentId: "first",
+      projectId: "project",
+    });
+  });
+
+  it("moves implicit new threads from the current machine to the default one but keeps a manual pick", () => {
+    const projects = ["first", "default-host"].map((environmentId) => ({
+      id: "project" as ProjectId,
+      environmentId: environmentId as EnvironmentId,
+      workspaceRoot: `/${environmentId}`,
+      title: environmentId,
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: "2026-11-09T00:00:00.000Z",
+      updatedAt: "2026-11-09T00:00:00.000Z",
+    }));
+    const settings = {
+      sidebarProjectGroupingMode: "repository" as const,
+      sidebarProjectGroupingOverrides: {},
+      projectDefaultEnvironments: { "remote-project": "default-host" },
+    };
+    const onFirst = { environmentId: "first" as EnvironmentId, projectId: "project" as ProjectId };
+    const onDefault = { ...onFirst, environmentId: "default-host" as EnvironmentId };
+    const redirect = (ref: typeof onFirst) => redirectToDefaultEnvironment(ref, projects, settings);
+    const context = {
+      defaultProjectRef: null,
+      handleNewThread: async () => undefined,
+      redirectToDefaultEnvironment: redirect,
+    };
+
+    expect(redirect(onFirst)).toEqual(onDefault);
+    expect(redirect(onDefault)).toEqual(onDefault);
+    expect(
+      redirectToDefaultEnvironment(onFirst, projects, {
+        ...settings,
+        projectDefaultEnvironments: {},
+      }),
+    ).toEqual(onFirst);
+    expect(
+      resolveThreadActionProjectRef({ ...context, activeThread: onFirst, activeDraftThread: null }),
+    ).toEqual(onDefault);
+    expect(
+      resolveThreadActionProjectRef({
+        ...context,
+        activeThread: undefined,
+        activeDraftThread: { ...onFirst, environmentSelection: "auto" },
+      }),
+    ).toEqual(onDefault);
+    expect(
+      resolveThreadActionProjectRef({
+        ...context,
+        activeThread: undefined,
+        activeDraftThread: { ...onFirst, environmentSelection: "manual" },
+      }),
+    ).toEqual(onFirst);
+  });
+
+  it("applies the default machine to the last used project too", () => {
+    const projects = ["first", "default-host"].map((environmentId) => ({
+      id: "project" as ProjectId,
+      environmentId: environmentId as EnvironmentId,
+      workspaceRoot: `/${environmentId}`,
+      title: environmentId,
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: "2026-11-09T00:00:00.000Z",
+      updatedAt: "2026-11-09T00:00:00.000Z",
+    }));
+    expect(
+      resolveDefaultProjectRef(projects, [], "first:project", true, {
+        sidebarProjectGroupingMode: "repository",
+        sidebarProjectGroupingOverrides: {},
+        projectDefaultEnvironments: { "remote-project": "default-host" },
+      }),
+    ).toEqual({ environmentId: "default-host", projectId: "project" });
   });
 });

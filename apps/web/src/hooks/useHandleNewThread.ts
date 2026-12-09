@@ -433,6 +433,39 @@ export function createNewThreadHandler(router: AnyRouter) {
   };
 }
 
+function projectOnDefaultEnvironment(
+  project: EnvironmentProject,
+  projects: ReadonlyArray<EnvironmentProject>,
+  settings: ProjectGroupingSettings,
+) {
+  const groupKey = deriveLogicalProjectKeyFromSettings(project, settings);
+  const defaultEnvironmentId = settings.projectDefaultEnvironments?.[groupKey];
+  if (!defaultEnvironmentId || project.environmentId === defaultEnvironmentId) return undefined;
+  return projects.find(
+    (candidate) =>
+      candidate.environmentId === defaultEnvironmentId &&
+      deriveLogicalProjectKeyFromSettings(candidate, settings) === groupKey,
+  );
+}
+
+/** Where an implicit new thread in `projectRef`'s project starts: its default machine, when it has one. */
+export function redirectToDefaultEnvironment(
+  projectRef: ScopedProjectRef,
+  projects: ReadonlyArray<EnvironmentProject>,
+  settings: ProjectGroupingSettings,
+): ScopedProjectRef {
+  const project = projects.find(
+    (candidate) =>
+      candidate.environmentId === projectRef.environmentId && candidate.id === projectRef.projectId,
+  );
+  if (!project) return projectRef;
+  const liveProjects = projects.filter((candidate) => candidate.archivedAt == null);
+  const onDefault = projectOnDefaultEnvironment(project, liveProjects, settings);
+  if (!onDefault) return projectRef;
+  const root = resolveGroupDefaultProject(onDefault, liveProjects, settings);
+  return scopeProjectRef(root.environmentId, root.id);
+}
+
 export function resolveDefaultProjectRef(
   projects: ReadonlyArray<EnvironmentProject>,
   projectOrder: readonly string[],
@@ -445,7 +478,12 @@ export function resolveDefaultProjectRef(
       project.archivedAt == null &&
       scopedProjectKey(scopeProjectRef(project.environmentId, project.id)) === lastUsedProjectKey,
   );
-  if (lastUsed) return scopeProjectRef(lastUsed.environmentId, lastUsed.id);
+  if (lastUsed) {
+    const lastUsedRef = scopeProjectRef(lastUsed.environmentId, lastUsed.id);
+    return groupingSettings
+      ? redirectToDefaultEnvironment(lastUsedRef, projects, groupingSettings)
+      : lastUsedRef;
+  }
   if (!fallbackReady) return null;
   const liveProjects = projects.filter((project) => project.archivedAt == null);
   const [firstProject] = orderItemsByPreferredIds({
@@ -459,7 +497,11 @@ export function resolveDefaultProjectRef(
   });
   if (!firstProject) return null;
   const defaultProject = groupingSettings
-    ? resolveGroupDefaultProject(firstProject, liveProjects, groupingSettings)
+    ? resolveGroupDefaultProject(
+        projectOnDefaultEnvironment(firstProject, liveProjects, groupingSettings) ?? firstProject,
+        liveProjects,
+        groupingSettings,
+      )
     : firstProject;
   return scopeProjectRef(defaultProject.environmentId, defaultProject.id);
 }
@@ -497,10 +539,14 @@ export function useHandleNewThread() {
     groupingSettings,
   );
 
+  const redirectToDefault = (projectRef: ScopedProjectRef) =>
+    redirectToDefaultEnvironment(projectRef, projects, groupingSettings);
+
   return {
     activeDraftThread,
     activeThread,
     defaultProjectRef,
+    redirectToDefaultEnvironment: redirectToDefault,
     defaultProjectFallbackReady,
     handleNewThread,
     routeDraftId,

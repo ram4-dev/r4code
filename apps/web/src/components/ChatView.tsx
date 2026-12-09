@@ -260,7 +260,7 @@ import {
 } from "../hooks/useSettings";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { usePanelAnimationSettings, usePanelPresence } from "../panelAnimations";
-import { useNewThreadHandler } from "../hooks/useHandleNewThread";
+import { redirectToDefaultEnvironment, useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useWorktreeRepositoryChoices } from "../hooks/useWorktreeRepositoryChoices";
 import { useRememberedWorktreeRepositories } from "../worktreeRepositoryChoiceStore";
 import { useOpenPanelPullRequestUrl } from "../hooks/useOpenPanelPullRequestUrl";
@@ -308,6 +308,7 @@ import {
   usePrimaryEnvironment,
 } from "../state/environments";
 import {
+  readProjects,
   resolveThreadDetailRef,
   useEnvironmentSupportsServerBrowser,
   useProject,
@@ -1366,7 +1367,16 @@ export default function ChatView(props: ChatViewProps) {
       ? draftFallback.selection
       : activeProjectSettings.settings.defaultModelSelection;
   const handleNewThreadInActiveProject = () => {
-    startNewThreadForProject(activeProjectRef, handleNewThread);
+    startNewThreadForProject(
+      activeProjectRef !== null && draftThread?.environmentSelection !== "manual"
+        ? redirectToDefaultEnvironment(
+            activeProjectRef,
+            readProjects(),
+            selectProjectGroupingSettings(settings),
+          )
+        : activeProjectRef,
+      handleNewThread,
+    );
   };
   const handleNewThreadInActiveProjectStable = useStableCallback(handleNewThreadInActiveProject);
   const projectGroupingSettings = selectProjectGroupingSettings(settings);
@@ -1534,12 +1544,23 @@ export default function ChatView(props: ChatViewProps) {
     loadBalancingEnabled: settings.loadBalancingEnabled,
     loadBalancingWeights: settings.loadBalancingWeights,
   }));
+  const projectDefaultEnvironmentId = activeDraftLogicalProjectKey
+    ? settings.projectDefaultEnvironments?.[activeDraftLogicalProjectKey]
+    : undefined;
+  // A project default decides the machine until the user explicitly asks for auto balancing.
+  const defersToProjectDefault =
+    projectDefaultEnvironmentId !== undefined &&
+    draftThread?.environmentSelection !== "auto" &&
+    logicalProjectEnvironments.some(
+      (candidate) => candidate.environmentId === projectDefaultEnvironmentId,
+    );
   const automaticEnvironment = Boolean(
     clientSettingsHydrated &&
     draftId &&
     !envLocked &&
     canAutoBalanceEnvironments &&
     loadBalancingSettings.loadBalancingEnabled &&
+    !defersToProjectDefault &&
     draftThread?.environmentSelection !== "manual" &&
     (!composerHasAttachments || Boolean(draftThread?.loadBalancedEnvironmentId)) &&
     (!draftThread?.branch || draftThread.environmentSelection === "auto") &&

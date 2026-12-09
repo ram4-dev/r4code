@@ -2225,7 +2225,8 @@ export const layerWsRpc = (
         [WS_METHODS.projectBoardRead]: (input) => projectBoard.read(input),
         [WS_METHODS.projectBoardPost]: (input) =>
           Effect.map(projectBoard.post(boardAuthor, input), (post) => ({ post })),
-        [WS_METHODS.projectBoardParticipants]: (input) => projectBoard.participants(input),
+        [WS_METHODS.projectBoardParticipants]: (input) =>
+          projectBoard.participants(boardAuthor, input),
         [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
           Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": command.commandId,

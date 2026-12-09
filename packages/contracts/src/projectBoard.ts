@@ -90,7 +90,7 @@ export const BoardPost = Schema.Struct({
   author: BoardParticipantId,
   authorName: TrimmedNonEmptyString,
   text: Schema.String,
-  createdAt: Schema.DateTimeUtc,
+  createdAt: Schema.DateTimeUtcFromString,
   hop: NonNegativeInt,
   deliveries: Schema.Array(BoardDelivery),
 });
@@ -155,6 +155,8 @@ export type BoardParticipantsInput = typeof BoardParticipantsInput.Type;
 
 export const BoardParticipantsResult = Schema.Struct({
   participants: Schema.Array(BoardParticipant),
+  /** Whether the caller may post here; a project's viewers only read. */
+  mayPost: Schema.Boolean,
 });
 export type BoardParticipantsResult = typeof BoardParticipantsResult.Type;
 

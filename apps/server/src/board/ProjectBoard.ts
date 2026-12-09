@@ -68,6 +68,7 @@ export class ProjectBoard extends Context.Service<
       input: BoardSubscribeInput,
     ) => Stream.Stream<BoardStreamItem, ProjectBoardError>;
     readonly participants: (
+      caller: BoardAuthor,
       input: BoardParticipantsInput,
     ) => Effect.Effect<BoardParticipantsResult, ProjectBoardError>;
     /** Sends every wake left pending, as after a restart. */
@@ -166,7 +167,7 @@ export const make = Effect.gen(function* () {
 
   const participants: ProjectBoard["Service"]["participants"] = Effect.fn(
     "ProjectBoard.participants",
-  )(function* (input) {
+  )(function* (caller, input) {
     const all = yield* allParticipants(input.projectId);
     const query = input.query?.trim().toLowerCase().replace(/^@/, "") ?? "";
     const matching =
@@ -176,7 +177,19 @@ export const make = Effect.gen(function* () {
             (participant) =>
               participant.handle.includes(query) || participant.name.toLowerCase().includes(query),
           );
-    return { participants: matching.slice(0, input.limit ?? PARTICIPANTS_DEFAULT_LIMIT) };
+    return {
+      participants: matching.slice(0, input.limit ?? PARTICIPANTS_DEFAULT_LIMIT),
+      mayPost: yield* callerMayPost(caller, input.projectId),
+    };
+  });
+
+  /** Mirrors the RPC gate, which lets a member post only where they edit. */
+  const callerMayPost = Effect.fnUntraced(function* (caller: BoardAuthor, projectId: ProjectId) {
+    if (caller.kind !== "member") return true;
+    const entry = Option.isNone(grants)
+      ? Option.none()
+      : yield* grants.value.member(caller.memberId);
+    return Option.isSome(entry) && memberRoleAllows(entry.value.roles.get(projectId), "editor");
   });
 
   const authorIdentity = Effect.fnUntraced(function* (author: BoardAuthor, projectId: ProjectId) {
@@ -325,29 +338,36 @@ export const make = Effect.gen(function* () {
                 ? "held"
                 : "pending",
       }));
-      const stored = yield* repository
-        .insert({
-          postId: `board-post:${yield* random.uuidV4()}` as BoardPostId,
-          projectId: input.projectId,
-          clientPostId: input.clientPostId,
-          author: identity.id,
-          authorName: identity.name,
-          text: input.text,
-          hop: chain.hop,
-          requestedByMemberId: chain.requestedByMemberId,
-          createdAt: DateTime.formatIso(yield* DateTime.now),
-          deliveries,
-        })
-        .pipe(Effect.mapError(failed));
-      if (stored.created) {
-        yield* publish(stored.post);
-        if (stored.post.deliveries.some((delivery) => delivery.status === "pending")) {
-          yield* deliver(stored.post.postId).pipe(
-            Effect.ignoreCause({ log: true }),
-            Effect.forkIn(scope),
-          );
-        }
-      }
+      // A client that disconnects mid-post must not strand a stored post's wakes as pending.
+      const stored = yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          const stored = yield* repository
+            .insert({
+              postId: `board-post:${yield* random.uuidV4()}` as BoardPostId,
+              projectId: input.projectId,
+              clientPostId: input.clientPostId,
+              author: identity.id,
+              authorName: identity.name,
+              text: input.text,
+              hop: chain.hop,
+              requestedByMemberId: chain.requestedByMemberId,
+              createdAt: DateTime.formatIso(yield* DateTime.now),
+              deliveries,
+            })
+            .pipe(Effect.mapError(failed));
+          if (stored.created) {
+            yield* publish(stored.post);
+            if (stored.post.deliveries.some((delivery) => delivery.status === "pending")) {
+              yield* deliver(stored.post.postId).pipe(
+                Effect.ignoreCause({ log: true }),
+                Effect.interruptible,
+                Effect.forkIn(scope),
+              );
+            }
+          }
+          return stored;
+        }),
+      );
       return toWire(stored.post);
     },
   );

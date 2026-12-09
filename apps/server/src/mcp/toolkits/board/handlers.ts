@@ -39,6 +39,13 @@ const boardProject = Effect.fn("mcp.board.project")(function* (projectId: Projec
   });
 });
 
+const boardCaller = (
+  scope: McpInvocationContext.McpInvocationContext["Service"],
+): ProjectBoard.BoardAuthor =>
+  scope.thread === undefined
+    ? { kind: "owner" }
+    : { kind: "agent", threadId: scope.thread.threadId };
+
 const handlers = {
   t3_board_read: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
@@ -54,9 +61,10 @@ const handlers = {
   ),
   t3_board_participants: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
       const board = yield* ProjectBoard.ProjectBoard;
       return yield* board
-        .participants({
+        .participants(boardCaller(scope), {
           projectId: yield* boardProject(input.projectId),
           ...(input.query === undefined ? {} : { query: input.query }),
         })
@@ -75,12 +83,8 @@ const handlers = {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const board = yield* ProjectBoard.ProjectBoard;
         const random = yield* SecureRandom.SecureRandom;
-        const author: ProjectBoard.BoardAuthor =
-          scope.thread === undefined
-            ? { kind: "owner" }
-            : { kind: "agent", threadId: scope.thread.threadId };
         const post = yield* board
-          .post(author, {
+          .post(boardCaller(scope), {
             projectId: yield* boardProject(input.projectId),
             clientPostId: input.clientRequestId ?? (yield* random.uuidV4()),
             text: input.text,

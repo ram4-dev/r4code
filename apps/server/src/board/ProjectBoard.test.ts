@@ -240,7 +240,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         .post({ kind: "owner" }, postInput("x-1", "hi", [boardThreadParticipantId(outsider)]))
         .pipe(Effect.flip);
       expect(error.reason).toBe("unknown_participant");
-      const participants = yield* board.participants({ projectId: projectB });
+      const participants = yield* board.participants({ kind: "owner" }, { projectId: projectB });
       expect(participants.participants.map((participant) => participant.id)).toEqual([
         BOARD_OWNER_PARTICIPANT_ID,
         boardThreadParticipantId(outsider),

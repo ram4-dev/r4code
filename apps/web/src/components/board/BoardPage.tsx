@@ -19,6 +19,7 @@ import {
 } from "@t3tools/contracts";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useAtomValue } from "@effect/atom-react";
+import * as DateTime from "effect/DateTime";
 import { T, useGT, Var } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent } from "react";
 
@@ -147,7 +148,10 @@ function BoardFeedView(props: {
   const feed = useEnvironmentQuery(projectBoardEnvironment.feed(target));
   const participantsQuery = useEnvironmentQuery(projectBoardEnvironment.participants(target));
   const participants = participantsQuery.data?.participants ?? [];
-  const mayPost = useAtomValue(projectBoardEnvironment.post.permissionAtom(props.environmentId));
+  const sessionMayPost = useAtomValue(
+    projectBoardEnvironment.post.permissionAtom(props.environmentId),
+  );
+  const mayPost = sessionMayPost && participantsQuery.data?.mayPost !== false;
   const post = useAtomCommand(projectBoardEnvironment.post, { reportFailure: false });
   const readOlder = useAtomCommand(projectBoardEnvironment.readOlder, { reportFailure: false });
   const connected = useConnectedEnvironmentIds().includes(props.environmentId);
@@ -223,7 +227,8 @@ function BoardFeedView(props: {
 
   return (
     <>
-      <ScrollArea className="min-h-0 flex-1" observeContent>
+      {/* Reversed so the feed opens at the newest post and stays there as posts arrive. */}
+      <div className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto overscroll-contain scrollbar-gutter-both">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 p-5" aria-live="polite">
           {hasOlder && posts.length > 0 ? (
             <Button
@@ -274,7 +279,7 @@ function BoardFeedView(props: {
             </p>
           ) : null}
         </div>
-      </ScrollArea>
+      </div>
       <BoardComposer participants={participants} disabled={!mayPost} onSubmit={submit} />
     </>
   );
@@ -302,8 +307,11 @@ function BoardPostRow(props: { readonly post: BoardPost }) {
     <article className="rounded-md border p-3 text-sm">
       <header className="flex items-baseline gap-2">
         <span className="font-medium">{post.authorName}</span>
-        <time className="text-xs text-muted-foreground" dateTime={post.createdAt.toString()}>
-          {formatShortTimestamp(post.createdAt.toString(), timestampFormat)}
+        <time
+          className="text-xs text-muted-foreground"
+          dateTime={DateTime.formatIso(post.createdAt)}
+        >
+          {formatShortTimestamp(DateTime.formatIso(post.createdAt), timestampFormat)}
         </time>
       </header>
       <p className="mt-1 whitespace-pre-wrap break-words">{post.text}</p>
@@ -352,10 +360,15 @@ function BoardComposer(props: {
     if (mention === undefined) return;
     const next = `${text.slice(0, mention.start)}@${participant.handle} ${text.slice(cursor)}`;
     const at = mention.start + participant.handle.length + 2;
+    // Set the caret now, not after a frame, so keys typed right after the pick land after it.
+    const input = inputRef.current;
+    if (input !== null) {
+      input.value = next;
+      input.setSelectionRange(at, at);
+    }
     setText(next);
     setCursor(at);
     setHighlighted(0);
-    requestAnimationFrame(() => inputRef.current?.setSelectionRange(at, at));
   };
 
   const submit = () => {

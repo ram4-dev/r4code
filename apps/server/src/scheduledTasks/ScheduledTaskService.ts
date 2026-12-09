@@ -1199,6 +1199,19 @@ export const layer = Layer.effect(
                     : null;
           if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
         }
+        const recipeRun =
+          webhook === undefined || active.github === undefined
+            ? null
+            : yield* githubRecipes
+                .prepare(
+                  active,
+                  webhook.deliveryId,
+                  PROVIDER_SEND_TURN_MAX_INPUT_CHARS - webhook.prompt.length - 2,
+                )
+                .pipe(Effect.orElseSucceed(() => null));
+        if (recipeRun?.superseded != null) {
+          return yield* new WebhookDeliverySkipped({ reason: recipeRun.superseded });
+        }
 
         if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
         else
@@ -1224,16 +1237,6 @@ export const layer = Layer.effect(
             : `${active.id}:webhook:${webhook.deliveryId}`;
         const commandId = CommandId.make(`scheduled-task:${fireKey}`);
         const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
-        const recipeRun =
-          webhook === undefined || active.github === undefined
-            ? null
-            : yield* githubRecipes
-                .prepare(
-                  active,
-                  webhook.deliveryId,
-                  PROVIDER_SEND_TURN_MAX_INPUT_CHARS - webhook.prompt.length - 2,
-                )
-                .pipe(Effect.orElseSucceed(() => null));
         const untrustedHead =
           webhook !== undefined && active.github !== undefined && recipeRun?.fork !== false;
         const prompt =
@@ -1335,6 +1338,9 @@ export const layer = Layer.effect(
         // files, and the transaction holds SQLite's writer lock.
         const origin = yield* readWebhookOrigin;
         const record = Effect.gen(function* () {
+          if (webhook !== undefined && active.github !== undefined && threadId !== null) {
+            yield* githubRecipes.markDispatched(webhook.deliveryId, threadId);
+          }
           const [row] = yield* getRows(task.id);
           const current = row === undefined ? null : yield* decodeRow(row, origin);
           const scheduleSource = current ?? task;

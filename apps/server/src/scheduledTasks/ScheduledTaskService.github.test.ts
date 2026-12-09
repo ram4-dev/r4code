@@ -8,6 +8,7 @@ import {
   type ReviewRecipeApi,
   ReviewRecipeError,
 } from "@t3tools/source-control-core/server/driver";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -16,6 +17,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -391,6 +393,42 @@ it.effect("opens the issue for a version whose delivery could not run", () =>
         assert.equal(outcomeOf(yield* service.triggerWebhook(huge)), "duplicate");
       }),
     );
+  }),
+);
+
+it.effect("skips a commit that a later push replaced before it ran", () =>
+  Effect.gen(function* () {
+    const github = yield* makeGitHub;
+    const released = yield* Deferred.make<void>();
+    const tracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        const end = span.end.bind(span);
+        span.end = (...args) => {
+          end(...args);
+          if (span.name === "ScheduledTaskService.releaseFailedDelivery") {
+            Deferred.doneUnsafe(released, Effect.void);
+          }
+        };
+        return span;
+      },
+    });
+    yield* withService(github, ({ service, launches, sql, dispatch }) =>
+      Effect.gen(function* () {
+        const { task } = yield* service.upsert(yield* recipeInput());
+        const stale = delivery(task, { action: "synchronize", head: NEXT_HEAD, guid: "guid-2" });
+        assert.equal(outcomeOf(yield* service.triggerWebhook(stale)), "accepted");
+        yield* TestClock.adjust("10 seconds");
+        yield* dispatch;
+        yield* Deferred.await(released);
+        assert.equal(yield* Queue.size(launches), 0);
+        assert.deepEqual(yield* sql`SELECT state, outcome FROM scheduled_task_github_versions`, [
+          { state: "done", outcome: "superseded" },
+        ]);
+        assert.equal(outcomeOf(yield* service.triggerWebhook(stale)), "duplicate");
+        assert.deepEqual([github.state.reviews.length, github.state.issues.length], [0, 0]);
+      }),
+    ).pipe(Effect.withTracer(tracer));
   }),
 );
 

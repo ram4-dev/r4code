@@ -194,11 +194,18 @@ export const make = Effect.fn("GitHubRecipes.make")(function* (deps: {
             );
     // A review without the pull request in front of it is no review, so the version fails instead.
     if (read.readError !== null)
-      return { context: null, fork: version.fork, readError: read.readError };
+      return { context: null, fork: version.fork, readError: read.readError, superseded: null };
+    // GitHub serves the head as it is now, so a version a later push replaced is not reviewed.
+    if (read.pullRequest !== null && read.pullRequest.headSha !== row.head_sha) {
+      const superseded = `The pull request moved on to ${read.pullRequest.headSha.slice(0, 7)} before this commit was reviewed.`;
+      yield* finish(deliveryId, ["queued"], "superseded", { error: superseded });
+      return { context: null, fork: version.fork, readError: null, superseded };
+    }
     return {
       context: recipeContext({ recipe, version, pullRequest: read.pullRequest, budget }),
       fork: version.fork,
       readError: null,
+      superseded: null,
     };
   });
 
@@ -422,6 +429,8 @@ export const make = Effect.fn("GitHubRecipes.make")(function* (deps: {
 
   const follow = (deliveryId: string, threadId: ThreadId, taskId: string) =>
     outcomeOf(threadId, webhookRunMessageId(taskId, deliveryId)).pipe(
+      // A run waiting on approvals can outlast one wait.
+      Effect.repeat({ while: (result) => result === null }),
       Effect.flatMap((result) => (result === null ? Effect.void : settle(deliveryId, result))),
       Effect.catchCause((cause) =>
         Effect.logWarning("Could not follow a GitHub recipe run", { cause }),
@@ -430,19 +439,21 @@ export const make = Effect.fn("GitHubRecipes.make")(function* (deps: {
       Effect.asVoid,
     );
 
-  /** The run is in its thread: follow it to the effect it owes. */
-  const dispatched = Effect.fn("GitHubRecipes.dispatched")(function* (
-    taskId: string,
+  /** Inside the run's own record, so a restart never finds the run recorded and its version queued. */
+  const markDispatched = Effect.fn("GitHubRecipes.markDispatched")(function* (
     deliveryId: string,
     threadId: ThreadId,
   ) {
-    const updated = yield* sql<{ delivery_id: string }>`
+    yield* sql`
       UPDATE scheduled_task_github_versions SET state = 'running', thread_id = ${threadId},
         updated_at = ${yield* now}
-      WHERE delivery_id = ${deliveryId} AND state = 'queued' RETURNING delivery_id
+      WHERE delivery_id = ${deliveryId} AND state = 'queued'
     `;
-    if (updated.length > 0) yield* follow(deliveryId, threadId, taskId);
   });
+
+  /** The run is in its thread: follow it to the effect it owes. */
+  const dispatched = (taskId: string, deliveryId: string, threadId: ThreadId) =>
+    follow(deliveryId, threadId, taskId);
 
   const dispatchFailed = (deliveryId: string, error: string) =>
     settle(deliveryId, { _tag: "failed", error });
@@ -486,5 +497,15 @@ export const make = Effect.fn("GitHubRecipes.make")(function* (deps: {
     Effect.asVoid,
   );
 
-  return { claim, release, prepare, dispatched, dispatchFailed, settle, publish, start };
+  return {
+    claim,
+    release,
+    prepare,
+    markDispatched,
+    dispatched,
+    dispatchFailed,
+    settle,
+    publish,
+    start,
+  };
 });

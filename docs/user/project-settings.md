@@ -78,3 +78,18 @@ Choose **On webhook** as a task's schedule to trigger runs from external service
 - **Deduplication & coalescing**: Set a **Duplicate request key** (e.g. `{{headers.delivery-id}}`; ignores repeats for 7 days) or a **Coalesce key** with a 10–3600s window (default 120s; runs once with the latest payload when the window closes). Coalesced updates are rate-limited to 60/min (`HTTP 429`).
 - **Offline delivery**: By default, offline environments return an error. Enable **Settings → Sharing & access → Hold webhooks while offline** to buffer T3 Connect webhooks for up to 24 hours, and optionally set **Skip requests older than** on the task.
 - **Debugging**: Open **Deliveries** from a task's menu (web/desktop) to inspect recent payloads and rendered prompts.
+
+### GitHub pull request reviews
+
+Turn on **Review GitHub pull requests** in a webhook task (web/desktop) to review each pull request commit once and choose what may reach GitHub.
+
+1. Enter the repository (`owner/name`) and, for a GitHub App webhook, its installation ID. Leave the installation empty for a repository or organization webhook.
+2. Pick the pull request events: **Opened**, **Reopened**, **Ready for review**, and **New commits**.
+3. Grant each permission on its own: **Read the pull request** adds the pull request and its diff to the prompt, **Publish a review** posts the run's final reply as a review of the head commit, and **Open an issue when a run fails** opens one issue per failed commit.
+4. In GitHub, add a webhook for **Pull requests** pointing at the task's URL, with content type `application/json` and the same secret.
+
+- **Once per commit**: Redeliveries and further events for a commit already reviewed show as **Duplicate**. Push a new commit to review again.
+- **Credentials**: The server publishes with its own GitHub sign-in (see [Source control](./source-control.md)) after the run ends; the agent never receives it. If a publish is interrupted, the server looks for the earlier review or issue on GitHub before trying again, so a retry never posts twice.
+- **Forks**: Pull requests from forks run in plan mode, and every command needs your approval.
+- **Shared projects**: If a project member writes in a review's thread before it ends, its result is not published.
+- **Agents**: Agents can list recipe tasks but not change or delete them; edit them in Settings.

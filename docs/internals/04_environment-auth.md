@@ -53,6 +53,13 @@ model.
   subscriptions start again under the new grants, and a queued message records its member and is
   checked again when it starts. An agent in a project some member can open reaches only that
   project through MCP; agents in the owner's own projects keep what they had.
+- **GitHub recipes publish as the server, never as the agent.** A webhook task with a `github`
+  recipe ([GitHubRecipes.ts](../../apps/server/src/scheduledTasks/GitHubRecipes.ts)) reads the
+  pull request and publishes its review or failure issue with the server's own GitHub credential,
+  after the run ends; the run never holds it. A head from a fork, or one whose origin is unknown,
+  runs in plan mode with every command needing approval. A run that carries a project member's
+  words (`requestedByMemberId`) is withheld, since publishing it would speak for the owner. Only the
+  owner changes recipes: the Settings RPCs refuse members and MCP refuses to edit or delete them.
 - **Guest links are not sessions.** [GuestShareService](../../apps/server/src/guest/GuestShareService.ts)
   issues HMAC tokens bound to one share in the thread projection—never `SessionStore` rows—so no
   RPC, WebSocket, or MCP route can accept one. Closing, replacing, or archiving the share revokes

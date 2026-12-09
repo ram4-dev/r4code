@@ -32,6 +32,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -47,6 +48,7 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
@@ -2120,6 +2122,265 @@ it.effect("queues a limited caller's steer into a turn that is not running yet",
   }),
 );
 
+// Grants a test can revoke between a member's dispatch and the provider start.
+const revocableEditor = (projectId: ProjectId) => {
+  const members = new Map<string, ProjectMemberGrants.MemberEntry>([
+    [
+      "ana",
+      {
+        name: "Ana",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        roles: new Map([[projectId, "editor"]]),
+      },
+    ],
+  ]);
+  return {
+    revoke: Effect.sync(() => void members.delete("ana")),
+    layer: Layer.succeed(ProjectMemberGrants.ProjectMemberGrants, {
+      member: (memberId) => Effect.sync(() => Option.fromNullishOr(members.get(memberId))),
+      members: () => Effect.sync(() => new Map(members)),
+      isSharedProject: (id) =>
+        Effect.sync(() => [...members.values()].some((member) => member.roles.has(id))),
+      awaitChange: () => Effect.never,
+      write: () => Effect.void,
+    }),
+  };
+};
+
+const startMemberTurn = Effect.fn(function* (name: string, text: string) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+  const threadId = ThreadId.make(`thread:${name}`);
+  yield* orchestrator.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make("create"),
+    threadId,
+    projectId: ProjectId.make(`project:${name}`),
+    title: name,
+    modelSelection: runSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    createdBy: "user",
+    creationSource: "web",
+  });
+  const running = yield* orchestrator.streamDomainEvents.pipe(
+    Stream.filter(
+      (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+    ),
+    Stream.take(1),
+    Stream.runDrain,
+    Effect.forkScoped,
+  );
+  yield* orchestrator.dispatch({
+    type: "message.dispatch",
+    commandId: CommandId.make("member-turn"),
+    threadId,
+    messageId: MessageId.make("message:member-turn"),
+    text,
+    attachments: [],
+    modelSelection: runSelection,
+    dispatchMode: { type: "start_immediately" },
+    requestedByMemberId: "ana",
+    createdBy: "user",
+    creationSource: "web",
+  });
+  yield* worker.drain();
+  yield* Fiber.join(running);
+  yield* (yield* ThreadCommandExecutor.ThreadCommandExecutor).withLock(threadId, Effect.void);
+  return threadId;
+});
+
+it.effect("does not deliver a member's restart steer once they lost access before it started", () =>
+  Effect.gen(function* () {
+    const name = "member-restart-steer-revoked";
+    const { started, layer, startFirstTurn } = yield* nextTurnSelectionHarness(name, true, false);
+    const grants = revocableEditor(ProjectId.make(`project:${name}`));
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("member-steer"),
+        threadId,
+        messageId: MessageId.make("message:member-steer"),
+        text: "member steer",
+        attachments: [],
+        modelSelection: runSelection,
+        dispatchMode: { type: "steer_active", targetRunId: started[0]!.runId },
+        requestedByMemberId: "ana",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* grants.revoke;
+      yield* worker.drain();
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        started.map((turn) => turn.message.text),
+        ["first"],
+      );
+      assert.equal(
+        `${after.runs[0]?.status}:${after.runs[0]?.requestedByMemberId}`,
+        "cancelled:ana",
+      );
+    }).pipe(Effect.provide(layer.pipe(Layer.provide(grants.layer))));
+  }),
+);
+
+it.effect("starts the owner's restart steer into a turn of a member who lost access", () =>
+  Effect.gen(function* () {
+    const name = "owner-restart-steer-member-turn";
+    const { started, layer } = yield* nextTurnSelectionHarness(name, true, false);
+    const grants = revocableEditor(ProjectId.make(`project:${name}`));
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startMemberTurn(name, "member turn");
+      yield* grants.revoke;
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("owner-steer"),
+        threadId,
+        messageId: MessageId.make("message:owner-steer"),
+        text: "owner steer",
+        attachments: [],
+        modelSelection: runSelection,
+        dispatchMode: { type: "steer_active", targetRunId: started[0]!.runId },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain();
+
+      assert.deepEqual(
+        started.map((turn) => turn.message.text),
+        ["member turn", "owner steer"],
+      );
+    }).pipe(Effect.provide(layer.pipe(Layer.provide(grants.layer))));
+  }),
+);
+
+it.effect("does not deliver a member's unsent words when someone resumes their turn", () =>
+  Effect.gen(function* () {
+    const name = "resume-member-unsent";
+    const { started, layer } = yield* nextTurnSelectionHarness(name);
+    const grants = revocableEditor(ProjectId.make(`project:${name}`));
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startMemberTurn(name, "member unsent words");
+      const before = yield* orchestrator.getThreadProjection(threadId);
+      const run = before.runs[0]!;
+      const now = yield* DateTime.now;
+      // The provider dropped the prompt when the turn was interrupted, so it never reached the agent.
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make("resume-turn"),
+            type: "provider-turn.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...before.providerTurns[0]!,
+              status: "interrupted",
+              completedAt: now,
+              promptDropped: true,
+            },
+          },
+          {
+            id: EventId.make("resume-run"),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...run, status: "interrupted", completedAt: now },
+          },
+        ],
+      });
+      yield* grants.revoke;
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("owner-resume"),
+        threadId,
+        messageId: MessageId.make("message:owner-resume"),
+        text: "Continue",
+        attachments: [],
+        modelSelection: runSelection,
+        dispatchMode: { type: "start_immediately" },
+        manualContinuationOfRunId: run.id,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain();
+
+      assert.deepEqual(
+        started.map((turn) => turn.message.text),
+        ["member unsent words"],
+      );
+    }).pipe(Effect.provide(layer.pipe(Layer.provide(grants.layer))));
+  }),
+);
+
+it.effect("keeps the owner's queue moving past a refused member start", () =>
+  Effect.gen(function* () {
+    const name = "refused-member-start-queue";
+    const { started, layer } = yield* nextTurnSelectionHarness(name);
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = ThreadId.make(`thread:${name}`);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create"),
+        threadId,
+        projectId: ProjectId.make(`project:${name}`),
+        title: name,
+        modelSelection: runSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      // No member holds grants in this layer, as after the owner removed them.
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("member"),
+        threadId,
+        messageId: MessageId.make("message:member"),
+        text: "revoked member start",
+        attachments: [],
+        modelSelection: runSelection,
+        dispatchMode: { type: "start_immediately" },
+        requestedByMemberId: "ana",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("owner"),
+        threadId,
+        messageId: MessageId.make("message:owner"),
+        text: "owner queued",
+        attachments: [],
+        modelSelection: runSelection,
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain();
+      yield* worker.drain();
+
+      assert.deepEqual(
+        started.map((turn) => turn.message.text),
+        ["owner queued"],
+      );
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
 it.effect("does not start a turn whose member lost access", () =>
   Effect.gen(function* () {
     const { started, layer } = yield* nextTurnSelectionHarness("member-start-revoked");
@@ -2160,7 +2421,7 @@ it.effect("does not start a turn whose member lost access", () =>
 
       const after = yield* orchestrator.getThreadProjection(threadId);
       assert.deepEqual(started, []);
-      assert.equal(after.runs[0]?.status, "failed");
+      assert.equal(after.runs[0]?.status, "cancelled");
       assert.equal(
         after.turnItems.find((item) => item.type === "error")?.title,
         "Turn not started",

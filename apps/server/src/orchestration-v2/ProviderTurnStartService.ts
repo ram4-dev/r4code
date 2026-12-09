@@ -585,7 +585,7 @@ export const layer: Layer.Layer<
         readonly attempt: OrchestrationV2RunAttempt;
         readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
         readonly signal: string;
-        readonly status: "completed" | "failed";
+        readonly status: "completed" | "failed" | "cancelled";
         readonly now: DateTime.Utc;
         readonly startedAt?: DateTime.Utc;
         readonly providerInstanceId: OrchestrationV2Run["providerInstanceId"];
@@ -868,11 +868,13 @@ export const layer: Layer.Layer<
           });
         },
       );
-      // Every start path ends here, so a member who lost the project cannot start work by any of them.
+      // Every start path ends here. The words sent decide whose work this is: a resume can send an
+      // older message, and a restart sends the steer that caused it, not the run's first message.
+      // A refusal cancels the run, so the owner's queue behind it keeps going.
       if (
         !(yield* ProjectMemberGrants.memberMayRunProject(
           memberGrants,
-          run.requestedByMemberId,
+          providerMessage.requestedByMemberId,
           projection.thread.projectId,
         ))
       ) {
@@ -882,7 +884,7 @@ export const layer: Layer.Layer<
           attempt,
           turnItems: projection.turnItems,
           signal: "member-access-revoked",
-          status: "failed",
+          status: "cancelled",
           now: yield* DateTime.now,
           providerInstanceId: run.providerInstanceId,
           itemProviderThreadId: providerThread.id,

@@ -7458,6 +7458,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       userMessageId: input.messageId,
       status: "starting",
       contextHandoffId: restartHandoff?.id ?? targetRun.contextHandoffId,
+      ...(input.requestedByMemberId === undefined
+        ? {}
+        : { requestedByMemberId: input.requestedByMemberId }),
     };
     const nextAttempt: OrchestrationV2RunAttempt = {
       id: nextAttemptId,
@@ -7763,13 +7766,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : undefined,
     );
-    // An automatic continuation carries on the turn it continues, so it stays that member's work.
+    // An automatic continuation carries on the words that started the turn, so it stays the work
+    // of whoever sent them. A restart steer replaced those words, so it is the steering person's.
     const automaticContinuationOf =
       dispatched.restartContinuationOfRunId ?? dispatched.usageLimitContinuationOfRunId;
-    const inheritedMemberId =
+    const continuedRun =
       dispatched.requestedByMemberId === undefined && automaticContinuationOf !== undefined
-        ? projection.runs.find((run) => run.id === automaticContinuationOf)?.requestedByMemberId
+        ? projection.runs.find((run) => run.id === automaticContinuationOf)
         : undefined;
+    const inheritedMemberId =
+      continuedRun === undefined
+        ? undefined
+        : projection.messages.find((message) => message.id === continuedRun.userMessageId)
+            ?.requestedByMemberId;
     const command =
       inheritedMemberId === undefined
         ? dispatched

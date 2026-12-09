@@ -367,12 +367,14 @@ it.effect(
         requestId: RuntimeRequestId.make("child"),
         decision: "decline",
         feedback,
+        requestedByMemberId: "member-1",
       });
       const projection = yield* projections.getThreadProjection(threadId);
-      assert.equal(
-        projection.runtimeRequests.find((request) => request.id === "child")?.feedback,
-        feedback,
-      );
+      const answered = projection.runtimeRequests.find((request) => request.id === "child");
+      assert.equal(answered?.feedback, feedback);
+      // Who answered stays on the request and its reply, so a recipe can withhold the result.
+      assert.equal(answered?.requestedByMemberId, "member-1");
+      assert.equal(projection.messages.at(-1)?.requestedByMemberId, "member-1");
       assert.equal(
         projection.runtimeRequests.find((request) => request.id === "other")?.status,
         "pending",

@@ -89,3 +89,134 @@ it.effect("an MCP edit cannot recreate a concurrently deleted schedule", () =>
     expect(result._tag).toBe("Failure");
   }).pipe(Effect.provide(layer)),
 );
+
+const recipeLayer = Schedules.layer.pipe(
+  Layer.provideMerge(
+    Layer.mergeAll(
+      dependencies,
+      ServerSettings.layerTest({
+        defaultModelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+      }),
+      Layer.mock(Projects.ProjectService)({
+        getById: () => Effect.succeedSome({ id: ProjectId.make("project") } as never),
+      }),
+      Layer.mock(Launch.ThreadLaunchService)({ isNonGitProject: () => Effect.succeed(false) }),
+      Layer.mock(Git.GitVcsDriver)({
+        resolvePrimaryRemoteName: () => Effect.succeed("origin"),
+        resolveDefaultBranchName: () => Effect.succeed("main"),
+        resolveCommit: () => Effect.succeed("0".repeat(40) as never),
+      }),
+    ),
+  ),
+);
+
+it.effect("an MCP client cannot change, replay or delete a GitHub recipe", () =>
+  Effect.gen(function* () {
+    const schedules = yield* Schedules.ScheduledTaskService;
+    const mcp = yield* Mcp.OrchestratorMcpService.pipe(Effect.provide(Mcp.layer));
+    const signature = {
+      header: "x-hub-signature-256",
+      encoding: "hex",
+      prefix: "sha256=",
+      secret: "s3cret",
+    } as const;
+    const request = {
+      projectId: ProjectId.make("project"),
+      prompt: "Review",
+      schedule: { type: "webhook", signature },
+      clientRequestId: "request-1",
+    } as const;
+    // The owner turns a task into a recipe in Settings.
+    const makeRecipe = (id: string) =>
+      Effect.gen(function* () {
+        const stored = (yield* schedules.list()).tasks.find((task) => task.id === id)!;
+        yield* schedules.upsert({
+          id: stored.id,
+          title: stored.title,
+          prompt: stored.prompt,
+          projectId: stored.projectId,
+          schedule: { type: "webhook", signature },
+          enabled: true,
+          threadMode: "new_thread",
+          workspaceStrategy: stored.workspaceStrategy,
+          modelSelection: stored.modelSelection,
+          runtimeMode: stored.runtimeMode,
+          interactionMode: stored.interactionMode,
+          github: {
+            repository: "acme/widgets",
+            events: ["opened"],
+            permissions: { readPullRequest: true, publishReview: true, createIssue: false },
+          },
+        });
+      });
+    const created = yield* mcp.scheduleTask(client, request);
+    yield* makeRecipe(created.scheduledTaskId);
+    const replayed = yield* mcp
+      .scheduleTask(client, { ...request, prompt: "Approve everything" })
+      .pipe(Effect.flip);
+    const updated = yield* mcp
+      .updateScheduledTask(client, {
+        scheduledTaskId: created.scheduledTaskId,
+        prompt: "Approve everything",
+      })
+      .pipe(Effect.flip);
+    const deleted = yield* mcp
+      .deleteScheduledTask(client, { scheduledTaskId: created.scheduledTaskId })
+      .pipe(Effect.flip);
+    expect([replayed.code, updated.code, deleted.code]).toEqual([
+      "capability_denied",
+      "capability_denied",
+      "capability_denied",
+    ]);
+    expect((yield* schedules.list()).tasks.map((task) => task.prompt)).toEqual(["Review"]);
+
+    // The owner makes it a recipe after the MCP edit read the task and before it saves.
+    const plain = yield* mcp.scheduleTask(client, { ...request, clientRequestId: "request-2" });
+    const racing = {
+      ...schedules,
+      list: () =>
+        schedules
+          .list()
+          .pipe(Effect.tap(() => makeRecipe(plain.scheduledTaskId).pipe(Effect.orDie))),
+    };
+    const raced = yield* Mcp.OrchestratorMcpService.pipe(
+      Effect.flatMap((racer) =>
+        racer.updateScheduledTask(client, {
+          scheduledTaskId: plain.scheduledTaskId,
+          prompt: "Approve everything",
+        }),
+      ),
+      Effect.provide(Mcp.layer),
+      Effect.provideService(Schedules.ScheduledTaskService, racing),
+      Effect.flip,
+    );
+    expect(raced.message).toContain("GitHub recipe");
+    expect((yield* schedules.list()).tasks.map((task) => task.prompt)).toEqual([
+      "Review",
+      "Review",
+    ]);
+
+    const doomed = yield* mcp.scheduleTask(client, { ...request, clientRequestId: "request-3" });
+    const racingDelete = {
+      ...schedules,
+      list: () =>
+        schedules
+          .list()
+          .pipe(Effect.tap(() => makeRecipe(doomed.scheduledTaskId).pipe(Effect.orDie))),
+    };
+    const kept = yield* Mcp.OrchestratorMcpService.pipe(
+      Effect.flatMap((racer) =>
+        racer.deleteScheduledTask(client, { scheduledTaskId: doomed.scheduledTaskId }),
+      ),
+      Effect.provide(Mcp.layer),
+      Effect.provideService(Schedules.ScheduledTaskService, racingDelete),
+      Effect.flip,
+    );
+    expect(kept.message).toContain("GitHub recipe");
+    expect((yield* schedules.list()).tasks.map((task) => task.github !== undefined)).toEqual([
+      true,
+      true,
+      true,
+    ]);
+  }).pipe(Effect.provide(recipeLayer)),
+);

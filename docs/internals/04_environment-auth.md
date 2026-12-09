@@ -59,6 +59,21 @@ model.
   chain is read from the run the answering agent is in (each wake queues its own run), never from
   the thread's last wake. Its member is the run's server-stamped one: message ids are
   client-chosen, so a `board:` id only sets the hop. Fenced linked work cannot post.
+- **GitHub recipes publish as the server, never as the agent.** A webhook task with a `github`
+  recipe ([GitHubRecipes.ts](../../apps/server/src/scheduledTasks/GitHubRecipes.ts)) reads the
+  pull request and publishes its review or failure issue with the server's own GitHub credential,
+  after the run ends; the credential is never put in the prompt or the run's environment. That is
+  not isolation: a run allowed to execute commands is the same OS user and could read the sign-in
+  (`gh auth token`), so the guarantee rests on who may steer the run. A head from a fork, a pull
+  request a bot opened (its text is often a third party's), or one whose origin is unknown runs in
+  plan mode with every command needing approval, and its reply is kept in the thread rather than
+  published. The wrapper names in the pull request's text get an invisible joiner, as webhook
+  templates do, so it cannot close `<github-pull-request>`, and failure issues publish a redacted error, since the repository may
+  be public. The recipe's own modes live in
+  `github_json`; the mode columns hold the restricted ones, so a server without recipes runs those
+  deliveries only with approvals. A run that carries a project member's
+  words (`requestedByMemberId`) is withheld, since publishing it would speak for the owner. Only the
+  owner changes recipes: the Settings RPCs refuse members and MCP refuses to edit or delete them.
 - **Guest links are not sessions.** [GuestShareService](../../apps/server/src/guest/GuestShareService.ts)
   issues HMAC tokens bound to one share in the thread projection—never `SessionStore` rows—so no
   RPC, WebSocket, or MCP route can accept one. Closing, replacing, or archiving the share revokes

@@ -1,4 +1,5 @@
 import {
+  type AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   CommandId,
@@ -399,5 +400,38 @@ describe("member thread streams", () => {
       ).pipe(Stream.runCollect);
       expect([...items]).toEqual([]);
     }),
+  );
+});
+
+describe("member board authorization", () => {
+  const roles = {
+    editor: [[projectA, "editor"]],
+    viewer: [[projectA, "viewer"]],
+  } satisfies Record<string, ReadonlyArray<readonly [ProjectId, ProjectMemberRole]>>;
+
+  it.effect.each([
+    { actor: "editor", projectId: projectA, read: true, post: true },
+    { actor: "viewer", projectId: projectA, read: true, post: false },
+    { actor: "editor", projectId: projectB, read: false, post: false },
+  ] as const)(
+    "$actor on $projectId's board reads: $read, posts: $post",
+    ({ actor, projectId, read, post }) =>
+      Effect.gen(function* () {
+        const context = memberContext(roles[actor]);
+        const allowed = (method: string, scopes: ReadonlyArray<AuthEnvironmentScope>) =>
+          ProjectMemberRpc.authorizeMemberRpc(context, method, { projectId }, scopes).pipe(
+            Effect.as(true),
+            Effect.catchTags({ EnvironmentAuthorizationError: () => Effect.succeed(false) }),
+          );
+        const reads = yield* Effect.all([
+          allowed(WS_METHODS.projectBoardSubscribe, [AuthOrchestrationReadScope]),
+          allowed(WS_METHODS.projectBoardRead, [AuthOrchestrationReadScope]),
+          allowed(WS_METHODS.projectBoardParticipants, [AuthOrchestrationReadScope]),
+        ]);
+        expect(reads).toEqual([read, read, read]);
+        expect(yield* allowed(WS_METHODS.projectBoardPost, [AuthOrchestrationOperateScope])).toBe(
+          post,
+        );
+      }),
   );
 });

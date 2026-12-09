@@ -13,7 +13,9 @@ concurrency:
 jobs:
   gemini:
     name: Gemini
-    if: github.event.action != 'edited' || github.event.changes.base != null
+    # Drafts are not ready for review; ready_for_review runs it. Skipping here rather than in the reusable job leaves
+    # no skipped `Gemini / review` check, which the ruleset would count as passed.
+    if: ${{ !github.event.pull_request.draft && (github.event.action != 'edited' || github.event.changes.base != null) }}
     uses: ./.github/workflows/agent-review.yml
     permissions: { contents: read, pull-requests: write }
     with: { reviewer: gemini, title: Gemini }

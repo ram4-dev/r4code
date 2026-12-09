@@ -16,9 +16,8 @@ env:
 jobs:
   review:
     name: review
-    # Drafts are not ready for review; ready_for_review runs it. A fork PR runs on a hosted runner and fails below:
-    # a skipped check would count as passed, and fork code never runs on the self-hosted runner.
-    if: ${{ !github.event.pull_request.draft }}
+    # A fork PR runs on a hosted runner and fails below: a skipped check would count as passed, and fork code never
+    # runs on the self-hosted runner. The caller skips drafts, so no skipped review check reaches them either.
     runs-on: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || 'ai-review' }}
     timeout-minutes: 25
     permissions: { contents: read, pull-requests: write }

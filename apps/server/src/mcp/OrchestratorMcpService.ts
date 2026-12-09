@@ -2576,6 +2576,25 @@ const make = Effect.gen(function* () {
    * broader than the caller's own, so editing its prompt cannot run work above
    * the caller's limits.
    */
+  const requireEditableScheduledTask = Effect.fn(
+    "OrchestratorMcpService.requireEditableScheduledTask",
+  )(function* (
+    task: ScheduledTask,
+    limits: {
+      readonly runtimeMode: RuntimeMode;
+      readonly interactionMode: ProviderInteractionMode;
+    },
+  ) {
+    // A recipe grants publishing on GitHub with the server's credential; the owner keeps that.
+    if (task.github !== undefined) {
+      return yield* failure(
+        "capability_denied",
+        "This scheduled task is a GitHub recipe; change or delete it in Settings.",
+      );
+    }
+    yield* requireScheduledTaskWithinLimits(task, limits);
+  });
+
   const loadScheduledTask = Effect.fn("OrchestratorMcpService.loadScheduledTask")(function* (
     scheduledTaskId: ScheduledTask["id"],
     limits: {
@@ -2594,14 +2613,7 @@ const make = Effect.gen(function* () {
     if (task === undefined) {
       return yield* failure("task_not_found", `Scheduled task ${scheduledTaskId} was not found.`);
     }
-    // A recipe grants publishing on GitHub with the server's credential; the owner keeps that.
-    if (task.github !== undefined) {
-      return yield* failure(
-        "capability_denied",
-        "This scheduled task is a GitHub recipe; change or delete it in Settings.",
-      );
-    }
-    yield* requireScheduledTaskWithinLimits(task, limits);
+    yield* requireEditableScheduledTask(task, limits);
     return task;
   });
 
@@ -2669,7 +2681,7 @@ const make = Effect.gen(function* () {
             ),
           );
         const replayed = tasks.find((candidate) => candidate.id === replayedId);
-        if (replayed !== undefined) yield* requireScheduledTaskWithinLimits(replayed, limits);
+        if (replayed !== undefined) yield* requireEditableScheduledTask(replayed, limits);
       }
       const { task } = yield* scheduledTasks
         .upsert(upsertInput)

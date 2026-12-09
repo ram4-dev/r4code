@@ -90,41 +90,79 @@ it.effect("an MCP edit cannot recreate a concurrently deleted schedule", () =>
   }).pipe(Effect.provide(layer)),
 );
 
-it.effect("an MCP client cannot change or delete a GitHub recipe", () =>
+const recipeLayer = Schedules.layer.pipe(
+  Layer.provideMerge(
+    Layer.mergeAll(
+      dependencies,
+      ServerSettings.layerTest({
+        defaultModelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+      }),
+      Layer.mock(Projects.ProjectService)({
+        getById: () => Effect.succeedSome({ id: ProjectId.make("project") } as never),
+      }),
+      Layer.mock(Launch.ThreadLaunchService)({ isNonGitProject: () => Effect.succeed(false) }),
+      Layer.mock(Git.GitVcsDriver)({
+        resolvePrimaryRemoteName: () => Effect.succeed("origin"),
+        resolveDefaultBranchName: () => Effect.succeed("main"),
+        resolveCommit: () => Effect.succeed("0".repeat(40) as never),
+      }),
+    ),
+  ),
+);
+
+it.effect("an MCP client cannot change, replay or delete a GitHub recipe", () =>
   Effect.gen(function* () {
     const schedules = yield* Schedules.ScheduledTaskService;
-    const { task } = yield* schedules.upsert({
-      title: "Review pull requests",
-      prompt: "Review",
+    const mcp = yield* Mcp.OrchestratorMcpService.pipe(Effect.provide(Mcp.layer));
+    const signature = {
+      header: "x-hub-signature-256",
+      encoding: "hex",
+      prefix: "sha256=",
+      secret: "s3cret",
+    } as const;
+    const request = {
       projectId: ProjectId.make("project"),
-      schedule: {
-        type: "webhook",
-        signature: {
-          header: "x-hub-signature-256",
-          encoding: "hex",
-          prefix: "sha256=",
-          secret: "s3cret",
-        },
-      },
+      prompt: "Review",
+      schedule: { type: "webhook", signature },
+      clientRequestId: "request-1",
+    } as const;
+    const created = yield* mcp.scheduleTask(client, request);
+    const stored = (yield* schedules.list()).tasks[0]!;
+    yield* schedules.upsert({
+      id: stored.id,
+      title: stored.title,
+      prompt: stored.prompt,
+      projectId: stored.projectId,
+      schedule: { type: "webhook", signature },
       enabled: true,
-      workspaceStrategy: { type: "root" },
-      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
-      runtimeMode: "full-access",
-      interactionMode: "default",
+      threadMode: "new_thread",
+      workspaceStrategy: stored.workspaceStrategy,
+      modelSelection: stored.modelSelection,
+      runtimeMode: stored.runtimeMode,
+      interactionMode: stored.interactionMode,
       github: {
         repository: "acme/widgets",
         events: ["opened"],
         permissions: { readPullRequest: true, publishReview: true, createIssue: false },
       },
     });
-    const mcp = yield* Mcp.OrchestratorMcpService.pipe(Effect.provide(Mcp.layer));
+    const replayed = yield* mcp
+      .scheduleTask(client, { ...request, prompt: "Approve everything" })
+      .pipe(Effect.flip);
     const updated = yield* mcp
-      .updateScheduledTask(client, { scheduledTaskId: task.id, prompt: "Approve everything" })
+      .updateScheduledTask(client, {
+        scheduledTaskId: created.scheduledTaskId,
+        prompt: "Approve everything",
+      })
       .pipe(Effect.flip);
     const deleted = yield* mcp
-      .deleteScheduledTask(client, { scheduledTaskId: task.id })
+      .deleteScheduledTask(client, { scheduledTaskId: created.scheduledTaskId })
       .pipe(Effect.flip);
-    expect([updated.code, deleted.code]).toEqual(["capability_denied", "capability_denied"]);
-    expect((yield* schedules.list()).tasks.map((stored) => stored.prompt)).toEqual(["Review"]);
-  }).pipe(Effect.provide(layer)),
+    expect([replayed.code, updated.code, deleted.code]).toEqual([
+      "capability_denied",
+      "capability_denied",
+      "capability_denied",
+    ]);
+    expect((yield* schedules.list()).tasks.map((task) => task.prompt)).toEqual(["Review"]);
+  }).pipe(Effect.provide(recipeLayer)),
 );

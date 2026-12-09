@@ -2334,9 +2334,21 @@ export const layer = Layer.effect(
       });
     });
 
+    // A delivery that cannot run fails its pull request version, which opens that version's issue.
+    const failRecipeVersion = (deliveryId: string, error: string) =>
+      githubRecipes
+        .dispatchFailed(deliveryId, error)
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not settle a GitHub recipe version", { cause }),
+          ),
+        );
+
     const releaseFailedDelivery = Effect.fn("ScheduledTaskService.releaseFailedDelivery")(
       function* (deliveryId: string) {
         yield* releaseReplay(deliveryId);
+        // A version still queued never ran, so a redelivery of it may claim it again.
+        yield* githubRecipes.release(deliveryId);
         yield* sql`DELETE FROM scheduled_task_webhook_relay_deliveries WHERE relay_delivery_id IN (
           SELECT substr(value, ${"delivery:relay:".length + 1}) FROM scheduled_task_webhook_pending, json_each(delivery_ids_json)
           WHERE delivery_id = ${deliveryId} AND value LIKE 'delivery:relay:%'
@@ -2915,6 +2927,7 @@ export const layer = Layer.effect(
               if (entry.state === "completed" || entry.state === "failed") {
                 if (entry.state === "failed") {
                   yield* markDeliveryFailed(entry.delivery_id, "The run failed to start.");
+                  yield* failRecipeVersion(entry.delivery_id, "The run failed to start.");
                   yield* releaseFailedDelivery(entry.delivery_id);
                 }
                 yield* remove;
@@ -2944,6 +2957,10 @@ export const layer = Layer.effect(
                   entry.delivery_id,
                   "The pending webhook payload could not be prepared.",
                 );
+                yield* failRecipeVersion(
+                  entry.delivery_id,
+                  "The pending webhook payload could not be prepared.",
+                );
                 yield* releaseFailedDelivery(entry.delivery_id);
                 yield* remove;
                 continue;
@@ -2951,6 +2968,7 @@ export const layer = Layer.effect(
               const { task, taskJson, rendered } = prepared.value;
               if (rendered.prompt.trim().length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
                 yield* markDeliveryFailed(entry.delivery_id, PROMPT_TOO_LONG);
+                yield* failRecipeVersion(entry.delivery_id, PROMPT_TOO_LONG);
                 yield* releaseFailedDelivery(entry.delivery_id);
               } else {
                 if (taskJson !== null)

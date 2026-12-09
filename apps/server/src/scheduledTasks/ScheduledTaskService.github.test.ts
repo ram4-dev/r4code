@@ -260,6 +260,7 @@ const delivery = (
     readonly fork?: boolean;
     readonly secret?: string;
     readonly unsigned?: boolean;
+    readonly description?: string;
   } = {},
 ): ScheduledTaskService.WebhookTriggerRequest => {
   const body = structuredClone(recorded.body) as typeof recorded.body;
@@ -267,6 +268,7 @@ const delivery = (
   body.pull_request.head.sha = change.head ?? HEAD;
   if (change.repository !== undefined) body.repository.full_name = change.repository;
   if (change.fork === true) body.pull_request.head.repo.full_name = "mallory/widgets";
+  if (change.description !== undefined) body.pull_request.body = change.description;
   const bytes = new TextEncoder().encode(JSON.stringify(body));
   const signature = `sha256=${NodeCrypto.createHmac("sha256", change.secret ?? SECRET)
     .update(bytes)
@@ -369,6 +371,24 @@ it.effect("refuses a recipe without GitHub's signature or with a reused thread",
           .upsert(yield* recipeInput({ threadMode: "continue", threadId: "thread-1" }))
           .pipe(Effect.flip);
         assert.include(continued.message, "new thread");
+      }),
+    );
+  }),
+);
+
+it.effect("opens the issue for a version whose delivery could not run", () =>
+  Effect.gen(function* () {
+    const github = yield* makeGitHub;
+    yield* withService(github, ({ service, launches, dispatch }) =>
+      Effect.gen(function* () {
+        const { task } = yield* service.upsert(yield* recipeInput({ prompt: "Review {{body}}" }));
+        const huge = delivery(task, { description: "x".repeat(130_000) });
+        assert.equal(outcomeOf(yield* service.triggerWebhook(huge)), "accepted");
+        yield* TestClock.adjust("10 seconds");
+        yield* dispatch;
+        assert.equal(yield* Queue.take(github.events), "issue");
+        assert.equal(yield* Queue.size(launches), 0);
+        assert.equal(outcomeOf(yield* service.triggerWebhook(huge)), "duplicate");
       }),
     );
   }),

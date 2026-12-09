@@ -83,6 +83,7 @@ import {
   type ProviderDriverKind,
   RunId,
   RUN_STOPPED_BY_USER_REASON,
+  RuntimeRequestId,
   RuntimeMode,
   ThreadLinkedPullRequest,
   ThreadId,
@@ -3801,6 +3802,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     (effect) => Effect.ignore(effect),
   );
 
+  /** A message-mode answer travels as the message `async-answer:<request id>`. */
+  const settleUnreadAnswer = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    messageId: MessageId,
+    delivery: "next_turn" | "not_applied",
+    from: ReadonlyArray<OrchestrationV2RuntimeRequestDelivery>,
+  ) {
+    if (!messageId.startsWith("async-answer:")) return;
+    const request = yield* projectionStore.getRuntimeRequest(
+      threadId,
+      RuntimeRequestId.make(messageId.slice("async-answer:".length)),
+    );
+    if (request?.status !== "resolved" || request.delivery === undefined) return;
+    if (!from.includes(request.delivery)) return;
+    yield* writeSystemEvents([
+      {
+        type: "runtime-request.updated",
+        threadId,
+        nodeId: request.nodeId,
+        occurredAt: yield* DateTime.now,
+        payload: { ...request, delivery },
+      },
+    ]);
+  });
+
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
@@ -3879,6 +3905,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             },
           },
         ]);
+        yield* settleUnreadAnswer(threadId, message.id, "not_applied", ["pending"]);
         continue;
       }
       // The message's first steer effect recorded which runs were queued before it was sent; a
@@ -3934,6 +3961,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? {}
           : { requestedByMemberId: message.requestedByMemberId }),
       }).pipe(
+        // Restart recovery could not confirm the answer, but it goes again now as a new turn.
+        Effect.andThen(
+          settleUnreadAnswer(threadId, message.id, "next_turn", ["pending", "not_applied"]),
+        ),
         Effect.catchCause((cause) =>
           Effect.logWarning("Failed to requeue an unread steer", {
             threadId,

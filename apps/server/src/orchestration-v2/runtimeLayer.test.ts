@@ -2868,6 +2868,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         };
         const viaMessage = RuntimeRequestId.make(`${threadId}:via-message`);
         const applied = RuntimeRequestId.make(`${threadId}:applied`);
+        const answerMessageId = MessageId.make(`async-answer:${viaMessage}`);
         // Persisted answers whose delivery the lost process never confirmed, beside one it did.
         yield* eventSink.write({
           events: [
@@ -2891,6 +2892,58 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
               threadId,
               occurredAt: now,
               payload: { ...answered, id: applied, delivery: "applied" },
+            },
+            // The message-mode answer went in as a steer the provider never read.
+            {
+              id: EventId.make(`${threadId}:answer-message`),
+              type: "message.updated",
+              threadId,
+              ...(runId === null ? {} : { runId }),
+              occurredAt: now,
+              payload: {
+                id: answerMessageId,
+                threadId,
+                runId,
+                nodeId: null,
+                role: "user",
+                text: "Which color?\nBlue",
+                attachments: [],
+                streaming: false,
+                createdBy: "user",
+                creationSource: "server",
+                createdAt: now,
+                updatedAt: now,
+              },
+            },
+            {
+              id: EventId.make(`${threadId}:answer-steer`),
+              type: "turn-item.updated",
+              threadId,
+              ...(runId === null ? {} : { runId }),
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make(`${threadId}:answer-steer`),
+                threadId,
+                runId,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "pending",
+                title: null,
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
+                type: "user_message",
+                createdBy: "user",
+                creationSource: "server",
+                messageId: answerMessageId,
+                inputIntent: "steer",
+                text: "Which color?\nBlue",
+                attachments: [],
+              },
             },
           ],
         });
@@ -2916,6 +2969,24 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
             ]),
           ),
           deliveries,
+        );
+        // Requeued as a new turn, the unread answer steer goes with the next turn after all.
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`${threadId}:after-restart`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:after-restart`),
+          text: "Carry on",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          dispatchMode: { type: "queue_after_active" },
+        });
+        assert.equal(
+          (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests.find(
+            (request) => request.id === viaMessage,
+          )?.delivery,
+          "next_turn",
         );
       }),
   );

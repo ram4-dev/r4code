@@ -1233,10 +1233,38 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       return yield* signalWait(address, value, options);
     },
   );
+  /** A session's retry of the answer that won, after its reply was lost, is not a rival answer. */
+  const answeredBySession = Effect.fnUntraced(function* (
+    runId: string,
+    name: string,
+    sessionId: string | undefined,
+  ) {
+    if (sessionId === undefined) return false;
+    const claimed = (yield* store.waitsClaimed(runId)).find((wait) => wait.name === name);
+    const kept =
+      claimed?.woke_json == null
+        ? (yield* store.steps(runId)).find((step) => step.name === name)?.result_json
+        : WorkflowStore.jsonText(
+            (WorkflowStore.jsonValue(claimed.woke_json) as { readonly value?: Schema.Json })
+              .value ?? null,
+          );
+    if (kept == null) return false;
+    const answered = WorkflowStore.jsonValue(kept) as {
+      readonly answeredBySession?: unknown;
+    } | null;
+    return answered?.answeredBySession === sessionId;
+  });
   const answer: Workflows["Service"]["answer"] = Effect.fn("Workflows.answer")(
     function* (runId, name, value, answeredBy, askedAt) {
       const wait = yield* store.waitAt({ runId, wait: name });
       const open = wait !== undefined && wait.request_json !== null;
+      if (
+        !open &&
+        askedAt !== undefined &&
+        (yield* answeredBySession(runId, name, answeredBy?.sessionId))
+      ) {
+        return;
+      }
       if (askedAt !== undefined && (!open || wait.opened_at !== askedAt)) {
         return yield* new WorkflowInputError({
           problem: open
@@ -1253,7 +1281,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           ? {}
           : { answeredBy: answeredBy.label, answeredBySession: answeredBy.sessionId }),
       });
-      if (askedAt !== undefined && outcome === "already_delivered") {
+      if (
+        askedAt !== undefined &&
+        outcome === "already_delivered" &&
+        !(yield* answeredBySession(runId, name, answeredBy?.sessionId))
+      ) {
         return yield* new WorkflowInputError({
           problem: "This question is no longer open: someone answered it first.",
         });

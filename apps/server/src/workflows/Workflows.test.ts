@@ -3033,11 +3033,14 @@ it.effect("an answer naming its asking wins once, and is refused when stale or s
           [choice, answeredBy],
           Exit.isSuccess(first!) ? ["Yes", "Laptop"] : ["Later", "Phone"],
         );
-        // Once answered, the same asking is refused rather than quietly dropped.
+        // Once answered, the same asking is refused rather than quietly dropped, except as the
+        // winner's own retry after its reply was lost.
+        const [winner, loser] = Exit.isSuccess(first!) ? [laptop, phone] : [phone, laptop];
         const late = yield* workflows
-          .answer(runId, "wanted", { choice: "Later" }, phone, askedAt)
+          .answer(runId, "wanted", { choice: "Later" }, loser, askedAt)
           .pipe(Effect.flip);
         assert.include(late.message, "no longer open");
+        yield* workflows.answer(runId, "wanted", { choice: "Yes" }, winner, askedAt);
       }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),

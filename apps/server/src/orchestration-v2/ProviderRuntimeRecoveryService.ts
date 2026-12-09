@@ -673,8 +673,9 @@ export const make = Effect.gen(function* () {
           payload: { ...question, responseCapability: { type: "message" } },
         });
       }
-      // The provider process that would have taken these answers is gone, and its steer and
-      // respond effects are not sent again, so whether the agent got them stays unconfirmed.
+      // The provider process that would have taken these answers is gone and its effects are not
+      // sent again, so delivery stays unconfirmed. An answer steer it never read is requeued
+      // later as a new turn, which records it as going with the next turn.
       for (const request of projection.runtimeRequests) {
         if (request.status !== "resolved" || request.delivery !== "pending") continue;
         events.push({

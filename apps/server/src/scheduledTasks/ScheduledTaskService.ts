@@ -1234,6 +1234,16 @@ export const layer = Layer.effect(
                     : null;
           if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
         }
+        // The recipe was removed after this delivery claimed its version, which it no longer owes.
+        if (webhook !== undefined && active.github === undefined) {
+          yield* githubRecipes
+            .release(webhook.deliveryId)
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Could not release a GitHub recipe version", { cause }),
+              ),
+            );
+        }
         const recipeRun =
           webhook === undefined || active.github === undefined
             ? null

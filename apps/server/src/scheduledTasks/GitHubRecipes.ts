@@ -301,12 +301,20 @@ export const make = Effect.fn("GitHubRecipes.make")(function* (deps: {
     const result = yield* Effect.result(attempt);
     if (result._tag === "Success") {
       yield* finish(deliveryId, from, "published", { url: result.success.url });
-      if (row.error !== null) yield* deps.reportRecovered(row.task_id, row.error);
+      // A published issue reports a failure, so the task keeps showing it; a review recovered.
+      if (row.error !== null) {
+        yield* kind === "issue"
+          ? deps.reportFailure(row.task_id, row.error)
+          : deps.reportRecovered(row.task_id, row.error);
+      }
       return false;
     }
     const error = result.failure;
     if (error.retryable) {
-      yield* sql`UPDATE scheduled_task_github_versions SET error = ${error.message}, updated_at = ${yield* now} WHERE delivery_id = ${deliveryId}`;
+      // An issue's row keeps the failure it reports; the retry's problem shows on the task alone.
+      if (kind === "review") {
+        yield* sql`UPDATE scheduled_task_github_versions SET error = ${error.message}, updated_at = ${yield* now} WHERE delivery_id = ${deliveryId}`;
+      }
       yield* deps.reportFailure(row.task_id, error.message);
       return false;
     }

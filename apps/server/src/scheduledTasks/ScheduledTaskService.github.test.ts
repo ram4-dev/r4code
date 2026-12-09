@@ -477,6 +477,23 @@ it.effect("leaves a version for GitHub's redelivery when its read failed in pass
   }),
 );
 
+it.effect("frees a version when its recipe is removed before the delivery runs", () =>
+  Effect.gen(function* () {
+    const github = yield* makeGitHub;
+    yield* withService(github, ({ service, launches, sql, dispatch }) =>
+      Effect.gen(function* () {
+        const { task } = yield* service.upsert(yield* recipeInput());
+        assert.equal(outcomeOf(yield* service.triggerWebhook(delivery(task))), "accepted");
+        yield* service.upsert(yield* recipeInput({ github: null }));
+        yield* TestClock.adjust("10 seconds");
+        yield* dispatch;
+        yield* Queue.take(launches);
+        assert.deepEqual(yield* sql`SELECT 1 FROM scheduled_task_github_versions`, []);
+      }),
+    );
+  }),
+);
+
 it.effect("publishes one review of the head commit, written from the pull request it read", () =>
   Effect.gen(function* () {
     const github = yield* makeGitHub;
@@ -560,6 +577,7 @@ it.effect("withholds a run a project member took part in", () =>
 it.effect("opens one issue for a failed version", () =>
   Effect.gen(function* () {
     const github = yield* makeGitHub;
+    const { tracer, ended: published } = yield* spanEnd("GitHubRecipes.publishOnce");
     yield* withService(
       github,
       ({ service, launches, dispatch }) =>
@@ -569,6 +587,10 @@ it.effect("opens one issue for a failed version", () =>
           yield* TestClock.adjust("10 seconds");
           yield* dispatch;
           assert.equal(yield* Queue.take(github.events), "issue");
+          yield* Deferred.await(published);
+          // The issue reports the failure, so the task keeps showing it.
+          const [failed] = (yield* service.list()).tasks;
+          assert.equal(failed?.lastRunStatus, "failed");
           assert.equal(
             outcomeOf(yield* service.triggerWebhook(delivery(task, { guid: "guid-2" }))),
             "duplicate",
@@ -587,7 +609,7 @@ it.effect("opens one issue for a failed version", () =>
           assert.include(github.state.issues[1]!.body, "Could not read the pull request");
         }),
       { script: { status: "failed" } },
-    );
+    ).pipe(Effect.withTracer(tracer));
   }),
 );
 

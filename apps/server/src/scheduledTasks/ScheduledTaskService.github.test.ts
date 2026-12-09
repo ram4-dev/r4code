@@ -495,6 +495,40 @@ it.effect("leaves a version for GitHub's redelivery when its read failed in pass
   }),
 );
 
+it.effect("replays a delivery after a restart only while its version still owes a run", () =>
+  Effect.forEach(
+    [
+      { state: "running", launches: 1 },
+      { state: "publishing", launches: 0 },
+      { state: "done", launches: 0 },
+    ],
+    (expected) =>
+      Effect.gen(function* () {
+        const github = yield* makeGitHub;
+        github.state.refuseRead = true;
+        const { tracer, ended } = yield* spanEnd(
+          expected.launches === 0
+            ? "ScheduledTaskService.releaseFailedDelivery"
+            : "GitHubRecipes.settle",
+        );
+        yield* withService(github, ({ service, launches, sql, dispatch }) =>
+          Effect.gen(function* () {
+            const { task } = yield* service.upsert(yield* recipeInput());
+            assert.equal(outcomeOf(yield* service.triggerWebhook(delivery(task))), "accepted");
+            // As a restart finds it: the version moved on before the delivery recorded its end.
+            yield* sql`UPDATE scheduled_task_github_versions SET state = ${expected.state}`;
+            yield* TestClock.adjust("10 seconds");
+            yield* dispatch;
+            yield* Deferred.await(ended);
+            assert.equal(yield* Queue.size(launches), expected.launches);
+            assert.equal(github.state.issues.length, 0);
+          }),
+        ).pipe(Effect.withTracer(tracer));
+      }),
+    { discard: true },
+  ),
+);
+
 it.effect("frees a version when its recipe is removed before the delivery runs", () =>
   Effect.gen(function* () {
     const github = yield* makeGitHub;

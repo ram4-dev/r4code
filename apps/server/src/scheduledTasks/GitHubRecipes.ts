@@ -182,8 +182,13 @@ export const make = Effect.fn("GitHubRecipes.make")(function* (deps: {
       untrusted: row.fork === 1,
     };
     // A restart found the run already launched: its context is in the thread, so nothing is read.
-    if (row.state !== "queued") {
+    if (row.state === "running") {
       return { context: null, untrusted: version.untrusted, readError: null, skip: null };
+    }
+    // Settled before the delivery's own record, so there is nothing left to run.
+    if (row.state !== "queued") {
+      const skip = "This pull request version was already handled.";
+      return { context: null, untrusted: version.untrusted, readError: null, skip };
     }
     const read = !recipe.permissions.readPullRequest
       ? { pullRequest: null, readError: null, retryable: false }

@@ -87,9 +87,8 @@ const make = Effect.gen(function* () {
     const grace = entry.grace;
     entry.grace = undefined;
     if (grace !== undefined) yield* Fiber.interrupt(grace).pipe(Effect.forkIn(scope));
-    if (entry.call !== undefined && reason !== "provider-closed" && reason !== "provider-error") {
-      yield* entry.call.stop;
-    }
+    // A provider error may leave the native session open, so only a clean close skips the stop.
+    if (entry.call !== undefined && reason !== "provider-closed") yield* entry.call.stop;
   }, Effect.uninterruptible);
 
   const startGrace = Effect.fn("ThreadCallService.startGrace")(function* (entry: CallEntry) {

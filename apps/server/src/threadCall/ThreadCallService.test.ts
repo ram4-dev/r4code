@@ -242,21 +242,23 @@ describe("ThreadCallService", () => {
       ),
   );
 
-  it.effect("the provider ending the call needs no stop", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const { service, native, providerClosed } = yield* makeHarness();
-        const { callId } = yield* service.start({ threadId, offerSdp: "offer" }, owner);
-        const events = yield* collect(service.watch({ threadId, callId }, owner));
-        yield* Deferred.succeed(providerClosed, "error");
-        assert.deepStrictEqual(yield* Fiber.join(events), [
-          { type: "live" },
-          { type: "ended", reason: "provider-error" },
-        ]);
-        assert.strictEqual(native.stops, 0);
-        yield* service.start({ threadId, offerSdp: "again" }, owner);
-        assert.strictEqual(native.starts, 2);
-      }),
-    ),
+  it.effect.each(["closed", "error"] as const)(
+    "the provider ending the call (%s) frees the thread, and only an error still sends a stop",
+    (outcome) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { service, native, providerClosed } = yield* makeHarness();
+          const { callId } = yield* service.start({ threadId, offerSdp: "offer" }, owner);
+          const events = yield* collect(service.watch({ threadId, callId }, owner));
+          yield* Deferred.succeed(providerClosed, outcome);
+          assert.deepStrictEqual(yield* Fiber.join(events), [
+            { type: "live" },
+            { type: "ended", reason: outcome === "error" ? "provider-error" : "provider-closed" },
+          ]);
+          assert.strictEqual(native.stops, outcome === "error" ? 1 : 0);
+          yield* service.start({ threadId, offerSdp: "again" }, owner);
+          assert.strictEqual(native.starts, 2);
+        }),
+      ),
   );
 });

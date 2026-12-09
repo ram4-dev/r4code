@@ -5558,7 +5558,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           const call = realtimeCalls.get(payload.threadId);
           if (call === undefined) return Effect.void;
           call.errorMessage = payload.message;
-          // Before the answer this fails the start; after it, 0.174 sends no `closed`, so it ends the call.
+          // After the answer, 0.174 sends no `closed`, so the error itself ends the call.
+          if (Deferred.isDoneUnsafe(call.answer)) {
+            realtimeCalls.delete(payload.threadId);
+            return Deferred.succeed(call.closed, "error");
+          }
           return Deferred.succeed(call.failed, undefined).pipe(
             Effect.andThen(Deferred.succeed(call.closed, "error")),
           );

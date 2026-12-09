@@ -3721,6 +3721,33 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               },
             },
             ...stop(6),
+            ...start(7, "offer-3"),
+            {
+              type: "emit_inbound",
+              label: "thread/realtime/sdp",
+              frame: {
+                method: "thread/realtime/sdp",
+                params: { threadId: nativeThreadId, sdp: "answer-3" },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "thread/realtime/error",
+              frame: {
+                method: "thread/realtime/error",
+                params: { threadId: nativeThreadId, message: "upstream dropped" },
+              },
+            },
+            ...stop(8),
+            ...start(9, "offer-4"),
+            {
+              type: "emit_inbound",
+              label: "thread/realtime/sdp",
+              frame: {
+                method: "thread/realtime/sdp",
+                params: { threadId: nativeThreadId, sdp: "answer-4" },
+              },
+            },
           ],
         }),
       );
@@ -3747,6 +3774,20 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         denied,
         new ThreadCallError({ threadId: harness.threadId, reason: "provider-denied" }),
       );
+      const dropped = yield* realtime.start({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        offerSdp: "offer-3",
+      });
+      assert.strictEqual(yield* dropped.closed, "error");
+      assert.isFalse(yield* harness.runtime.hasPendingBackgroundWork!);
+      yield* dropped.stop;
+      const again = yield* realtime.start({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        offerSdp: "offer-4",
+      });
+      assert.strictEqual(again.answerSdp, "answer-4");
     }).pipe(
       Effect.provide(
         Layer.mergeAll(

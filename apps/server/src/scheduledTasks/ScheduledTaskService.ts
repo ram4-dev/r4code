@@ -1395,14 +1395,19 @@ export const layer = Layer.effect(
           webhook !== undefined && active.github !== undefined && threadId !== null
             ? { deliveryId: webhook.deliveryId, threadId }
             : null;
+        const followRecipeThread =
+          recipeThread === null
+            ? Effect.void
+            : githubRecipes
+                .dispatched(active.id, recipeThread.deliveryId, recipeThread.threadId)
+                .pipe(Effect.ignoreCause);
         if (recipeThread !== null) {
-          yield* githubRecipes
-            .markDispatched(recipeThread.deliveryId, recipeThread.threadId)
-            .pipe(
-              Effect.mapError((cause) =>
-                taskError("Could not record webhook completion.", { taskId: task.id, cause }),
-              ),
-            );
+          yield* githubRecipes.markDispatched(recipeThread.deliveryId, recipeThread.threadId).pipe(
+            Effect.mapError((cause) =>
+              taskError("Could not record webhook completion.", { taskId: task.id, cause }),
+            ),
+            Effect.onError(() => followRecipeThread),
+          );
         }
         const record = Effect.gen(function* () {
           const [row] = yield* getRows(task.id);
@@ -1458,13 +1463,7 @@ export const layer = Layer.effect(
                 ),
           ),
           // The run is going either way, so its version is followed even if the record failed.
-          Effect.onError(() =>
-            recipeThread === null
-              ? Effect.void
-              : githubRecipes
-                  .dispatched(active.id, recipeThread.deliveryId, recipeThread.threadId)
-                  .pipe(Effect.ignoreCause),
-          ),
+          Effect.onError(() => followRecipeThread),
         );
         if (written) yield* notifyChanged;
         if (written && threadId !== null) {

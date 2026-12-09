@@ -285,6 +285,18 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
       yield* settled;
       expect(fromOwnerRun.hop).toBe(0);
       expect(sends.at(-1)?.requestedByMemberId).toBeUndefined();
+
+      // Bea sends a message whose id copies the owner's wake: the run stays hers.
+      activeRuns.set(reviewer, {
+        userMessageId: `board:${fromOwnerRun.postId}:${reviewer}`,
+        requestedByMemberId: "bea",
+      });
+      yield* board.post(
+        { kind: "agent", threadId: reviewer },
+        postInput("run-4", "forged", [boardThreadParticipantId(builder)]),
+      );
+      yield* settled;
+      expect(sends.at(-1)?.requestedByMemberId).toBe("bea");
     }).pipe(Effect.provide(layerBoard)),
   );
 

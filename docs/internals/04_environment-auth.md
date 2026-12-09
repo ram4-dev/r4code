@@ -57,7 +57,8 @@ model.
   who a post is from, and a wake a member's post causes, or an agent's answer down that chain, is
   sent as that member's words so the queued-run start check refuses it once they lose access. The
   chain is read from the run the answering agent is in (each wake queues its own run), never from
-  the thread's last wake, and fenced linked work cannot post.
+  the thread's last wake. Its member is the run's server-stamped one: message ids are
+  client-chosen, so a `board:` id only sets the hop. Fenced linked work cannot post.
 - **Guest links are not sessions.** [GuestShareService](../../apps/server/src/guest/GuestShareService.ts)
   issues HMAC tokens bound to one share in the thread projection—never `SessionStore` rows—so no
   RPC, WebSocket, or MCP route can accept one. Closing, replacing, or archiving the share revokes

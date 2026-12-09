@@ -25,12 +25,12 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Schedule from "effect/Schedule";
-import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
@@ -126,7 +126,7 @@ const wakePostId = (messageId: string, threadId: ThreadId) => {
 };
 
 /** Covers a store still starting or a busy database; the deterministic message id keeps retries single. */
-const wakeRetry = { schedule: Schedule.exponential("200 millis"), times: 5 } as const;
+const wakeRetry = { schedule: Schedule.exponential("200 millis"), times: 3 } as const;
 
 /** @public */
 export const make = Effect.gen(function* () {
@@ -136,7 +136,8 @@ export const make = Effect.gen(function* () {
   const grants = yield* Effect.serviceOption(ProjectMemberGrants);
   const random = yield* SecureRandom.SecureRandom;
   const changes = yield* PubSub.unbounded<BoardPost>();
-  const deliveryLock = yield* Semaphore.make(1);
+  /** Posts being delivered; a second deliver of one waits for the first instead of waking twice. */
+  const delivering = new Map<BoardPostId, Deferred.Deferred<void>>();
   const scope = yield* Effect.scope;
 
   const projectShell = Effect.fnUntraced(function* (projectId: ProjectId) {
@@ -279,8 +280,12 @@ export const make = Effect.gen(function* () {
   });
 
   const deliver = (postId: BoardPostId) =>
-    deliveryLock.withPermits(1)(
-      Effect.gen(function* () {
+    Effect.suspend(() => {
+      const running = delivering.get(postId);
+      if (running !== undefined) return Deferred.await(running);
+      const done = Deferred.makeUnsafe<void>();
+      delivering.set(postId, done);
+      return Effect.gen(function* () {
         const stored = yield* repository.get(postId).pipe(Effect.mapError(failed));
         if (Option.isNone(stored)) return;
         const post = stored.value;
@@ -308,12 +313,19 @@ export const make = Effect.gen(function* () {
         }
         const updated = yield* repository.get(postId).pipe(Effect.mapError(failed));
         if (Option.isSome(updated)) yield* publish(updated.value);
-      }),
-    );
+      }).pipe(
+        Effect.ensuring(
+          Effect.suspend(() => {
+            delivering.delete(postId);
+            return Deferred.succeed(done, undefined);
+          }),
+        ),
+      );
+    });
 
   /**
    * An agent's post continues the run it is in: a run a board post started answers that post one
-   * hop further, for the same member; any other run starts a chain as whoever sent it.
+   * hop further; any other run starts a new chain. The member is always the run's.
    */
   const agentChain = Effect.fnUntraced(function* (threadId: ThreadId) {
     const fresh = { hop: 0, requestedByMemberId: null as string | null };
@@ -325,15 +337,23 @@ export const make = Effect.gen(function* () {
     );
     const run = runs.find((candidate) => candidate.id === shell.activeRunId);
     if (run === undefined) return fresh;
+    // The server stamps the run's member; a client can pick any message id, so it only sets the hop.
+    const requestedByMemberId = run.requestedByMemberId ?? null;
     const wokenBy = wakePostId(run.userMessageId, threadId);
     const post = wokenBy === undefined ? Option.none() : yield* repository.get(wokenBy);
-    return Option.match(post, {
-      onNone: () => ({ hop: 0, requestedByMemberId: run.requestedByMemberId ?? null }),
-      onSome: (waking) => ({
-        hop: waking.hop + 1,
-        requestedByMemberId: waking.requestedByMemberId,
-      }),
-    });
+    const continues = Option.filter(
+      post,
+      (waking) =>
+        waking.projectId === shell.projectId &&
+        waking.requestedByMemberId === requestedByMemberId &&
+        waking.deliveries.some(
+          (delivery) => delivery.recipient === boardThreadParticipantId(threadId),
+        ),
+    );
+    return {
+      hop: Option.match(continues, { onNone: () => 0, onSome: (waking) => waking.hop + 1 }),
+      requestedByMemberId,
+    };
   }, Effect.mapError(failed));
 
   const post: ProjectBoard["Service"]["post"] = Effect.fn("ProjectBoard.post")(

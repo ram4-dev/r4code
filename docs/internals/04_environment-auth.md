@@ -57,7 +57,10 @@ model.
   recipe ([GitHubRecipes.ts](../../apps/server/src/scheduledTasks/GitHubRecipes.ts)) reads the
   pull request and publishes its review or failure issue with the server's own GitHub credential,
   after the run ends; the run never holds it. A head from a fork, or one whose origin is unknown,
-  runs in plan mode with every command needing approval. A run that carries a project member's
+  runs in plan mode with every command needing approval, and its reply is kept in the thread
+  rather than published, since the fork's author can steer it. The recipe's own modes live in
+  `github_json`; the mode columns hold the restricted ones, so a server without recipes runs those
+  deliveries only with approvals. A run that carries a project member's
   words (`requestedByMemberId`) is withheld, since publishing it would speak for the owner. Only the
   owner changes recipes: the Settings RPCs refuse members and MCP refuses to edit or delete them.
 - **Guest links are not sessions.** [GuestShareService](../../apps/server/src/guest/GuestShareService.ts)

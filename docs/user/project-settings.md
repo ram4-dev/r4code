@@ -90,6 +90,6 @@ Turn on **Review GitHub pull requests** in a webhook task (web/desktop) to revie
 
 - **Once per commit**: Redeliveries and further events for a commit already reviewed show as **Duplicate**. Push a new commit to review again.
 - **Credentials**: The server publishes with its own GitHub sign-in (see [Source control](./source-control.md)) after the run ends; the agent never receives it. If a publish is interrupted, the server looks for the earlier review or issue on GitHub before trying again, so a retry never posts twice.
-- **Forks**: Pull requests from forks run in plan mode, and every command needs your approval.
+- **Forks**: Pull requests from forks run in plan mode, and every command needs your approval. Their reviews stay in the thread instead of being published.
 - **Shared projects**: If a project member writes in a review's thread before it ends, its result is not published.
 - **Agents**: Agents can list recipe tasks but not change or delete them; edit them in Settings.

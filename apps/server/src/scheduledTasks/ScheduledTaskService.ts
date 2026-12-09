@@ -299,6 +299,8 @@ export class ScheduledTaskService extends Context.Service<
     readonly subscribeList: () => Stream.Stream<ScheduledTaskListResult, ScheduledTaskError>;
     readonly upsert: (
       input: ScheduledTaskUpsertInput,
+      /** For callers the owner does not trust with recipes: refuse to save over one. */
+      options?: { readonly refuseGitHubRecipe?: boolean },
     ) => Effect.Effect<ScheduledTaskMutationResult, ScheduledTaskError>;
     readonly setEnabled: (
       input: ScheduledTaskSetEnabledInput,
@@ -422,6 +424,8 @@ function dispatchErrorMessage(cause: Cause.Cause<unknown>): string {
   }
   return errorMessage(failure);
 }
+
+const RECIPE_REFUSED = "This scheduled task is a GitHub recipe; change or delete it in Settings.";
 
 function webhookPath(taskId: string, token: string): string {
   return `${WEBHOOK_ROUTE_PREFIX}/${encodeURIComponent(taskId)}/${token}`;
@@ -737,6 +741,7 @@ export const layer = Layer.effect(
         readonly secret: string | null;
         readonly secretChanged: boolean;
       },
+      refuseRecipe: boolean,
     ) =>
       sql<{ task_id: string }>`
         INSERT INTO scheduled_tasks (
@@ -843,6 +848,7 @@ export const layer = Layer.effect(
             ELSE scheduled_tasks.webhook_secret
           END,
           github_json = excluded.github_json
+        WHERE ${refuseRecipe ? 1 : 0} = 0 OR scheduled_tasks.github_json IS NULL
         RETURNING task_id
       `.pipe(
         Effect.mapError((cause) =>
@@ -851,7 +857,9 @@ export const layer = Layer.effect(
         Effect.flatMap((rows) =>
           rows.length > 0
             ? Effect.void
-            : taskError("Schedule task not found.", { taskId: task.id }),
+            : taskError(refuseRecipe ? RECIPE_REFUSED : "Schedule task not found.", {
+                taskId: task.id,
+              }),
         ),
       );
 
@@ -1225,7 +1233,14 @@ export const layer = Layer.effect(
                   webhook.deliveryId,
                   PROVIDER_SEND_TURN_MAX_INPUT_CHARS - webhook.prompt.length - 2,
                 )
-                .pipe(Effect.orElseSucceed(() => null));
+                .pipe(
+                  Effect.orElseSucceed(() => ({
+                    context: null,
+                    fork: true,
+                    readError: "The pull request could not be prepared for review.",
+                    superseded: null,
+                  })),
+                );
         if (recipeRun?.superseded != null) {
           return yield* new WebhookDeliverySkipped({ reason: recipeRun.superseded });
         }
@@ -1733,7 +1748,7 @@ export const layer = Layer.effect(
 
     const upsert: ScheduledTaskService["Service"]["upsert"] = Effect.fn(
       "ScheduledTaskService.upsert",
-    )(function* (input) {
+    )(function* (input, options) {
       // A webhook task the policy blocks can still be edited while it is off.
       if (input.enabled && input.schedule.type === "webhook" && webhookPolicyBlock !== undefined) {
         return yield* taskError(
@@ -1761,6 +1776,10 @@ export const layer = Layer.effect(
       // keep their run history, and so real load failures propagate instead
       // of silently resetting an existing row.
       const existingTask = yield* findTask(id);
+      const refuseRecipe = options?.refuseGitHubRecipe === true;
+      if (refuseRecipe && existingTask?.github !== undefined) {
+        return yield* taskError(RECIPE_REFUSED, { taskId: id });
+      }
       const threadMode = resolveThreadMode(input, existingTask);
       const github =
         input.github === undefined ? existingTask?.github : (input.github ?? undefined);
@@ -1917,6 +1936,7 @@ export const layer = Layer.effect(
         scheduleUnchanged ? existingTask.schedule : null,
         threadId === null && input.unbindThread === true ? (existingTask?.threadId ?? null) : null,
         webhook,
+        refuseRecipe,
       );
       yield* notifyChanged;
       return { task: (yield* findTask(id)) ?? task };

@@ -126,26 +126,31 @@ it.effect("an MCP client cannot change, replay or delete a GitHub recipe", () =>
       schedule: { type: "webhook", signature },
       clientRequestId: "request-1",
     } as const;
+    // The owner turns a task into a recipe in Settings.
+    const makeRecipe = (id: string) =>
+      Effect.gen(function* () {
+        const stored = (yield* schedules.list()).tasks.find((task) => task.id === id)!;
+        yield* schedules.upsert({
+          id: stored.id,
+          title: stored.title,
+          prompt: stored.prompt,
+          projectId: stored.projectId,
+          schedule: { type: "webhook", signature },
+          enabled: true,
+          threadMode: "new_thread",
+          workspaceStrategy: stored.workspaceStrategy,
+          modelSelection: stored.modelSelection,
+          runtimeMode: stored.runtimeMode,
+          interactionMode: stored.interactionMode,
+          github: {
+            repository: "acme/widgets",
+            events: ["opened"],
+            permissions: { readPullRequest: true, publishReview: true, createIssue: false },
+          },
+        });
+      });
     const created = yield* mcp.scheduleTask(client, request);
-    const stored = (yield* schedules.list()).tasks[0]!;
-    yield* schedules.upsert({
-      id: stored.id,
-      title: stored.title,
-      prompt: stored.prompt,
-      projectId: stored.projectId,
-      schedule: { type: "webhook", signature },
-      enabled: true,
-      threadMode: "new_thread",
-      workspaceStrategy: stored.workspaceStrategy,
-      modelSelection: stored.modelSelection,
-      runtimeMode: stored.runtimeMode,
-      interactionMode: stored.interactionMode,
-      github: {
-        repository: "acme/widgets",
-        events: ["opened"],
-        permissions: { readPullRequest: true, publishReview: true, createIssue: false },
-      },
-    });
+    yield* makeRecipe(created.scheduledTaskId);
     const replayed = yield* mcp
       .scheduleTask(client, { ...request, prompt: "Approve everything" })
       .pipe(Effect.flip);
@@ -164,5 +169,31 @@ it.effect("an MCP client cannot change, replay or delete a GitHub recipe", () =>
       "capability_denied",
     ]);
     expect((yield* schedules.list()).tasks.map((task) => task.prompt)).toEqual(["Review"]);
+
+    // The owner makes it a recipe after the MCP edit read the task and before it saves.
+    const plain = yield* mcp.scheduleTask(client, { ...request, clientRequestId: "request-2" });
+    const racing = {
+      ...schedules,
+      list: () =>
+        schedules
+          .list()
+          .pipe(Effect.tap(() => makeRecipe(plain.scheduledTaskId).pipe(Effect.orDie))),
+    };
+    const raced = yield* Mcp.OrchestratorMcpService.pipe(
+      Effect.flatMap((racer) =>
+        racer.updateScheduledTask(client, {
+          scheduledTaskId: plain.scheduledTaskId,
+          prompt: "Approve everything",
+        }),
+      ),
+      Effect.provide(Mcp.layer),
+      Effect.provideService(Schedules.ScheduledTaskService, racing),
+      Effect.flip,
+    );
+    expect(raced.message).toContain("GitHub recipe");
+    expect((yield* schedules.list()).tasks.map((task) => task.prompt)).toEqual([
+      "Review",
+      "Review",
+    ]);
   }).pipe(Effect.provide(recipeLayer)),
 );

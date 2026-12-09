@@ -251,6 +251,7 @@ export const make = Effect.fn("GitHubRecipes.make")(function* (deps: {
     const from = ["publishing"];
     if (
       recipe === undefined ||
+      recipe.repository.toLowerCase() !== row.repository.toLowerCase() ||
       (kind === "review" ? !recipe.permissions.publishReview : !recipe.permissions.createIssue)
     ) {
       yield* finish(deliveryId, from, "skipped", {

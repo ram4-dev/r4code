@@ -134,7 +134,14 @@ export const make = Effect.gen(function* () {
           path,
           accept: "application/vnd.github.diff",
           maxResponseBytes: MAX_DIFF_BYTES,
-        });
+        }).pipe(
+          Effect.map((response) => ({ body: response.body, truncated: response.truncated })),
+          // GitHub refuses a diff past its own file and line limits instead of cutting it short.
+          Effect.catchIf(
+            (error) => error._tag === "GitHubApiResponseError" && error.status === 406,
+            () => Effect.succeed({ body: "", truncated: true }),
+          ),
+        );
         return {
           title: detail.title,
           body: detail.body ?? "",

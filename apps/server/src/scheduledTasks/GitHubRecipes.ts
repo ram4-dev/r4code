@@ -387,10 +387,16 @@ export const make = Effect.fn("GitHubRecipes.make")(function* (deps: {
     runs: ReadonlyArray<OrchestrationV2Run>,
   ) {
     if (runs.some((run) => run.requestedByMemberId !== undefined)) return true;
-    const { messages } = yield* threads.getProjectThreadRecords(thread, ["messages"], {
-      messageRunIds: runs.map((run) => run.id),
-    });
-    return messages.some((message) => message.requestedByMemberId !== undefined);
+    // A recipe run has its own thread, so any member's answer to one of its requests counts.
+    const { messages, runtimeRequests } = yield* threads.getProjectThreadRecords(
+      thread,
+      ["messages", "runtimeRequests"],
+      { messageRunIds: runs.map((run) => run.id) },
+    );
+    return (
+      messages.some((message) => message.requestedByMemberId !== undefined) ||
+      runtimeRequests.some((request) => request.requestedByMemberId !== undefined)
+    );
   });
 
   const outcomeOf = Effect.fn("GitHubRecipes.outcomeOf")(function* (

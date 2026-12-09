@@ -40,6 +40,7 @@ interface RunScript {
   status: "completed" | "failed";
   reply: string;
   memberMessage: boolean;
+  memberAnswer: boolean;
 }
 
 /** GitHub as the recipe sees it, kept in memory. A lost answer keeps the write and fails the call. */
@@ -145,6 +146,9 @@ const fakeThreads = (script: RunScript) => {
           fields.includes("messages") && script.memberMessage
             ? [{ id: "message-member", runId: "run-1", requestedByMemberId: "member-1" }]
             : [],
+        runtimeRequests: script.memberAnswer
+          ? [{ id: "request-1", status: "resolved", requestedByMemberId: "member-1" }]
+          : [],
         turnItems: [],
       } as never)) as never,
     waitForThread: () =>
@@ -182,6 +186,7 @@ const withService = <A, E>(
       status: "completed",
       reply: "Looks good: the cache is bounded.",
       memberMessage: false,
+      memberAnswer: false,
       ...options.script,
     };
     const dependencies = Layer.mergeAll(
@@ -549,29 +554,36 @@ it.effect("runs a fork's pull request without trust and keeps its reply", () =>
 );
 
 it.effect("withholds a run a project member took part in", () =>
-  Effect.gen(function* () {
-    const github = yield* makeGitHub;
-    yield* withService(
-      github,
-      ({ service, dispatch }) =>
-        Effect.gen(function* () {
-          const { task } = yield* service.upsert(yield* recipeInput());
-          const withheld = yield* service.subscribeList().pipe(
-            Stream.map(({ tasks }) => tasks.find((candidate) => candidate.id === task.id)),
-            Stream.filter((current) => current?.lastRunError?.includes("project member") === true),
-            Stream.runHead,
-            Effect.forkChild,
-          );
-          yield* service.triggerWebhook(delivery(task));
-          yield* TestClock.adjust("10 seconds");
-          yield* dispatch;
-          yield* Fiber.join(withheld);
-          assert.equal(github.state.reviews.length, 0);
-          assert.equal(github.state.issues.length, 0);
-        }),
-      { script: { memberMessage: true } },
-    );
-  }),
+  Effect.forEach(
+    [{ memberMessage: true }, { memberAnswer: true }],
+    (script) =>
+      Effect.gen(function* () {
+        const github = yield* makeGitHub;
+        yield* withService(
+          github,
+          ({ service, dispatch }) =>
+            Effect.gen(function* () {
+              const { task } = yield* service.upsert(yield* recipeInput());
+              const withheld = yield* service.subscribeList().pipe(
+                Stream.map(({ tasks }) => tasks.find((candidate) => candidate.id === task.id)),
+                Stream.filter(
+                  (current) => current?.lastRunError?.includes("project member") === true,
+                ),
+                Stream.runHead,
+                Effect.forkChild,
+              );
+              yield* service.triggerWebhook(delivery(task));
+              yield* TestClock.adjust("10 seconds");
+              yield* dispatch;
+              yield* Fiber.join(withheld);
+              assert.equal(github.state.reviews.length, 0);
+              assert.equal(github.state.issues.length, 0);
+            }),
+          { script },
+        );
+      }),
+    { discard: true },
+  ),
 );
 
 it.effect("opens one issue for a failed version", () =>

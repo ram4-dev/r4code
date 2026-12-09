@@ -1424,6 +1424,23 @@ export const OrchestrationV2ContextHandoff = Schema.Struct({
       omittedItemIds: Schema.optional(Schema.Array(TurnItemId)),
     }),
   ),
+  /**
+   * The lines a side chat's context was rendered from, with the item each came from. Each turn
+   * renders it again, so words no longer allowed to reach a provider drop out.
+   */
+  digest: Schema.optional(
+    Schema.Struct({
+      parentThreadId: ThreadId,
+      omitted: Schema.Boolean,
+      lines: Schema.Array(
+        Schema.Struct({
+          text: Schema.String,
+          itemId: Schema.optional(TurnItemId),
+          threadId: Schema.optional(ThreadId),
+        }),
+      ),
+    }),
+  ),
   detailInTurnItem: Schema.optional(Schema.Literal(true)),
   createdByProviderInstanceId: Schema.NullOr(ProviderInstanceId),
   createdAt: Schema.DateTimeUtc,

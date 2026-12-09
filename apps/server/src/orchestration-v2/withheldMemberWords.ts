@@ -44,7 +44,9 @@ export const withheldMemberMessages = Effect.fn("withheldMemberMessages")(functi
     ...unsent.flatMap((messageId) => loaded.get(messageId) ?? []),
     ...(missing.length === 0
       ? []
-      : (yield* projectionStore.getMessagesById(source.thread.id, missing)).values()),
+      : (yield* projectionStore.getMessagesById(source.thread.id, missing, {
+          sentByMember: true,
+        })).values()),
   ];
   const allowed = new Map<string, boolean>();
   for (const message of messages) {

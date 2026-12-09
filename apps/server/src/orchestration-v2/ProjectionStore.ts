@@ -636,6 +636,8 @@ export interface ProjectionStoreV2Shape {
   readonly getMessagesById: (
     threadId: ThreadId,
     messageIds: ReadonlyArray<MessageId>,
+    /** Only messages a project member sent. */
+    options?: { readonly sentByMember?: true },
   ) => Effect.Effect<
     ReadonlyMap<MessageId, OrchestrationV2ConversationMessage>,
     ProjectionStoreV2Error
@@ -7445,7 +7447,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     );
 
     const getMessagesById = Effect.fn("ProjectionStore.getMessagesById")(
-      function* (threadId: ThreadId, messageIds: ReadonlyArray<MessageId>) {
+      function* (
+        threadId: ThreadId,
+        messageIds: ReadonlyArray<MessageId>,
+        options?: { readonly sentByMember?: true },
+      ) {
         if (messageIds.length === 0)
           return new Map<MessageId, OrchestrationV2ConversationMessage>();
         const rows = yield* sql<PayloadRow>`
@@ -7454,6 +7460,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           CROSS JOIN orchestration_v2_projection_messages AS message
             ON message.message_id = requested.value
           WHERE message.thread_id = ${threadId}
+          ${
+            options?.sentByMember === true
+              ? sql`AND json_type(message.payload_json, '$.requestedByMemberId') IS NOT NULL`
+              : sql``
+          }
         `;
         const messages = yield* decodeRows(decodeMessagePayload, threadId)(rows);
         return new Map(messages.map((message) => [message.id, message]));

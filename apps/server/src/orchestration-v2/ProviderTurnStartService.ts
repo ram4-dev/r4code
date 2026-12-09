@@ -910,17 +910,21 @@ export const layer: Layer.Layer<
       const withheldMessages = yield* Effect.cached(
         withheldMemberMessages(memberGrants, projectionStore, projection),
       );
-      // Handoffs can carry history from a fork's source threads, so each one is checked too.
+      // Handoffs and side chat digests carry other threads' items too, so each thread is checked.
       const withheldItemIds = Effect.fn("ProviderTurnStartService.withheldItemIds")(function* (
         handoffs: ReadonlyArray<OrchestrationV2ContextHandoff>,
       ) {
-        const sourceThreadIds = handoffs
-          .flatMap((handoff) => handoff.history?.messages ?? [])
-          .filter(
-            (historical) =>
-              historical.kind === "user_message" && historical.threadId !== projection.thread.id,
-          )
-          .map((historical) => historical.threadId);
+        const sourceThreadIds = [
+          ...handoffs
+            .flatMap((handoff) => handoff.history?.messages ?? [])
+            .filter((historical) => historical.kind === "user_message")
+            .map((historical) => historical.threadId),
+          ...handoffs.flatMap((handoff) =>
+            (handoff.digest?.lines ?? []).flatMap((line) =>
+              line.threadId === undefined ? [] : [line.threadId],
+            ),
+          ),
+        ].filter((threadId) => threadId !== projection.thread.id);
         const withheld = [
           ...(yield* withheldMessages),
           ...(yield* withheldMemberMessagesIn(memberGrants, projectionStore, sourceThreadIds)),
@@ -2625,7 +2629,10 @@ export const layer: Layer.Layer<
           const sideChatContext =
             sideChatHandoff === undefined || compact || slashCommand
               ? ""
-              : sideChatHandoff.summaryText;
+              : ContextHandoffService.sideChatContextText(
+                  sideChatHandoff,
+                  yield* withheldItemIds([sideChatHandoff]),
+                );
           // Record inline handoffs before startTurn so an immediate dropped terminal can restore them.
           inlineDeliveredHandoffs = [
             ...delivery.inlineHandoffs.map((handoff) =>

@@ -274,39 +274,81 @@ function makeForkDeltaSummary(input: {
 
 const SIDE_CHAT_CONTEXT_MAX_CHARS = 8_000;
 
+const SIDE_CHAT_FRAMING =
+  "You are in a side chat beside the main thread. The main thread may still be running in the same worktree. Answer the user's questions; do not continue or redo the main thread's task.";
+const SIDE_CHAT_HEADER = "Main thread activity since this side chat's starting point:";
+const SIDE_CHAT_TRUNCATED = "- Earlier items truncated.";
+const sideChatFooter = (parentThreadId: ThreadId) =>
+  `Use t3_thread_read on thread ${parentThreadId} to see the main thread's live state.`;
+
+type SideChatDigest = NonNullable<OrchestrationV2ContextHandoff["digest"]>;
+
 /** Oldest first; raw parent items are summarized only until the context cap is reached. */
+function selectSideChatDigest(input: {
+  readonly parentThreadId: ThreadId;
+  readonly digest: ReadonlyArray<string | OrchestrationV2TurnItem>;
+}): SideChatDigest {
+  const lines: Array<SideChatDigest["lines"][number]> = [];
+  let omitted = false;
+  // The cap covers the whole block, so the fixed lines are reserved before any digest line.
+  let remaining =
+    SIDE_CHAT_CONTEXT_MAX_CHARS -
+    [
+      SIDE_CHAT_FRAMING,
+      "",
+      SIDE_CHAT_HEADER,
+      SIDE_CHAT_TRUNCATED,
+      "",
+      sideChatFooter(input.parentThreadId),
+    ].join("\n").length;
+  for (let index = input.digest.length - 1; index >= 0; index--) {
+    const item = input.digest[index]!;
+    const text = typeof item === "string" ? item : summarizeDeltaItem(item);
+    if (text === null) continue;
+    if (text.length + 1 > remaining) {
+      omitted = true;
+      break;
+    }
+    lines.unshift(
+      typeof item === "string" ? { text } : { text, itemId: item.id, threadId: item.threadId },
+    );
+    remaining -= text.length + 1;
+  }
+  return { parentThreadId: input.parentThreadId, omitted, lines };
+}
+
+function renderSideChatContext(
+  digest: SideChatDigest,
+  withheldItemIds: ReadonlySet<string> = new Set(),
+): string {
+  const kept = digest.lines.flatMap((line) =>
+    line.itemId !== undefined && withheldItemIds.has(line.itemId) ? [] : [line.text],
+  );
+  return [
+    SIDE_CHAT_FRAMING,
+    ...(kept.length === 0
+      ? []
+      : ["", SIDE_CHAT_HEADER, ...(digest.omitted ? [SIDE_CHAT_TRUNCATED] : []), ...kept]),
+    "",
+    sideChatFooter(digest.parentThreadId),
+  ].join("\n");
+}
+
 export function makeSideChatContext(input: {
   readonly parentThreadId: ThreadId;
   readonly digest: ReadonlyArray<string | OrchestrationV2TurnItem>;
 }): string {
-  const framing =
-    "You are in a side chat beside the main thread. The main thread may still be running in the same worktree. Answer the user's questions; do not continue or redo the main thread's task.";
-  const header = "Main thread activity since this side chat's starting point:";
-  const truncated = "- Earlier items truncated.";
-  const footer = `Use t3_thread_read on thread ${input.parentThreadId} to see the main thread's live state.`;
-  const kept: Array<string> = [];
-  let omitted = false;
-  // The cap covers the whole block, so the fixed lines are reserved before any digest line.
-  let remaining =
-    SIDE_CHAT_CONTEXT_MAX_CHARS - [framing, "", header, truncated, "", footer].join("\n").length;
-  for (let index = input.digest.length - 1; index >= 0; index--) {
-    const item = input.digest[index]!;
-    const line = typeof item === "string" ? item : summarizeDeltaItem(item);
-    if (line === null) continue;
-    if (line.length + 1 > remaining) {
-      omitted = true;
-      break;
-    }
-    kept.unshift(line);
-    remaining -= line.length + 1;
-  }
-  return [
-    framing,
-    ...(kept.length === 0 ? [] : ["", header, ...(omitted ? [truncated] : []), ...kept]),
-    "",
-    footer,
-  ].join("\n");
+  return renderSideChatContext(selectSideChatDigest(input));
 }
+
+/** The side chat context a turn sends, rendered then so that withheld items stay out. */
+export const sideChatContextText = (
+  handoff: OrchestrationV2ContextHandoff,
+  withheldItemIds: ReadonlySet<string>,
+): string =>
+  handoff.digest === undefined
+    ? handoff.summaryText
+    : renderSideChatContext(handoff.digest, withheldItemIds);
 
 /** Side chat context is prepended to the provider prompt, never replayed as budgeted history. */
 export const isSideChatContextHandoff = (handoff: OrchestrationV2ContextHandoff): boolean =>
@@ -593,6 +635,10 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
     const prepareSideChatContext = Effect.fn(
       "orchestrationV2.contextHandoff.prepareSideChatContext",
     )(function* (input: Parameters<ContextHandoffServiceV2Shape["prepareSideChatContext"]>[0]) {
+      const digest = selectSideChatDigest({
+        parentThreadId: input.parentThreadId,
+        digest: input.parentItems,
+      });
       const handoffId = yield* idAllocator.allocate
         .contextHandoff({
           threadId: input.threadId,
@@ -622,10 +668,8 @@ const makeContextHandoffService = Effect.fn("orchestrationV2.ContextHandoffServi
         strategy: "manual_context",
         status: "ready",
         summaryMessageId: null,
-        summaryText: makeSideChatContext({
-          parentThreadId: input.parentThreadId,
-          digest: input.parentItems,
-        }),
+        summaryText: renderSideChatContext(digest),
+        digest,
         createdByProviderInstanceId: null,
         createdAt: input.createdAt,
         updatedAt: input.createdAt,

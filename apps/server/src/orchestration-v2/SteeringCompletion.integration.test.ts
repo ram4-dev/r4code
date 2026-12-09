@@ -2312,6 +2312,100 @@ it.effect("does not resume unsent words for a member who lost access", () =>
   }),
 );
 
+// Settles a thread's latest turn as the provider would, optionally with its prompt dropped.
+const settleLatestTurn = Effect.fn(function* (
+  threadId: ThreadId,
+  status: "interrupted" | "completed",
+  promptDropped: boolean,
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  yield* (yield* ThreadCommandExecutor.ThreadCommandExecutor).withLock(threadId, Effect.void);
+  const projection = yield* orchestrator.getThreadProjection(threadId);
+  const run = projection.runs.at(-1)!;
+  const turn = projection.providerTurns.find((turn) => turn.runAttemptId === run.activeAttemptId)!;
+  const now = yield* DateTime.now;
+  yield* (yield* EventSink.EventSinkV2).write({
+    events: [
+      {
+        id: EventId.make(`${run.id}:settled-turn`),
+        type: "provider-turn.updated",
+        threadId,
+        occurredAt: now,
+        payload: { ...turn, status, completedAt: now, ...(promptDropped ? { promptDropped } : {}) },
+      },
+      {
+        id: EventId.make(`${run.id}:settled-run`),
+        type: "run.updated",
+        threadId,
+        occurredAt: now,
+        payload: { ...run, status, completedAt: now },
+      },
+    ],
+  });
+});
+
+it.effect("renders a carried side chat digest without a removed member's unsent words", () =>
+  Effect.gen(function* () {
+    const name = "side-chat-carried-digest";
+    const { started, layer } = yield* nextTurnSelectionHarness(name);
+    const grants = revocableEditor(ProjectId.make(`project:${name}`));
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startTurn(name, "Ana's unsent words", "ana");
+      yield* settleLatestTurn(threadId, "interrupted", true);
+      const sideChatId = ThreadId.make(`side:${name}`);
+      yield* orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("side-fork"),
+        sourceThreadId: threadId,
+        targetThreadId: sideChatId,
+        sourcePoint: { type: "latest_stable" },
+        sideChat: true,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const send = (key: string, text: string) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(key),
+          threadId: sideChatId,
+          messageId: MessageId.make(`message:${key}`),
+          text,
+          attachments: [],
+          modelSelection: runSelection,
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+      // A slash command sends no context, so the digest built while Ana was an editor is carried.
+      const sideRunning = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) =>
+            event.threadId === sideChatId &&
+            event.type === "provider-turn.updated" &&
+            event.payload.status === "running",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
+      yield* send("side-1", "/status");
+      yield* worker.drain();
+      yield* Fiber.join(sideRunning);
+      yield* settleLatestTurn(sideChatId, "completed", false);
+      yield* grants.revoke;
+      yield* send("side-2", "owner side question");
+      yield* worker.drain();
+
+      const sideTurn = started.at(-1)!.message.text;
+      assert.include(sideTurn, "owner side question");
+      assert.include(sideTurn, "You are in a side chat beside the main thread.");
+      assert.notInclude(sideTurn, "Ana's unsent words");
+    }).pipe(Effect.provide(layer.pipe(Layer.provide(grants.layer))));
+  }),
+);
+
 it.effect("keeps the owner's queue moving past a refused member start", () =>
   Effect.gen(function* () {
     const name = "refused-member-start-queue";

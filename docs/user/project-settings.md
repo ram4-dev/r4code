@@ -88,7 +88,7 @@ Turn on **Review GitHub pull requests** in a webhook task (web/desktop) to revie
 3. Grant each permission on its own: **Read the pull request** adds the pull request and its diff to the prompt, **Publish a review** posts the run's final reply as a review of the head commit, and **Open an issue when a run fails** opens one issue per failed commit.
 4. In GitHub, add a webhook for **Pull requests** pointing at the task's URL, with content type `application/json` and the same secret.
 
-- **Once per commit**: Redeliveries and further events for a commit already reviewed show as **Duplicate**. Push a new commit to review again.
+- **Once per commit**: Redeliveries and further events for a commit already reviewed show as **Duplicate**. Push a new commit to review again. If GitHub could not be reached to read the pull request, the commit is left unclaimed: redeliver the event from GitHub to try again.
 - **Credentials**: The server publishes with its own GitHub sign-in (see [Source control](./source-control.md)) after the run ends; the agent never receives it. If a publish is interrupted, the server looks for the earlier review or issue on GitHub before trying again, so a retry never posts twice.
 - **Forks**: Pull requests from forks run in plan mode, and every command needs your approval. Their reviews stay in the thread instead of being published.
 - **Shared projects**: If a project member writes in a review's thread before it ends, its result is not published.

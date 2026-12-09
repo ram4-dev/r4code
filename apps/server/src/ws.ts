@@ -306,6 +306,7 @@ import * as SessionStore from "./auth/SessionStore.ts";
 import * as ProjectMemberRpc from "./auth/ProjectMemberRpc.ts";
 import * as ProjectMemberGrants from "./auth/ProjectMemberGrants.ts";
 import * as ProjectMembers from "./auth/ProjectMembers.ts";
+import * as ProjectBoard from "./board/ProjectBoard.ts";
 import { failEnvironmentAuthInvalid, failEnvironmentInternal } from "./auth/http.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import { isNetworkPath } from "@t3tools/shared/path";
@@ -1725,6 +1726,12 @@ export const layerWsRpc = (
       const secretResolver = yield* SecretResolver.SecretResolver;
       const peerLinks = yield* PeerLinks.PeerLinks;
       const projectMembers = yield* ProjectMembers.ProjectMembersAdmin;
+      const projectBoard = yield* ProjectBoard.ProjectBoard;
+      // Only the session decides who a post is from.
+      const boardAuthor: ProjectBoard.BoardAuthor =
+        memberAccess === undefined
+          ? { kind: "owner" }
+          : { kind: "member", memberId: memberAccess.memberId };
       const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
       const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
       const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
@@ -2214,6 +2221,11 @@ export const layerWsRpc = (
           Effect.map(projectMembers.remove(input.memberId), (members) => ({ members })),
         [WS_METHODS.projectMembersCreatePairing]: (input) =>
           projectMembers.createPairing(input.memberId),
+        [WS_METHODS.projectBoardSubscribe]: (input) => projectBoard.subscribe(input),
+        [WS_METHODS.projectBoardRead]: (input) => projectBoard.read(input),
+        [WS_METHODS.projectBoardPost]: (input) =>
+          Effect.map(projectBoard.post(boardAuthor, input), (post) => ({ post })),
+        [WS_METHODS.projectBoardParticipants]: (input) => projectBoard.participants(input),
         [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
           Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": command.commandId,
@@ -4283,6 +4295,7 @@ export const layer = Layer.unwrap(
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const peerLinks = yield* PeerLinks.PeerLinks;
     const projectMembers = yield* ProjectMembers.ProjectMembersAdmin;
+    const projectBoard = yield* ProjectBoard.ProjectBoard;
     const memberGrants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
@@ -4415,7 +4428,12 @@ export const layer = Layer.unwrap(
                 ),
               ),
               Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinks)),
-              Layer.provide(Layer.succeed(ProjectMembers.ProjectMembersAdmin, projectMembers)),
+              Layer.provide(
+                Layer.merge(
+                  Layer.succeed(ProjectMembers.ProjectMembersAdmin, projectMembers),
+                  Layer.succeed(ProjectBoard.ProjectBoard, projectBoard),
+                ),
+              ),
               Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),
               Layer.provide(Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay)),
               Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),

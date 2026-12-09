@@ -1,0 +1,95 @@
+import {
+  OrchestratorMcpFailure,
+  type ProjectBoardError,
+  type ProjectId,
+  parseBoardParticipantId,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+
+import * as ProjectBoard from "../../../board/ProjectBoard.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as McpToolAccess from "../../McpToolAccess.ts";
+import { BoardToolkit } from "./tools.ts";
+
+const boardFailure = (error: ProjectBoardError) =>
+  new OrchestratorMcpFailure({
+    code: error.reason === "failed" ? "orchestration_error" : "invalid_request",
+    message: error.message,
+  });
+
+/** The project named, or the calling thread's own. */
+const boardProject = Effect.fn("mcp.board.project")(function* (projectId: ProjectId | undefined) {
+  if (projectId !== undefined) return projectId;
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  if (scope.thread !== undefined) {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const metadata = yield* threads
+      .getThreadLinkMetadata([scope.thread.threadId])
+      .pipe(Effect.orElseSucceed(() => ({})));
+    const own = (metadata as Record<string, { readonly projectId: ProjectId | null }>)[
+      scope.thread.threadId
+    ]?.projectId;
+    if (own !== undefined && own !== null) return own;
+  }
+  return yield* new OrchestratorMcpFailure({
+    code: "invalid_request",
+    message: "Name the board's project with projectId.",
+  });
+});
+
+const handlers = {
+  t3_board_read: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      const board = yield* ProjectBoard.ProjectBoard;
+      return yield* board
+        .read({
+          projectId: yield* boardProject(input.projectId),
+          ...(input.afterSequence === undefined ? {} : { afterSequence: input.afterSequence }),
+          ...(input.limit === undefined ? {} : { limit: input.limit }),
+        })
+        .pipe(Effect.mapError(boardFailure));
+    }),
+  ),
+  t3_board_participants: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      const board = yield* ProjectBoard.ProjectBoard;
+      return yield* board
+        .participants({
+          projectId: yield* boardProject(input.projectId),
+          ...(input.query === undefined ? {} : { query: input.query }),
+        })
+        .pipe(Effect.mapError(boardFailure));
+    }),
+  ),
+  // A mentioned agent is sent the post, so it is checked as a send to that thread.
+  t3_board_post: McpToolAccess.writesThreads(
+    (input) =>
+      (input.mentions ?? []).flatMap((id) => {
+        const ref = parseBoardParticipantId(id);
+        return ref?.kind === "agent" ? [ref.threadId] : [];
+      }),
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const board = yield* ProjectBoard.ProjectBoard;
+        const random = yield* SecureRandom.SecureRandom;
+        const author: ProjectBoard.BoardAuthor =
+          scope.thread === undefined
+            ? { kind: "owner" }
+            : { kind: "agent", threadId: scope.thread.threadId };
+        const post = yield* board
+          .post(author, {
+            projectId: yield* boardProject(input.projectId),
+            clientPostId: input.clientRequestId ?? (yield* random.uuidV4()),
+            text: input.text,
+            mentions: input.mentions ?? [],
+          })
+          .pipe(Effect.mapError(boardFailure));
+        return { post };
+      }),
+  ),
+} satisfies McpToolAccess.Handlers<typeof BoardToolkit.tools>;
+
+export const layer = McpToolAccess.toLayer(BoardToolkit, handlers);

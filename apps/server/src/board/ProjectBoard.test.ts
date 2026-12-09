@@ -1,0 +1,273 @@
+import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import {
+  BOARD_AGENT_REPLY_LIMIT,
+  BOARD_OWNER_PARTICIPANT_ID,
+  boardMemberParticipantId,
+  boardThreadParticipantId,
+  type BoardPostId,
+  type BoardPostInput,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+
+import * as ServerConfig from "../config.ts";
+import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as Repository from "../persistence/ProjectBoard.ts";
+import * as ProjectBoard from "./ProjectBoard.ts";
+
+const projectA = ProjectId.make("project:a");
+const projectB = ProjectId.make("project:b");
+const reviewer = ThreadId.make("thread:reviewer");
+const builder = ThreadId.make("thread:builder");
+const outsider = ThreadId.make("thread:outsider");
+const threads = new Map([
+  [reviewer, { projectId: projectA, title: "Review the login fix" }],
+  [builder, { projectId: projectA, title: "Build the login fix" }],
+  [outsider, { projectId: projectB, title: "Other project work" }],
+]);
+const sends: Array<ThreadManagement.ThreadManagementSendInput> = [];
+
+const layerBoard = Layer.effect(ProjectBoard.ProjectBoard, ProjectBoard.make).pipe(
+  Layer.provideMerge(Repository.layer),
+  Layer.provideMerge(ProjectMemberGrants.layerGrants),
+  Layer.provide(
+    Layer.mock(ProjectStore.ProjectStoreV2)({
+      getShell: (projectId) =>
+        Effect.succeed(
+          projectId === projectA || projectId === projectB
+            ? Option.some({ id: projectId, title: `Project ${projectId}` } as never)
+            : Option.none(),
+        ),
+    }),
+  ),
+  Layer.provide(
+    Layer.mock(ThreadManagement.ThreadManagementService)({
+      listProjectThreads: (input) =>
+        Effect.succeed(
+          [...threads]
+            .filter(([, thread]) => thread.projectId === input.projectId)
+            .map(([id, thread]) => ({ id, ...thread }) as never),
+        ),
+      getThreadShell: (threadId) => {
+        const thread = threads.get(threadId);
+        return Effect.succeed(
+          thread === undefined
+            ? null
+            : ({ id: threadId, ...thread, archivedAt: null, deletedAt: null } as never),
+        );
+      },
+      sendToThread: (input) =>
+        Effect.sync(() => {
+          sends.push(input);
+          return {} as never;
+        }),
+    }),
+  ),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
+  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-project-board-test-" })),
+);
+
+const postInput = (
+  clientPostId: string,
+  text: string,
+  mentions: BoardPostInput["mentions"],
+  projectId = projectA,
+): BoardPostInput => ({ projectId, clientPostId, text, mentions });
+
+/** Waits for the wakes a post started; they run after the post's commit. */
+const settled = Effect.flatMap(ProjectBoard.ProjectBoard, (board) => board.deliverPending());
+
+it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectBoard", (it) => {
+  it.effect("a resent post is stored once and wakes only the mentioned agent once", () =>
+    Effect.gen(function* () {
+      sends.length = 0;
+      const board = yield* ProjectBoard.ProjectBoard;
+      const grants = yield* ProjectMemberGrants.ProjectMemberGrants;
+      yield* grants.write("ana", {
+        name: "Ana",
+        createdAt: "2026-12-09T00:00:00.000Z",
+        roles: new Map([[projectA, "viewer"]]),
+      });
+      const input = postInput("client-1", "@ana @review-the-login-fix please check", [
+        boardMemberParticipantId("ana"),
+        boardThreadParticipantId(reviewer),
+      ]);
+      const first = yield* board.post({ kind: "owner" }, input);
+      // The acknowledgement was lost; the client sends the same post again.
+      const second = yield* board.post({ kind: "owner" }, input);
+      yield* settled;
+
+      expect(second.postId).toBe(first.postId);
+      const page = yield* board.read({ projectId: projectA });
+      expect(page.posts.map((post) => post.postId)).toEqual([first.postId]);
+      expect(page.posts[0]!.deliveries).toEqual([
+        { recipient: boardMemberParticipantId("ana"), name: "Ana", status: "notified" },
+        {
+          recipient: boardThreadParticipantId(reviewer),
+          name: "Review the login fix",
+          status: "woken",
+        },
+      ]);
+      expect(sends.map((send) => send.threadId)).toEqual([reviewer]);
+      expect(sends[0]!.requestedByMemberId).toBeUndefined();
+      expect(sends[0]!.text).toContain("please check");
+    }).pipe(Effect.provide(layerBoard)),
+  );
+
+  it.effect("a member's wake runs as that member, and a viewer cannot wake agents", () =>
+    Effect.gen(function* () {
+      sends.length = 0;
+      const board = yield* ProjectBoard.ProjectBoard;
+      const grants = yield* ProjectMemberGrants.ProjectMemberGrants;
+      yield* grants.write("ana", {
+        name: "Ana",
+        createdAt: "2026-12-09T00:00:00.000Z",
+        roles: new Map([[projectA, "viewer"]]),
+      });
+      yield* grants.write("bea", {
+        name: "Bea",
+        createdAt: "2026-12-09T00:00:00.000Z",
+        roles: new Map([[projectA, "editor"]]),
+      });
+      const mentionBuilder = [boardThreadParticipantId(builder)];
+      yield* board.post(
+        { kind: "member", memberId: "bea" },
+        postInput("bea-1", "go", mentionBuilder),
+      );
+      const fromViewer = yield* board.post(
+        { kind: "member", memberId: "ana" },
+        postInput("ana-1", "go too", mentionBuilder),
+      );
+      yield* settled;
+
+      expect(sends.map((send) => [send.threadId, send.requestedByMemberId])).toEqual([
+        [builder, "bea"],
+      ]);
+      expect(fromViewer.deliveries.map((delivery) => delivery.status)).toEqual(["refused"]);
+    }).pipe(Effect.provide(layerBoard)),
+  );
+
+  it.effect("wakes left pending by a restart are sent, except a removed member's", () =>
+    Effect.gen(function* () {
+      sends.length = 0;
+      const repository = yield* Repository.ProjectBoardRepository;
+      const grants = yield* ProjectMemberGrants.ProjectMemberGrants;
+      yield* grants.write("bea", {
+        name: "Bea",
+        createdAt: "2026-12-09T00:00:00.000Z",
+        roles: new Map([[projectA, "editor"]]),
+      });
+      const pendingPost = (memberId: string) =>
+        repository.insert({
+          postId: `board-post:${memberId}` as BoardPostId,
+          projectId: projectA,
+          clientPostId: `${memberId}-1`,
+          author: boardMemberParticipantId(memberId),
+          authorName: memberId,
+          text: "wake",
+          hop: 0,
+          requestedByMemberId: memberId,
+          createdAt: "2026-12-09T00:00:00.000Z",
+          deliveries: [
+            { recipient: boardThreadParticipantId(builder), name: "Build", status: "pending" },
+          ],
+        });
+      yield* pendingPost("bea");
+      // Cid was removed while the server was down.
+      yield* pendingPost("cid");
+      yield* settled;
+
+      expect(sends.map((send) => send.requestedByMemberId)).toEqual(["bea"]);
+      const board = yield* ProjectBoard.ProjectBoard;
+      const page = yield* board.read({ projectId: projectA });
+      expect(page.posts.map((post) => [post.authorName, post.deliveries[0]!.status])).toEqual([
+        ["bea", "woken"],
+        ["cid", "refused"],
+      ]);
+    }).pipe(Effect.provide(layerBoard)),
+  );
+
+  it.effect("agents answering each other stop waking at the reply limit", () =>
+    Effect.gen(function* () {
+      sends.length = 0;
+      const board = yield* ProjectBoard.ProjectBoard;
+      yield* board.post(
+        { kind: "owner" },
+        postInput("chain-0", "start", [boardThreadParticipantId(reviewer)]),
+      );
+      yield* settled;
+      const hops: Array<number> = [];
+      const statuses: Array<string> = [];
+      for (let turn = 1; turn <= BOARD_AGENT_REPLY_LIMIT; turn++) {
+        const [from, to] = turn % 2 === 1 ? [reviewer, builder] : [builder, reviewer];
+        const reply = yield* board.post(
+          { kind: "agent", threadId: from },
+          postInput(`chain-${turn}`, "reply", [boardThreadParticipantId(to)]),
+        );
+        yield* settled;
+        hops.push(reply.hop);
+        const stored = (yield* board.read({ projectId: projectA })).posts.find(
+          (post) => post.postId === reply.postId,
+        );
+        statuses.push(stored!.deliveries[0]!.status);
+      }
+      expect(hops).toEqual([1, 2, 3]);
+      expect(statuses).toEqual(["woken", "woken", "held"]);
+      // A person mentioning the agent again starts a new chain.
+      const restart = yield* board.post(
+        { kind: "owner" },
+        postInput("chain-restart", "again", [boardThreadParticipantId(builder)]),
+      );
+      expect(restart.hop).toBe(0);
+    }).pipe(Effect.provide(layerBoard)),
+  );
+
+  it.effect("only the project's own participants can be mentioned", () =>
+    Effect.gen(function* () {
+      const board = yield* ProjectBoard.ProjectBoard;
+      const error = yield* board
+        .post({ kind: "owner" }, postInput("x-1", "hi", [boardThreadParticipantId(outsider)]))
+        .pipe(Effect.flip);
+      expect(error.reason).toBe("unknown_participant");
+      const participants = yield* board.participants({ projectId: projectB });
+      expect(participants.participants.map((participant) => participant.id)).toEqual([
+        BOARD_OWNER_PARTICIPANT_ID,
+        boardThreadParticipantId(outsider),
+      ]);
+    }).pipe(Effect.provide(layerBoard)),
+  );
+
+  it.effect("a subscriber sees the newest page and then each later post", () =>
+    Effect.gen(function* () {
+      const board = yield* ProjectBoard.ProjectBoard;
+      const pageSeen = yield* Deferred.make<void>();
+      const fiber = yield* board.subscribe({ projectId: projectB }).pipe(
+        Stream.tap((item) =>
+          item.kind === "page" ? Deferred.succeed(pageSeen, undefined) : Effect.void,
+        ),
+        Stream.take(2),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      yield* Deferred.await(pageSeen);
+      const posted = yield* board.post(
+        { kind: "owner" },
+        postInput("sub-1", "hello", [], projectB),
+      );
+      const items = yield* Fiber.join(fiber);
+      expect(items.map((item) => item.kind)).toEqual(["page", "post"]);
+      expect(items[1]!.kind === "post" && items[1]!.post.postId).toBe(posted.postId);
+    }).pipe(Effect.provide(layerBoard)),
+  );
+});

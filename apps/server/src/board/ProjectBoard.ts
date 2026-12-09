@@ -1,0 +1,402 @@
+import {
+  BOARD_AGENT_REPLY_LIMIT,
+  BOARD_OWNER_PARTICIPANT_ID,
+  type BoardDelivery,
+  type BoardParticipant,
+  type BoardParticipantId,
+  type BoardParticipantsInput,
+  type BoardParticipantsResult,
+  type BoardPost,
+  type BoardPostId,
+  type BoardPostInput,
+  type BoardReadInput,
+  type BoardReadResult,
+  type BoardStreamItem,
+  type BoardSubscribeInput,
+  CommandId,
+  MessageId,
+  type ProjectId,
+  ProjectBoardError,
+  type ThreadId,
+  boardHandleBase,
+  boardMemberParticipantId,
+  boardThreadParticipantId,
+  parseBoardParticipantId,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+
+import {
+  memberMayRunProject,
+  memberRoleAllows,
+  ProjectMemberGrants,
+} from "../auth/ProjectMemberGrants.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as Repository from "../persistence/ProjectBoard.ts";
+
+/** Who a post is from. The transport decides it from the session or MCP caller, never the payload. */
+export type BoardAuthor =
+  | { readonly kind: "owner" }
+  | { readonly kind: "member"; readonly memberId: string }
+  | { readonly kind: "agent"; readonly threadId: ThreadId };
+
+const OWNER_NAME = "Owner";
+const READ_DEFAULT_LIMIT = 50;
+const PARTICIPANTS_DEFAULT_LIMIT = 50;
+
+/**
+ * The board of each project. Posting stores the post and one delivery per mentioned participant
+ * together; only a mentioned agent is woken, after the commit, through its thread's normal send.
+ */
+export class ProjectBoard extends Context.Service<
+  ProjectBoard,
+  {
+    readonly post: (
+      author: BoardAuthor,
+      input: BoardPostInput,
+    ) => Effect.Effect<BoardPost, ProjectBoardError>;
+    readonly read: (input: BoardReadInput) => Effect.Effect<BoardReadResult, ProjectBoardError>;
+    readonly subscribe: (
+      input: BoardSubscribeInput,
+    ) => Stream.Stream<BoardStreamItem, ProjectBoardError>;
+    readonly participants: (
+      input: BoardParticipantsInput,
+    ) => Effect.Effect<BoardParticipantsResult, ProjectBoardError>;
+    /** Sends every wake left pending, as after a restart. */
+    readonly deliverPending: () => Effect.Effect<void, ProjectBoardError>;
+  }
+>()("t3/board/ProjectBoard") {}
+
+const failed = () => new ProjectBoardError({ reason: "failed" });
+
+const toWire = (record: Repository.BoardPostRecord): BoardPost => ({
+  postId: record.postId,
+  sequence: record.sequence,
+  projectId: record.projectId,
+  clientPostId: record.clientPostId,
+  author: record.author,
+  authorName: record.authorName,
+  text: record.text,
+  createdAt: DateTime.makeUnsafe(record.createdAt),
+  hop: record.hop,
+  deliveries: record.deliveries as ReadonlyArray<BoardDelivery>,
+});
+
+/** Gives every participant a handle no other participant of the project holds. */
+const withUniqueHandles = (
+  entries: ReadonlyArray<Omit<BoardParticipant, "handle">>,
+): ReadonlyArray<BoardParticipant> => {
+  const taken = new Set<string>();
+  return entries.map((entry) => {
+    const base = entry.id === BOARD_OWNER_PARTICIPANT_ID ? "owner" : boardHandleBase(entry.name);
+    let handle = base;
+    for (let suffix = 2; taken.has(handle); suffix++) handle = `${base}-${suffix}`;
+    taken.add(handle);
+    return { ...entry, handle };
+  });
+};
+
+const wakeText = (input: {
+  readonly authorName: string;
+  readonly projectTitle: string;
+  readonly projectId: ProjectId;
+  readonly postId: BoardPostId;
+  readonly text: string;
+}) =>
+  `${input.authorName} mentioned you on the board of project "${input.projectTitle}" (post ${input.postId}):\n\n${input.text}\n\nTo answer where the others can read it, post on the board with t3_board_post (projectId ${input.projectId}).`;
+
+/** @public */
+export const make = Effect.gen(function* () {
+  const repository = yield* Repository.ProjectBoardRepository;
+  const projects = yield* ProjectStore.ProjectStoreV2;
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const grants = yield* Effect.serviceOption(ProjectMemberGrants);
+  const random = yield* SecureRandom.SecureRandom;
+  const changes = yield* PubSub.unbounded<BoardPost>();
+  const deliveryLock = yield* Semaphore.make(1);
+  const scope = yield* Effect.scope;
+
+  const projectShell = Effect.fnUntraced(function* (projectId: ProjectId) {
+    const shell = yield* projects.getShell(projectId).pipe(Effect.mapError(failed));
+    if (Option.isNone(shell)) return yield* new ProjectBoardError({ reason: "unknown_project" });
+    return shell.value;
+  });
+
+  const allParticipants = Effect.fn("ProjectBoard.allParticipants")(function* (
+    projectId: ProjectId,
+  ) {
+    yield* projectShell(projectId);
+    const members = Option.isNone(grants) ? new Map() : yield* grants.value.members();
+    const people = [...members.entries()].flatMap(([memberId, entry]) => {
+      const role = entry.roles.get(projectId);
+      return role === undefined
+        ? []
+        : [
+            {
+              id: boardMemberParticipantId(memberId),
+              kind: "person" as const,
+              name: entry.name,
+              role,
+            },
+          ];
+    });
+    const agents = (yield* threads
+      .listProjectThreads({ projectId, includeSubagents: false })
+      .pipe(Effect.mapError(failed)))
+      .toSorted((left, right) => left.id.localeCompare(right.id))
+      .map((thread) => ({
+        id: boardThreadParticipantId(thread.id),
+        kind: "agent" as const,
+        name: thread.title,
+      }));
+    return withUniqueHandles([
+      { id: BOARD_OWNER_PARTICIPANT_ID, kind: "person", name: OWNER_NAME, role: "owner" },
+      ...people,
+      ...agents,
+    ]);
+  });
+
+  const participants: ProjectBoard["Service"]["participants"] = Effect.fn(
+    "ProjectBoard.participants",
+  )(function* (input) {
+    const all = yield* allParticipants(input.projectId);
+    const query = input.query?.trim().toLowerCase().replace(/^@/, "") ?? "";
+    const matching =
+      query.length === 0
+        ? all
+        : all.filter(
+            (participant) =>
+              participant.handle.includes(query) || participant.name.toLowerCase().includes(query),
+          );
+    return { participants: matching.slice(0, input.limit ?? PARTICIPANTS_DEFAULT_LIMIT) };
+  });
+
+  const authorIdentity = Effect.fnUntraced(function* (author: BoardAuthor, projectId: ProjectId) {
+    switch (author.kind) {
+      case "owner":
+        return { id: BOARD_OWNER_PARTICIPANT_ID, name: OWNER_NAME, mayWake: true };
+      case "member": {
+        const entry = Option.isNone(grants)
+          ? Option.none()
+          : yield* grants.value.member(author.memberId);
+        if (Option.isNone(entry) || !entry.value.roles.has(projectId)) {
+          return yield* new ProjectBoardError({ reason: "unknown_participant" });
+        }
+        return {
+          id: boardMemberParticipantId(author.memberId),
+          name: entry.value.name,
+          mayWake: memberRoleAllows(entry.value.roles.get(projectId), "editor"),
+        };
+      }
+      case "agent": {
+        const shell = yield* threads.getThreadShell(author.threadId).pipe(Effect.mapError(failed));
+        if (shell === null) return yield* new ProjectBoardError({ reason: "unknown_participant" });
+        return { id: boardThreadParticipantId(author.threadId), name: shell.title, mayWake: true };
+      }
+    }
+  });
+
+  const publish = (record: Repository.BoardPostRecord) =>
+    PubSub.publish(changes, toWire(record)).pipe(Effect.asVoid);
+
+  const wake = Effect.fnUntraced(function* (
+    post: Repository.BoardPostRecord,
+    recipient: BoardParticipantId,
+    projectTitle: string,
+  ) {
+    const ref = parseBoardParticipantId(recipient);
+    if (ref?.kind !== "agent") return "refused" as const;
+    const shell = yield* threads
+      .getThreadShell(ref.threadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (
+      shell === null ||
+      shell.projectId !== post.projectId ||
+      shell.archivedAt !== null ||
+      shell.deletedAt !== null
+    ) {
+      return "refused" as const;
+    }
+    const memberId = post.requestedByMemberId ?? undefined;
+    if (!(yield* memberMayRunProject(grants, memberId, post.projectId))) return "refused" as const;
+    const author = parseBoardParticipantId(post.author);
+    const key = `board:${post.postId}:${ref.threadId}`;
+    return yield* threads
+      .sendToThread({
+        projectId: post.projectId,
+        commandId: CommandId.make(key),
+        threadId: ref.threadId,
+        messageId: MessageId.make(key),
+        text: wakeText({
+          authorName: post.authorName,
+          projectTitle,
+          projectId: post.projectId,
+          postId: post.postId,
+          text: post.text,
+        }),
+        attachments: [],
+        mode: "auto",
+        ...(author?.kind === "agent" ? { senderThreadId: author.threadId } : {}),
+        createdBy: author?.kind === "agent" ? "agent" : "user",
+        creationSource: "server",
+        ...(memberId === undefined ? {} : { requestedByMemberId: memberId }),
+      })
+      .pipe(
+        Effect.as("woken" as const),
+        Effect.catch((error) =>
+          Effect.logWarning("Board wake was refused", { postId: post.postId, error }).pipe(
+            Effect.as("refused" as const),
+          ),
+        ),
+      );
+  });
+
+  const deliver = (postId: BoardPostId) =>
+    deliveryLock.withPermits(1)(
+      Effect.gen(function* () {
+        const stored = yield* repository.get(postId).pipe(Effect.mapError(failed));
+        if (Option.isNone(stored)) return;
+        const post = stored.value;
+        const pending = post.deliveries.filter((delivery) => delivery.status === "pending");
+        if (pending.length === 0) return;
+        const project = yield* projects.getShell(post.projectId).pipe(Effect.mapError(failed));
+        const projectTitle = Option.match(project, {
+          onNone: () => post.projectId as string,
+          onSome: (shell) => shell.title,
+        });
+        for (const delivery of pending) {
+          const status = Option.isNone(project)
+            ? ("refused" as const)
+            : yield* wake(post, delivery.recipient, projectTitle);
+          yield* repository
+            .setDeliveryStatus({ postId, recipient: delivery.recipient, status })
+            .pipe(Effect.mapError(failed));
+        }
+        const updated = yield* repository.get(postId).pipe(Effect.mapError(failed));
+        if (Option.isSome(updated)) yield* publish(updated.value);
+      }),
+    );
+
+  const post: ProjectBoard["Service"]["post"] = Effect.fn("ProjectBoard.post")(
+    function* (author, input) {
+      const all = yield* allParticipants(input.projectId);
+      const identity = yield* authorIdentity(author, input.projectId);
+      const byId = new Map(all.map((participant) => [participant.id, participant]));
+      const recipients: Array<BoardParticipant> = [];
+      for (const id of input.mentions) {
+        const participant = byId.get(id);
+        if (participant === undefined) {
+          return yield* new ProjectBoardError({ reason: "unknown_participant" });
+        }
+        if (participant.id !== identity.id && !recipients.includes(participant)) {
+          recipients.push(participant);
+        }
+      }
+      const chain =
+        author.kind === "agent"
+          ? Option.match(yield* repository.latestWake(identity.id).pipe(Effect.mapError(failed)), {
+              onNone: () => ({ hop: 0, requestedByMemberId: null }),
+              onSome: (wake) => ({
+                hop: wake.hop + 1,
+                requestedByMemberId: wake.requestedByMemberId,
+              }),
+            })
+          : {
+              hop: 0,
+              requestedByMemberId: author.kind === "member" ? author.memberId : null,
+            };
+      const deliveries = recipients.map((participant): Repository.BoardDeliveryRecord => ({
+        recipient: participant.id,
+        name: participant.name,
+        status:
+          participant.kind === "person"
+            ? "notified"
+            : !identity.mayWake
+              ? "refused"
+              : chain.hop >= BOARD_AGENT_REPLY_LIMIT
+                ? "held"
+                : "pending",
+      }));
+      const stored = yield* repository
+        .insert({
+          postId: `board-post:${yield* random.uuidV4()}` as BoardPostId,
+          projectId: input.projectId,
+          clientPostId: input.clientPostId,
+          author: identity.id,
+          authorName: identity.name,
+          text: input.text,
+          hop: chain.hop,
+          requestedByMemberId: chain.requestedByMemberId,
+          createdAt: DateTime.formatIso(yield* DateTime.now),
+          deliveries,
+        })
+        .pipe(Effect.mapError(failed));
+      if (stored.created) {
+        yield* publish(stored.post);
+        if (stored.post.deliveries.some((delivery) => delivery.status === "pending")) {
+          yield* deliver(stored.post.postId).pipe(
+            Effect.ignoreCause({ log: true }),
+            Effect.forkIn(scope),
+          );
+        }
+      }
+      return toWire(stored.post);
+    },
+  );
+
+  const read: ProjectBoard["Service"]["read"] = Effect.fn("ProjectBoard.read")(function* (input) {
+    yield* projectShell(input.projectId);
+    const page = yield* repository
+      .read({
+        projectId: input.projectId,
+        afterSequence: input.afterSequence,
+        beforeSequence: input.beforeSequence,
+        limit: input.limit ?? READ_DEFAULT_LIMIT,
+      })
+      .pipe(Effect.mapError(failed));
+    const last = page.posts.at(-1)?.sequence;
+    return {
+      posts: page.posts.map(toWire),
+      hasOlder: page.hasOlder,
+      cursor: last ?? input.afterSequence ?? 0,
+    };
+  });
+
+  const subscribe: ProjectBoard["Service"]["subscribe"] = (input) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        // Subscribed before the page is read, so a post committed in between still arrives.
+        const live = Stream.fromSubscription(yield* PubSub.subscribe(changes)).pipe(
+          Stream.filter((post) => post.projectId === input.projectId),
+          Stream.map((post): BoardStreamItem => ({ kind: "post", post })),
+        );
+        const page = yield* read({
+          projectId: input.projectId,
+          ...(input.afterSequence === undefined ? {} : { afterSequence: input.afterSequence }),
+        });
+        const first: BoardStreamItem = { kind: "page", page };
+        return Stream.make(first).pipe(Stream.concat(live));
+      }),
+    );
+
+  const deliverPending: ProjectBoard["Service"]["deliverPending"] = Effect.fn(
+    "ProjectBoard.deliverPending",
+  )(function* () {
+    const pending = yield* repository.pendingPostIds().pipe(Effect.mapError(failed));
+    yield* Effect.forEach(pending, deliver, { discard: true });
+  });
+
+  yield* deliverPending().pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(scope));
+
+  return ProjectBoard.of({ post, read, subscribe, participants, deliverPending });
+});
+
+export const layer = Layer.effect(ProjectBoard, make).pipe(Layer.provide(Repository.layer));

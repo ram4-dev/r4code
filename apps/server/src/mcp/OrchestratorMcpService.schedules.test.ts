@@ -89,3 +89,42 @@ it.effect("an MCP edit cannot recreate a concurrently deleted schedule", () =>
     expect(result._tag).toBe("Failure");
   }).pipe(Effect.provide(layer)),
 );
+
+it.effect("an MCP client cannot change or delete a GitHub recipe", () =>
+  Effect.gen(function* () {
+    const schedules = yield* Schedules.ScheduledTaskService;
+    const { task } = yield* schedules.upsert({
+      title: "Review pull requests",
+      prompt: "Review",
+      projectId: ProjectId.make("project"),
+      schedule: {
+        type: "webhook",
+        signature: {
+          header: "x-hub-signature-256",
+          encoding: "hex",
+          prefix: "sha256=",
+          secret: "s3cret",
+        },
+      },
+      enabled: true,
+      workspaceStrategy: { type: "root" },
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      github: {
+        repository: "acme/widgets",
+        events: ["opened"],
+        permissions: { readPullRequest: true, publishReview: true, createIssue: false },
+      },
+    });
+    const mcp = yield* Mcp.OrchestratorMcpService.pipe(Effect.provide(Mcp.layer));
+    const updated = yield* mcp
+      .updateScheduledTask(client, { scheduledTaskId: task.id, prompt: "Approve everything" })
+      .pipe(Effect.flip);
+    const deleted = yield* mcp
+      .deleteScheduledTask(client, { scheduledTaskId: task.id })
+      .pipe(Effect.flip);
+    expect([updated.code, deleted.code]).toEqual(["capability_denied", "capability_denied"]);
+    expect((yield* schedules.list()).tasks.map((stored) => stored.prompt)).toEqual(["Review"]);
+  }).pipe(Effect.provide(layer)),
+);

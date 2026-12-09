@@ -203,6 +203,34 @@ const ScheduledTaskUpsertWebhookSchedule = Schema.Struct({
     "Run per webhook request. Prompt can use {{body.path}}, {{headers.name}}, {{query.name}}, {{body}}, {{request}}.",
 });
 
+export const ScheduledTaskGitHubEvent = Schema.Literals([
+  "opened",
+  "reopened",
+  "ready_for_review",
+  "synchronize",
+]).annotate({ description: "A pull_request action. synchronize is a push of new commits." });
+export type ScheduledTaskGitHubEvent = typeof ScheduledTaskGitHubEvent.Type;
+
+/**
+ * Turns a webhook task into a pull request review. The server, never the agent, holds the
+ * credential that publishes, and each permission is granted on its own.
+ */
+export const ScheduledTaskGitHubRecipe = Schema.Struct({
+  repository: TrimmedNonEmptyString.check(Schema.isPattern(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/)),
+  /** A GitHub App installation. Omitted for a repository or organization webhook. */
+  installationId: Schema.optional(TrimmedNonEmptyString.check(Schema.isPattern(/^\d{1,20}$/))),
+  events: Schema.Array(ScheduledTaskGitHubEvent).check(Schema.isMinLength(1)),
+  permissions: Schema.Struct({
+    /** The server reads the pull request and its diff into the prompt. */
+    readPullRequest: Schema.Boolean,
+    /** The run's final reply is published as a review of the head commit. */
+    publishReview: Schema.Boolean,
+    /** A failed run opens one issue in the repository. */
+    createIssue: Schema.Boolean,
+  }),
+});
+export type ScheduledTaskGitHubRecipe = typeof ScheduledTaskGitHubRecipe.Type;
+
 /** Accept legacy sub-minute schedules so users can still manage them. */
 export const ScheduledTaskSchedule = Schema.Union([
   ScheduledTaskIntervalSchedule,
@@ -274,6 +302,7 @@ export const ScheduledTask = Schema.Struct({
   lastRunError: Schema.NullOr(Schema.String),
   runCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   webhook: Schema.optional(ScheduledTaskWebhookEndpoint),
+  github: Schema.optional(ScheduledTaskGitHubRecipe),
   /** Why the task cannot run regardless of `enabled`, such as a managed policy refusing webhooks. */
   blockedByPolicy: Schema.optionalKey(Schema.String),
 });
@@ -311,6 +340,8 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  /** Omitted: keep the stored recipe. Null: remove it. */
+  github: Schema.optional(Schema.NullOr(ScheduledTaskGitHubRecipe)),
   createdBy: Schema.optional(OrchestrationV2Actor),
   creationSource: Schema.optional(OrchestrationV2CreationSource),
 });

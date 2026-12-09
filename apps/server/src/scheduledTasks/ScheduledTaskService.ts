@@ -5,6 +5,7 @@ import {
   type ProjectId,
   ScheduledTask,
   ScheduledTaskError,
+  ScheduledTaskGitHubRecipe,
   ScheduledTaskId,
   ThreadId,
   ScheduledTaskWebhookDeliveryId,
@@ -85,6 +86,8 @@ import {
 } from "./webhookDedupe.ts";
 import { describeFailedWebhookFilter, findFailedWebhookFilter } from "./webhookFilter.ts";
 import { constantTimeEquals, verifyWebhookSignature } from "./webhookVerification.ts";
+import * as GitHubRecipes from "./GitHubRecipes.ts";
+import { GITHUB_SIGNATURE, matchGitHubDelivery, recipeSchedule } from "./githubRecipe.ts";
 import { withLocalTracing } from "@t3tools/shared/relayTracing";
 import { routineSpan } from "@t3tools/shared/observability";
 
@@ -213,6 +216,9 @@ const decodeWorkspaceStrategyJson = Schema.decodeUnknownEffect(
 const decodeModelSelectionJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ScheduledTask.fields.modelSelection),
 );
+const decodeGitHubRecipeJson = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(ScheduledTaskGitHubRecipe),
+);
 const HeadersJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
 const MissingFieldsJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const decodeHeadersJson = Schema.decodeUnknownOption(HeadersJson);
@@ -257,6 +263,7 @@ interface ScheduledTaskRow {
   readonly run_count: number;
   readonly webhook_token: string | null;
   readonly webhook_secret: string | null;
+  readonly github_json: string | null;
 }
 
 interface WebhookDeliveryRow {
@@ -432,6 +439,10 @@ const decodeRow = Effect.fnUntraced(
     const webhook = schedule.type === "webhook" ? webhookEndpoint(row, origin) : undefined;
     const workspaceStrategy = yield* decodeWorkspaceStrategyJson(row.workspace_strategy_json);
     const modelSelection = yield* decodeModelSelectionJson(row.model_selection_json);
+    const github =
+      row.github_json === null || schedule.type !== "webhook"
+        ? undefined
+        : yield* decodeGitHubRecipeJson(row.github_json);
     return yield* decodeTask({
       id: row.task_id,
       title: row.title,
@@ -455,6 +466,7 @@ const decodeRow = Effect.fnUntraced(
       lastRunError: row.last_run_error,
       runCount: row.run_count,
       ...(webhook === undefined ? {} : { webhook }),
+      ...(github === undefined ? {} : { github }),
     });
   },
   (effect, row, _origin?) =>
@@ -593,7 +605,8 @@ export const layer = Layer.effect(
         last_run_error,
         run_count,
         webhook_token,
-        webhook_secret
+        webhook_secret,
+        github_json
       FROM scheduled_tasks
       -- Not updated_at: toggles, runs and edits rewrite it, and clients render
       -- this order as-is, so rows would move under the pointer.
@@ -635,7 +648,8 @@ export const layer = Layer.effect(
         last_run_error,
         run_count,
         webhook_token,
-        webhook_secret
+        webhook_secret,
+        github_json
       FROM scheduled_tasks
       WHERE task_id = ${id}
     `.pipe(NodeSqliteClient.readOnly);
@@ -668,6 +682,30 @@ export const layer = Layer.effect(
       Effect.mapError((cause) => taskError("Could not generate webhook token.", { cause })),
     );
 
+    const githubRecipes = yield* GitHubRecipes.make({
+      findTask,
+      reportFailure: (taskId, error) =>
+        sql`
+          UPDATE scheduled_tasks SET last_run_status = 'failed', last_run_error = ${error}
+          WHERE task_id = ${taskId}
+        `.pipe(
+          Effect.andThen(notifyChanged),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not record a GitHub recipe problem", { cause }),
+          ),
+        ),
+      reportRecovered: (taskId, error) =>
+        sql<{ task_id: string }>`
+          UPDATE scheduled_tasks SET last_run_status = 'succeeded', last_run_error = NULL
+          WHERE task_id = ${taskId} AND last_run_status = 'failed' AND last_run_error = ${error}
+          RETURNING task_id
+        `.pipe(
+          Effect.flatMap((rows) => (rows.length > 0 ? notifyChanged : Effect.void)),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not clear a GitHub recipe problem", { cause }),
+          ),
+        ),
+    });
     const loadTask = Effect.fn("ScheduledTaskService.loadTask")(function* (id: ScheduledTaskId) {
       const task = yield* findTask(id);
       if (task === null) {
@@ -715,7 +753,8 @@ export const layer = Layer.effect(
           last_run_error,
           run_count,
           webhook_token,
-          webhook_secret
+          webhook_secret,
+          github_json
         )
         SELECT
           ${task.id},
@@ -740,7 +779,8 @@ export const layer = Layer.effect(
           ${task.lastRunError},
           ${task.runCount},
           ${webhook.token},
-          ${webhook.secret}
+          ${webhook.secret},
+          ${task.github === undefined ? null : JSON.stringify(task.github)}
         WHERE ${requireExisting ? 0 : 1} = 1
            OR EXISTS (SELECT 1 FROM scheduled_tasks WHERE task_id = ${task.id})
         ON CONFLICT (task_id)
@@ -784,7 +824,8 @@ export const layer = Layer.effect(
           webhook_secret = CASE
             WHEN ${webhook.secretChanged ? 1 : 0} = 1 THEN excluded.webhook_secret
             ELSE scheduled_tasks.webhook_secret
-          END
+          END,
+          github_json = excluded.github_json
         RETURNING task_id
       `.pipe(
         Effect.mapError((cause) =>
@@ -801,6 +842,7 @@ export const layer = Layer.effect(
       sql
         .withTransaction(
           sql`DELETE FROM scheduled_task_webhook_deliveries WHERE task_id = ${id}`.pipe(
+            Effect.andThen(sql`DELETE FROM scheduled_task_github_versions WHERE task_id = ${id}`),
             Effect.andThen(sql`DELETE FROM scheduled_tasks WHERE task_id = ${id}`),
           ),
         )
@@ -1182,7 +1224,24 @@ export const layer = Layer.effect(
             : `${active.id}:webhook:${webhook.deliveryId}`;
         const commandId = CommandId.make(`scheduled-task:${fireKey}`);
         const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
-        const prompt = webhook?.prompt ?? active.prompt;
+        const recipeRun =
+          webhook === undefined || active.github === undefined
+            ? null
+            : yield* githubRecipes
+                .prepare(
+                  active,
+                  webhook.deliveryId,
+                  PROVIDER_SEND_TURN_MAX_INPUT_CHARS - webhook.prompt.length - 2,
+                )
+                .pipe(Effect.orElseSucceed(() => null));
+        const untrustedHead =
+          webhook !== undefined && active.github !== undefined && recipeRun?.fork !== false;
+        const prompt =
+          webhook === undefined
+            ? active.prompt
+            : recipeRun?.context == null
+              ? webhook.prompt
+              : `${webhook.prompt}\n\n${recipeRun.context}`;
         const threadMode = scheduledTaskThreadMode(active);
 
         // A bound thread can move to another project (No project to a project) while
@@ -1224,42 +1283,46 @@ export const layer = Layer.effect(
 
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
         const result =
-          active.threadId === null
-            ? yield* Effect.exit(
-                resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
-                  Effect.flatMap((workspaceStrategy) =>
-                    threadLaunch.launch({
-                      commandId,
-                      projectId: active.projectId,
-                      title: active.title,
-                      titleRenamed: true,
-                      modelSelection: active.modelSelection,
-                      runtimeMode: active.runtimeMode,
-                      interactionMode: active.interactionMode,
-                      workspaceStrategy,
-                      initialMessage: {
-                        messageId,
-                        scheduledTaskId: active.id,
-                        text: prompt,
-                        attachments: [],
-                      },
-                      createdBy: active.createdBy,
-                      creationSource: active.creationSource,
-                    }),
+          recipeRun?.readError != null
+            ? Exit.fail(taskError(recipeRun.readError, { taskId: active.id }))
+            : active.threadId === null
+              ? yield* Effect.exit(
+                  resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
+                    Effect.flatMap((workspaceStrategy) =>
+                      threadLaunch.launch({
+                        commandId,
+                        projectId: active.projectId,
+                        title: active.title,
+                        titleRenamed: true,
+                        modelSelection: active.modelSelection,
+                        // A fork's author is not trusted with this repository: nothing runs
+                        // unless someone approves it, and nothing is edited. Unknown counts as a fork.
+                        runtimeMode: untrustedHead ? "approval-required" : active.runtimeMode,
+                        interactionMode: untrustedHead ? "plan" : active.interactionMode,
+                        workspaceStrategy,
+                        initialMessage: {
+                          messageId,
+                          scheduledTaskId: active.id,
+                          text: prompt,
+                          attachments: [],
+                        },
+                        createdBy: active.createdBy,
+                        creationSource: active.creationSource,
+                      }),
+                    ),
+                    Effect.map((launched) => launched.threadId),
+                    Effect.tap((threadId) =>
+                      threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
+                    ),
                   ),
-                  Effect.map((launched) => launched.threadId),
-                  Effect.tap((threadId) =>
-                    threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
+                )
+              : yield* Effect.exit(
+                  // The stored selection only seeds fresh threads. A bound run
+                  // follows the thread's current provider, so it passes none.
+                  sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
+                    Effect.as(ThreadId.make(active.threadId)),
                   ),
-                ),
-              )
-            : yield* Effect.exit(
-                // The stored selection only seeds fresh threads. A bound run
-                // follows the thread's current provider, so it passes none.
-                sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
-                  Effect.as(ThreadId.make(active.threadId)),
-                ),
-              );
+                );
 
         const runSucceeded = result._tag === "Success";
         if (webhook !== undefined && runSucceeded) yield* Ref.set(webhook.dispatched, true);
@@ -1330,6 +1393,18 @@ export const layer = Layer.effect(
         if (written) yield* notifyChanged;
         if (written && threadId !== null) {
           yield* watchRunOutcome(active.id, startedAtIso, threadId, messageId);
+        }
+        // After the run's own record, so a recipe's later report is not overwritten by it.
+        if (webhook !== undefined && active.github !== undefined) {
+          yield* (
+            result._tag === "Success"
+              ? githubRecipes.dispatched(active.id, webhook.deliveryId, result.value)
+              : githubRecipes.dispatchFailed(webhook.deliveryId, dispatchErrorMessage(result.cause))
+          ).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not follow a GitHub recipe run", { cause }),
+            ),
+          );
         }
         // The stored row can belong to a replacement, so report this dispatch separately.
         return { task: recorded, threadId, dispatchFailed: !runSucceeded };
@@ -1555,6 +1630,8 @@ export const layer = Layer.effect(
       ),
     );
 
+    yield* githubRecipes.start;
+
     // Resume outcome watches for turns a restart left unfinished.
     yield* sql<{
       task_id: ScheduledTaskId;
@@ -1662,6 +1739,28 @@ export const layer = Layer.effect(
       // of silently resetting an existing row.
       const existingTask = yield* findTask(id);
       const threadMode = resolveThreadMode(input, existingTask);
+      const github =
+        input.github === undefined ? existingTask?.github : (input.github ?? undefined);
+      if (github !== undefined) {
+        const signature = input.schedule.type === "webhook" ? input.schedule.signature : null;
+        if (
+          signature == null ||
+          signature.header.toLowerCase() !== GITHUB_SIGNATURE.header ||
+          signature.encoding !== GITHUB_SIGNATURE.encoding ||
+          signature.prefix !== GITHUB_SIGNATURE.prefix
+        ) {
+          return yield* taskError(
+            "A GitHub recipe runs on a webhook that checks GitHub's x-hub-signature-256 signature.",
+            { taskId: id },
+          );
+        }
+        if (threadMode !== "new_thread") {
+          return yield* taskError(
+            "A GitHub recipe starts a new thread for each pull request version.",
+            { taskId: id },
+          );
+        }
+      }
       const keptThreadId =
         input.threadId ?? (input.unbindThread === true ? null : (existingTask?.threadId ?? null));
       // A bound thread belongs to its project, so moving the task leaves it for a new one.
@@ -1787,6 +1886,7 @@ export const layer = Layer.effect(
         lastRunStatus: existingTask?.lastRunStatus ?? "never",
         lastRunError: existingTask?.lastRunError ?? null,
         runCount: existingTask?.runCount ?? 0,
+        ...(github === undefined ? {} : { github }),
       };
       yield* saveTask(
         task,
@@ -2502,6 +2602,10 @@ export const layer = Layer.effect(
               yield* observe("rejected_signature");
               return { _tag: "rejected_signature" as const };
             }
+          } else if (task.github !== undefined) {
+            yield* log("rejected_signature");
+            yield* observe("rejected_signature");
+            return { _tag: "rejected_signature" as const };
           }
           const maxAgeMinutes = schedule.maxDeliveryAgeMinutes ?? null;
           if (
@@ -2539,10 +2643,30 @@ export const layer = Layer.effect(
               outcome: "filtered" as const,
             });
           }
+          const githubMatch =
+            task.github === undefined
+              ? null
+              : matchGitHubDelivery(task.github, request.headers, request.bodyText);
+          if (githubMatch?._tag === "ignored") {
+            if (yield* takeFilteredLogSlot(task.id, DateTime.toEpochMillis(now))) {
+              yield* log("filtered", { signatureVerified: true, error: githubMatch.reason });
+            }
+            yield* refundRejectionSlot;
+            yield* observe("filtered");
+            return yield* releaseClaim({
+              _tag: "accepted" as const,
+              deliveryId,
+              outcome: "filtered" as const,
+            });
+          }
+          const dedupeTask =
+            githubMatch === null ? task : { ...task, schedule: recipeSchedule(schedule) };
+          const dedupe =
+            dedupeTask.schedule.type === "webhook" ? dedupeTask.schedule.dedupe : undefined;
 
           const runWindow = (yield* Ref.get(webhookRateWindows)).get(task.id);
           if (
-            schedule.dedupe === undefined &&
+            dedupe === undefined &&
             (runWindow?.accepted.filter((entry) => DateTime.toEpochMillis(now) - entry.at < 60_000)
               .length ?? 0) >= WEBHOOK_RATE_LIMIT_PER_MINUTE
           ) {
@@ -2583,12 +2707,21 @@ export const layer = Layer.effect(
               ),
             );
           const deduped =
-            schedule.dedupe === undefined
+            dedupe === undefined
               ? "run"
               : yield* admit(
                   Effect.gen(function* () {
+                    // One run per pull request version, claimed with the delivery before the 202.
+                    if (
+                      githubMatch !== null &&
+                      !(yield* githubRecipes.claim(task.id, deliveryId, githubMatch.version))
+                    ) {
+                      if (yield* takeDedupeLogSlot(task.id, DateTime.toEpochMillis(now)))
+                        yield* log("duplicate", { signatureVerified: true });
+                      return "duplicate" as const;
+                    }
                     const outcome = yield* acceptWebhookDedupe(
-                      task,
+                      dedupeTask,
                       request,
                       deliveryId,
                       DateTime.toEpochMillis(now),
@@ -2597,6 +2730,8 @@ export const layer = Layer.effect(
                       checkCapacity,
                       (ownerId) => replaceDeliveryRequest(ownerId, request),
                     ).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+                    if (githubMatch !== null && outcome !== "pending")
+                      yield* githubRecipes.release(deliveryId);
                     if (
                       outcome === "pending" ||
                       outcome === "coalesced" ||

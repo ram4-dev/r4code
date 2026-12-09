@@ -1,0 +1,521 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no createHmac.
+import * as NodeCrypto from "node:crypto";
+
+import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
+import { assert, it } from "@effect/vitest";
+import { ScheduledTaskUpsertInput } from "@t3tools/contracts";
+import {
+  type ReviewRecipeApi,
+  ReviewRecipeError,
+} from "@t3tools/source-control-core/server/driver";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as Scheduler from "../scheduling/Scheduler.ts";
+import * as SecretRequests from "../secrets/SecretRequests.ts";
+import recorded from "./fixtures/github-pull-request-opened.json" with { type: "json" };
+import * as GitHubRecipes from "./GitHubRecipes.ts";
+import * as ScheduledTaskService from "./ScheduledTaskService.ts";
+
+const SECRET = "s3cret";
+const HEAD = recorded.body.pull_request.head.sha;
+const NEXT_HEAD = "0b4f1a2c3d4e5f60718293a4b5c6d7e8f9012345";
+
+type LaunchInput = ThreadLaunchService.ThreadLaunchInput;
+
+interface RunScript {
+  status: "completed" | "failed";
+  reply: string;
+  memberMessage: boolean;
+}
+
+/** GitHub as the recipe sees it, kept in memory. A lost answer keeps the write and fails the call. */
+const makeGitHub = Effect.gen(function* () {
+  const events = yield* Queue.unbounded<string>();
+  const state = {
+    reviews: [] as Array<{ number: number; commitId: string; body: string }>,
+    issues: [] as Array<{ title: string; body: string }>,
+    loseNextAnswer: false,
+    refuseReviews: false,
+    refuseRead: false,
+  };
+  const note = (event: string) => Queue.offer(events, event);
+  const lost = new ReviewRecipeError({ message: "socket hang up", retryable: true });
+  const api: ReviewRecipeApi = {
+    readPullRequest: () =>
+      state.refuseRead
+        ? Effect.fail(
+            new ReviewRecipeError({
+              message: "Could not read the pull request: Not Found",
+              retryable: false,
+            }),
+          )
+        : Effect.succeed({
+            title: recorded.body.pull_request.title,
+            body: recorded.body.pull_request.body,
+            author: "octocat",
+            url: recorded.body.pull_request.html_url,
+            baseRef: "main",
+            headRef: "cache-lookups",
+            headSha: HEAD,
+            draft: false,
+            diff: "diff --git a/src/widgets.ts b/src/widgets.ts\n+const cache = new Map();",
+            diffTruncated: false,
+          }),
+    findReview: ({ number, marker }) =>
+      note("findReview").pipe(
+        Effect.as(
+          state.reviews.some((review) => review.number === number && review.body.includes(marker))
+            ? { url: `https://github.com/acme/widgets/pull/${number}#review` }
+            : null,
+        ),
+      ),
+    createReview: ({ number, commitId, body }) =>
+      Effect.suspend(() => {
+        if (state.refuseReviews) {
+          return note("refused").pipe(
+            Effect.andThen(
+              Effect.fail(
+                new ReviewRecipeError({
+                  message: "Resource not accessible by integration",
+                  retryable: false,
+                }),
+              ),
+            ),
+          );
+        }
+        state.reviews.push({ number, commitId, body });
+        if (state.loseNextAnswer) {
+          state.loseNextAnswer = false;
+          return note("lost").pipe(Effect.andThen(Effect.fail(lost)));
+        }
+        return note("review").pipe(Effect.as({ url: "https://github.com/acme/widgets/pull/12" }));
+      }),
+    findIssue: ({ marker }) =>
+      Effect.succeed(
+        state.issues.some((issue) => issue.body.includes(marker))
+          ? { url: "https://github.com/acme/widgets/issues/1" }
+          : null,
+      ),
+    createIssue: ({ title, body }) =>
+      Effect.suspend(() => {
+        state.issues.push({ title, body });
+        return note("issue").pipe(Effect.as({ url: "https://github.com/acme/widgets/issues/1" }));
+      }),
+  };
+  return { api, state, events };
+});
+type FakeGitHub = Effect.Success<typeof makeGitHub>;
+
+const fakeThreads = (script: RunScript) => {
+  const run = () =>
+    ({
+      id: "run-1",
+      threadId: "thread-1",
+      status: script.status,
+      activeAttemptId: null,
+    }) as never;
+  return Layer.mock(ThreadManagementService.ThreadManagementService)({
+    getThreadShell: () => Effect.succeed({ projectId: "project-github" } as never),
+    getProjectThreadRecords: ((_thread: unknown, fields: ReadonlyArray<string>) =>
+      Effect.succeed({
+        runs: [run()],
+        messages:
+          fields.includes("messages") && script.memberMessage
+            ? [{ id: "message-member", runId: "run-1", requestedByMemberId: "member-1" }]
+            : [],
+        turnItems: [],
+      } as never)) as never,
+    waitForThread: () =>
+      Effect.succeed({ threadId: "thread-1", run: run(), timedOut: false } as never),
+    getThreadRecords: (() =>
+      Effect.succeed({
+        messages: [],
+        providerTurns: [],
+        turnItems: [
+          {
+            id: "item-1",
+            runId: "run-1",
+            type: "assistant_message",
+            text: script.reply,
+          },
+        ],
+      } as never)) as never,
+  });
+};
+
+const withService = <A, E>(
+  github: FakeGitHub,
+  body: (input: {
+    readonly service: ScheduledTaskService.ScheduledTaskService["Service"];
+    readonly launches: Queue.Queue<LaunchInput>;
+    readonly sql: SqlClient.SqlClient;
+    readonly dispatch: Effect.Effect<void>;
+  }) => Effect.Effect<A, E, never>,
+  options: { readonly script?: Partial<RunScript>; readonly sql?: SqlClient.SqlClient } = {},
+) =>
+  Effect.gen(function* () {
+    const launches = yield* Queue.unbounded<LaunchInput>();
+    const workers = new Map<string, Effect.Effect<void>>();
+    const script: RunScript = {
+      status: "completed",
+      reply: "Looks good: the cache is bounded.",
+      memberMessage: false,
+      ...options.script,
+    };
+    const dependencies = Layer.mergeAll(
+      NodePlatformCrypto.layer,
+      NodePlatformCrypto.layerDigest,
+      NodePlatformCrypto.layerMac,
+      Layer.succeed(Scheduler.Scheduler, {
+        register: <E2, R>(name: string, work: Effect.Effect<void, E2, R>) =>
+          Effect.gen(function* () {
+            const context = yield* Effect.context<R>();
+            workers.set(name, work.pipe(Effect.provideContext(context), Effect.orDie));
+          }),
+      }),
+      Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+        launch: (input) =>
+          Queue.offer(launches, input).pipe(
+            Effect.as({ threadId: "thread-1", resumed: false } as never),
+          ),
+      }),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: "/projects",
+        isScratchProject: () => Effect.succeed(false),
+      }),
+      fakeThreads(script),
+      Layer.mock(SecretRequests.SecretRequests)({}),
+      Layer.succeed(
+        ScheduledTaskService.ScheduledTaskWebhookOrigin,
+        Effect.succeed({ relayHookBaseUrl: null }),
+      ),
+      Layer.succeed(GitHubRecipes.ReviewRecipeHost, { api: github.api }),
+      ManagedPolicy.layerTest(),
+    );
+    return yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const sql = yield* SqlClient.SqlClient;
+      const dispatch = Effect.suspend(() => workers.get("webhook-coalescing")!);
+      return yield* body({ service, launches, sql, dispatch });
+    }).pipe(
+      Effect.provide(Layer.fresh(ScheduledTaskService.layer.pipe(Layer.provide(dependencies)))),
+    );
+  }).pipe(
+    Effect.provide(
+      options.sql === undefined
+        ? SqlitePersistence.layerMemory
+        : Layer.succeed(SqlClient.SqlClient, options.sql),
+    ),
+  );
+
+const decodeUpsertInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
+const recipeInput = (overrides: Record<string, unknown> = {}) =>
+  decodeUpsertInput({
+    id: "scheduled-task:github",
+    title: "Review pull requests",
+    prompt: "Review {{body.pull_request.html_url}}.",
+    enabled: true,
+    schedule: {
+      type: "webhook",
+      signature: {
+        header: "x-hub-signature-256",
+        encoding: "hex",
+        prefix: "sha256=",
+        secret: SECRET,
+      },
+    },
+    projectId: "project-github",
+    workspaceStrategy: { type: "root" },
+    modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    github: {
+      repository: "acme/widgets",
+      events: ["opened", "synchronize"],
+      permissions: { readPullRequest: true, publishReview: true, createIssue: true },
+    },
+    ...overrides,
+  });
+
+/** The recorded delivery, changed where a test says, signed as GitHub signs it. */
+const delivery = (
+  task: { readonly id: string; readonly webhook?: { readonly path: string } | undefined },
+  change: {
+    readonly action?: string;
+    readonly head?: string;
+    readonly guid?: string;
+    readonly repository?: string;
+    readonly fork?: boolean;
+    readonly secret?: string;
+    readonly unsigned?: boolean;
+  } = {},
+): ScheduledTaskService.WebhookTriggerRequest => {
+  const body = structuredClone(recorded.body) as typeof recorded.body;
+  body.action = change.action ?? body.action;
+  body.pull_request.head.sha = change.head ?? HEAD;
+  if (change.repository !== undefined) body.repository.full_name = change.repository;
+  if (change.fork === true) body.pull_request.head.repo.full_name = "mallory/widgets";
+  const bytes = new TextEncoder().encode(JSON.stringify(body));
+  const signature = `sha256=${NodeCrypto.createHmac("sha256", change.secret ?? SECRET)
+    .update(bytes)
+    .digest("hex")}`;
+  return {
+    hookId: task.id,
+    token: task.webhook?.path.split("/").at(-1) ?? "",
+    method: "POST",
+    path: `/api/hooks/${task.id}`,
+    query: "",
+    headers: {
+      ...recorded.headers,
+      "x-github-delivery": change.guid ?? recorded.headers["x-github-delivery"],
+      ...(change.unsigned === true ? {} : { "x-hub-signature-256": signature }),
+    },
+    body: bytes,
+    bodyText: new TextDecoder().decode(bytes),
+  };
+};
+
+const outcomeOf = (result: ScheduledTaskService.WebhookTriggerResult) =>
+  result._tag === "accepted" ? result.outcome : result._tag;
+
+it.effect("stores each pull request version once, with its delivery, before answering", () =>
+  Effect.gen(function* () {
+    const github = yield* makeGitHub;
+    yield* withService(github, ({ service, sql }) =>
+      Effect.gen(function* () {
+        const { task } = yield* service.upsert(yield* recipeInput());
+        assert.equal(
+          outcomeOf(yield* service.triggerWebhook(delivery(task, { unsigned: true }))),
+          "rejected_signature",
+        );
+        assert.equal(
+          outcomeOf(yield* service.triggerWebhook(delivery(task, { secret: "wrong" }))),
+          "rejected_signature",
+        );
+
+        assert.equal(outcomeOf(yield* service.triggerWebhook(delivery(task))), "accepted");
+        // Persisted before the answer: the version and its queued run are already stored.
+        const stored = yield* sql<{ installation: string; github_delivery: string; state: string }>`
+          SELECT installation, github_delivery, state FROM scheduled_task_github_versions`;
+        assert.deepEqual(stored, [
+          {
+            installation: "repository:876543210",
+            github_delivery: recorded.headers["x-github-delivery"],
+            state: "queued",
+          },
+        ]);
+        assert.equal((yield* sql`SELECT 1 FROM scheduled_task_webhook_pending`).length, 1);
+
+        // A redelivery keeps its GUID; a new event for the same commit is the same version.
+        assert.equal(outcomeOf(yield* service.triggerWebhook(delivery(task))), "duplicate");
+        assert.equal(
+          outcomeOf(
+            yield* service.triggerWebhook(
+              delivery(task, { action: "synchronize", guid: "guid-2" }),
+            ),
+          ),
+          "duplicate",
+        );
+        assert.equal(
+          outcomeOf(
+            yield* service.triggerWebhook(delivery(task, { action: "closed", guid: "guid-3" })),
+          ),
+          "filtered",
+        );
+        assert.equal(
+          outcomeOf(
+            yield* service.triggerWebhook(
+              delivery(task, { repository: "acme/other", guid: "guid-4" }),
+            ),
+          ),
+          "filtered",
+        );
+        assert.equal(
+          outcomeOf(
+            yield* service.triggerWebhook(
+              delivery(task, { action: "synchronize", head: NEXT_HEAD, guid: "guid-5" }),
+            ),
+          ),
+          "accepted",
+        );
+        assert.equal((yield* sql`SELECT 1 FROM scheduled_task_github_versions`).length, 2);
+      }),
+    );
+  }),
+);
+
+it.effect("refuses a recipe without GitHub's signature or with a reused thread", () =>
+  Effect.gen(function* () {
+    const github = yield* makeGitHub;
+    yield* withService(github, ({ service }) =>
+      Effect.gen(function* () {
+        const unsigned = yield* service
+          .upsert(yield* recipeInput({ schedule: { type: "webhook" } }))
+          .pipe(Effect.flip);
+        assert.include(unsigned.message, "x-hub-signature-256");
+        const continued = yield* service
+          .upsert(yield* recipeInput({ threadMode: "continue", threadId: "thread-1" }))
+          .pipe(Effect.flip);
+        assert.include(continued.message, "new thread");
+      }),
+    );
+  }),
+);
+
+it.effect("publishes one review of the head commit, written from the pull request it read", () =>
+  Effect.gen(function* () {
+    const github = yield* makeGitHub;
+    yield* withService(github, ({ service, launches, dispatch }) =>
+      Effect.gen(function* () {
+        const { task } = yield* service.upsert(yield* recipeInput());
+        yield* service.triggerWebhook(delivery(task));
+        yield* TestClock.adjust("10 seconds");
+        yield* dispatch;
+        const launched = yield* Queue.take(launches);
+        assert.equal(launched.runtimeMode, "full-access");
+        assert.equal(launched.interactionMode, "default");
+        const prompt = launched.initialMessage?.text ?? "";
+        assert.include(prompt, "<github-pull-request>");
+        assert.include(prompt, "+const cache = new Map();");
+        assert.include(prompt, "published on GitHub as a review");
+        assert.equal(yield* Queue.take(github.events), "findReview");
+        assert.equal(yield* Queue.take(github.events), "review");
+        assert.equal(github.state.reviews.length, 1);
+        assert.equal(github.state.reviews[0]!.commitId, HEAD);
+        assert.match(
+          github.state.reviews[0]!.body,
+          /^Looks good: the cache is bounded\.\n\n<!-- r4code:review:[0-9a-f]{64} -->$/,
+        );
+      }),
+    );
+  }),
+);
+
+it.effect("runs a fork's pull request without trust", () =>
+  Effect.gen(function* () {
+    const github = yield* makeGitHub;
+    yield* withService(github, ({ service, launches, dispatch }) =>
+      Effect.gen(function* () {
+        const { task } = yield* service.upsert(yield* recipeInput());
+        yield* service.triggerWebhook(delivery(task, { fork: true }));
+        yield* TestClock.adjust("10 seconds");
+        yield* dispatch;
+        const launched = yield* Queue.take(launches);
+        assert.equal(launched.runtimeMode, "approval-required");
+        assert.equal(launched.interactionMode, "plan");
+        assert.include(launched.initialMessage?.text ?? "", "comes from a fork");
+      }),
+    );
+  }),
+);
+
+it.effect("withholds a run a project member took part in", () =>
+  Effect.gen(function* () {
+    const github = yield* makeGitHub;
+    yield* withService(
+      github,
+      ({ service, dispatch }) =>
+        Effect.gen(function* () {
+          const { task } = yield* service.upsert(yield* recipeInput());
+          const withheld = yield* service.subscribeList().pipe(
+            Stream.map(({ tasks }) => tasks.find((candidate) => candidate.id === task.id)),
+            Stream.filter((current) => current?.lastRunError?.includes("project member") === true),
+            Stream.runHead,
+            Effect.forkChild,
+          );
+          yield* service.triggerWebhook(delivery(task));
+          yield* TestClock.adjust("10 seconds");
+          yield* dispatch;
+          yield* Fiber.join(withheld);
+          assert.equal(github.state.reviews.length, 0);
+          assert.equal(github.state.issues.length, 0);
+        }),
+      { script: { memberMessage: true } },
+    );
+  }),
+);
+
+it.effect("opens one issue for a failed version", () =>
+  Effect.gen(function* () {
+    const github = yield* makeGitHub;
+    yield* withService(
+      github,
+      ({ service, launches, dispatch }) =>
+        Effect.gen(function* () {
+          const { task } = yield* service.upsert(yield* recipeInput());
+          yield* service.triggerWebhook(delivery(task));
+          yield* TestClock.adjust("10 seconds");
+          yield* dispatch;
+          assert.equal(yield* Queue.take(github.events), "issue");
+          assert.equal(
+            outcomeOf(yield* service.triggerWebhook(delivery(task, { guid: "guid-2" }))),
+            "duplicate",
+          );
+          assert.equal(github.state.issues.length, 1);
+          assert.include(github.state.issues[0]!.title, "#12 (6dcb09b)");
+          assert.match(github.state.issues[0]!.body, /<!-- r4code:issue:[0-9a-f]{64} -->$/);
+
+          // A version whose pull request cannot be read gets an issue instead of a blind review.
+          github.state.refuseRead = true;
+          yield* service.triggerWebhook(delivery(task, { guid: "guid-3", head: NEXT_HEAD }));
+          yield* TestClock.adjust("10 seconds");
+          yield* dispatch;
+          assert.equal(yield* Queue.take(github.events), "issue");
+          assert.equal(yield* Queue.size(launches), 1);
+          assert.include(github.state.issues[1]!.body, "Could not read the pull request");
+        }),
+      { script: { status: "failed" } },
+    );
+  }),
+);
+
+it.effect("finds a review whose answer was lost before publishing it again", () =>
+  Effect.gen(function* () {
+    const github = yield* makeGitHub;
+    github.state.loseNextAnswer = true;
+    const lastError = (
+      service: ScheduledTaskService.ScheduledTaskService["Service"],
+      error: string | null,
+    ) =>
+      service.subscribeList().pipe(
+        Stream.map(({ tasks }) => tasks[0]?.lastRunError),
+        Stream.filter((current) => current === error),
+        Stream.runHead,
+      );
+    const sql = yield* SqlClient.SqlClient;
+    yield* withService(
+      github,
+      ({ service, dispatch }) =>
+        Effect.gen(function* () {
+          const { task } = yield* service.upsert(yield* recipeInput());
+          const reported = yield* lastError(service, "socket hang up").pipe(Effect.forkChild);
+          yield* service.triggerWebhook(delivery(task));
+          yield* TestClock.adjust("10 seconds");
+          yield* dispatch;
+          yield* Fiber.join(reported);
+        }),
+      { sql },
+    );
+    assert.deepEqual(yield* sql`SELECT state FROM scheduled_task_github_versions`, [
+      { state: "publishing" },
+    ]);
+    // A restart resumes the effect still marked publishing and finds the review on GitHub.
+    yield* withService(github, ({ service }) => lastError(service, null), { sql });
+    assert.equal(github.state.reviews.length, 1);
+    assert.deepEqual(yield* sql`SELECT state, outcome FROM scheduled_task_github_versions`, [
+      { state: "done", outcome: "published" },
+    ]);
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);

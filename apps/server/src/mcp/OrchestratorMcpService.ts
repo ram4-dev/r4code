@@ -2594,6 +2594,13 @@ const make = Effect.gen(function* () {
     if (task === undefined) {
       return yield* failure("task_not_found", `Scheduled task ${scheduledTaskId} was not found.`);
     }
+    // A recipe grants publishing on GitHub with the server's credential; the owner keeps that.
+    if (task.github !== undefined) {
+      return yield* failure(
+        "capability_denied",
+        "This scheduled task is a GitHub recipe; change or delete it in Settings.",
+      );
+    }
     yield* requireScheduledTaskWithinLimits(task, limits);
     return task;
   });

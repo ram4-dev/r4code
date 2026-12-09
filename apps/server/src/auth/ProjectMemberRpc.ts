@@ -36,6 +36,8 @@ type MemberRpcRule =
   | { readonly kind: "thread" }
   | { readonly kind: "launch" }
   | { readonly kind: "command" }
+  /** The payload names one project in `projectId`. */
+  | { readonly kind: "project" }
   /** The handler narrows its result to the member's projects. */
   | { readonly kind: "filtered" }
   /** Environment state every client needs to run, naming no project's content. */
@@ -44,6 +46,7 @@ type MemberRpcRule =
 const thread = { kind: "thread" } as const;
 const filtered = { kind: "filtered" } as const;
 const environment = { kind: "environment" } as const;
+const project = { kind: "project" } as const;
 
 const MEMBER_RPC_RULES: Readonly<Record<string, MemberRpcRule>> = {
   [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: filtered,
@@ -67,6 +70,10 @@ const MEMBER_RPC_RULES: Readonly<Record<string, MemberRpcRule>> = {
   [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: thread,
   [ORCHESTRATION_V2_WS_METHODS.launchThread]: { kind: "launch" },
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: { kind: "command" },
+  [WS_METHODS.projectBoardSubscribe]: project,
+  [WS_METHODS.projectBoardRead]: project,
+  [WS_METHODS.projectBoardParticipants]: project,
+  [WS_METHODS.projectBoardPost]: project,
   [WS_METHODS.subscribeServerConfig]: environment,
   [WS_METHODS.subscribeServerLifecycle]: environment,
   [WS_METHODS.serverGetConfig]: environment,
@@ -228,9 +235,11 @@ export const authorizeMemberRpc = Effect.fn("ProjectMemberRpc.authorize")(functi
   const targets =
     rule.kind === "thread"
       ? { threadIds: [(payload as { readonly threadId: ThreadId }).threadId], projectIds: [] }
-      : rule.kind === "launch"
-        ? launchTargets(payload as OrchestrationV2ThreadLaunchInput)
-        : memberCommandTargets(payload as OrchestrationV2Command);
+      : rule.kind === "project"
+        ? { threadIds: [], projectIds: [(payload as { readonly projectId: ProjectId }).projectId] }
+        : rule.kind === "launch"
+          ? launchTargets(payload as OrchestrationV2ThreadLaunchInput)
+          : memberCommandTargets(payload as OrchestrationV2Command);
   if (targets === undefined) return yield* memberDenied(deniedScope);
   const threadProjects =
     targets.threadIds.length === 0 ? new Map() : yield* context.threadProjects(targets.threadIds);

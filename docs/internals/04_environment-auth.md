@@ -52,7 +52,13 @@ model.
   so they refuse member sessions outright. A grant change ends the member's socket so its
   subscriptions start again under the new grants, and a queued message records its member and is
   checked again when it starts. An agent in a project some member can open reaches only that
-  project through MCP; agents in the owner's own projects keep what they had.
+  project through MCP; agents in the owner's own projects keep what they had. The project board
+  follows the same rules: its RPCs name their project, the session (never the payload) decides
+  who a post is from, and a wake a member's post causes, or an agent's answer down that chain, is
+  sent as that member's words so the queued-run start check refuses it once they lose access. The
+  chain is read from the run the answering agent is in (each wake queues its own run), never from
+  the thread's last wake. Its member is the run's server-stamped one: message ids are
+  client-chosen, so a `board:` id only sets the hop. Fenced linked work cannot post.
 - **GitHub recipes publish as the server, never as the agent.** A webhook task with a `github`
   recipe ([GitHubRecipes.ts](../../apps/server/src/scheduledTasks/GitHubRecipes.ts)) reads the
   pull request and publishes its review or failure issue with the server's own GitHub credential,

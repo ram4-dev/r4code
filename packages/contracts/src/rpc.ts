@@ -257,6 +257,17 @@ import {
   ProjectMembersListResult,
   ProjectMemberUpsertInput,
 } from "./projectMembers.ts";
+import {
+  BoardParticipantsInput,
+  BoardParticipantsResult,
+  BoardPostInput,
+  BoardPostResult,
+  BoardReadInput,
+  BoardReadResult,
+  BoardStreamItem,
+  BoardSubscribeInput,
+  ProjectBoardError,
+} from "./projectBoard.ts";
 import { PullRequestReviewGuideResult } from "./pullRequestReviewGuide.ts";
 import {
   PullRequestActionInput,
@@ -710,6 +721,10 @@ export const WS_METHODS = {
   projectMembersUpsert: "projectMembers.upsert",
   projectMembersRemove: "projectMembers.remove",
   projectMembersCreatePairing: "projectMembers.createPairing",
+  projectBoardSubscribe: "projectBoard.subscribe",
+  projectBoardRead: "projectBoard.read",
+  projectBoardPost: "projectBoard.post",
+  projectBoardParticipants: "projectBoard.participants",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
 
@@ -2630,6 +2645,31 @@ const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   error: Schema.Union([GuestShareCreateError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectBoardSubscribeRpc = Rpc.make(WS_METHODS.projectBoardSubscribe, {
+  payload: BoardSubscribeInput,
+  success: BoardStreamItem,
+  error: Schema.Union([ProjectBoardError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsProjectBoardReadRpc = Rpc.make(WS_METHODS.projectBoardRead, {
+  payload: BoardReadInput,
+  success: BoardReadResult,
+  error: Schema.Union([ProjectBoardError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectBoardPostRpc = Rpc.make(WS_METHODS.projectBoardPost, {
+  payload: BoardPostInput,
+  success: BoardPostResult,
+  error: Schema.Union([ProjectBoardError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectBoardParticipantsRpc = Rpc.make(WS_METHODS.projectBoardParticipants, {
+  payload: BoardParticipantsInput,
+  success: BoardParticipantsResult,
+  error: Schema.Union([ProjectBoardError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectMembersListRpc = Rpc.make(WS_METHODS.projectMembersList, {
   payload: Schema.Struct({}),
   success: ProjectMembersListResult,
@@ -2718,6 +2758,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsIssueTrackersBindProjectRpc,
   WsGuestShareCreateRpc,
   WsProjectMembersListRpc,
+  WsProjectBoardSubscribeRpc,
+  WsProjectBoardReadRpc,
+  WsProjectBoardPostRpc,
+  WsProjectBoardParticipantsRpc,
   WsProjectMembersUpsertRpc,
   WsProjectMembersRemoveRpc,
   WsProjectMembersCreatePairingRpc,

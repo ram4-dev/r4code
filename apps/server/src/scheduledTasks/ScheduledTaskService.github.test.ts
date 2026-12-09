@@ -51,30 +51,38 @@ const makeGitHub = Effect.gen(function* () {
     loseNextAnswer: false,
     refuseReviews: false,
     refuseRead: false,
+    flakyRead: false,
   };
   const note = (event: string) => Queue.offer(events, event);
   const lost = new ReviewRecipeError({ message: "socket hang up", retryable: true });
   const api: ReviewRecipeApi = {
     readPullRequest: () =>
-      state.refuseRead
+      state.flakyRead
         ? Effect.fail(
             new ReviewRecipeError({
-              message: "Could not read the pull request: Not Found",
-              retryable: false,
+              message: "Could not read the pull request: Bad Gateway",
+              retryable: true,
             }),
           )
-        : Effect.succeed({
-            title: recorded.body.pull_request.title,
-            body: recorded.body.pull_request.body,
-            author: "octocat",
-            url: recorded.body.pull_request.html_url,
-            baseRef: "main",
-            headRef: "cache-lookups",
-            headSha: HEAD,
-            draft: false,
-            diff: "diff --git a/src/widgets.ts b/src/widgets.ts\n+const cache = new Map();",
-            diffTruncated: false,
-          }),
+        : state.refuseRead
+          ? Effect.fail(
+              new ReviewRecipeError({
+                message: "Could not read the pull request: Not Found",
+                retryable: false,
+              }),
+            )
+          : Effect.succeed({
+              title: recorded.body.pull_request.title,
+              body: recorded.body.pull_request.body,
+              author: "octocat",
+              url: recorded.body.pull_request.html_url,
+              baseRef: "main",
+              headRef: "cache-lookups",
+              headSha: HEAD,
+              draft: false,
+              diff: "diff --git a/src/widgets.ts b/src/widgets.ts\n+const cache = new Map();",
+              diffTruncated: false,
+            }),
     findReview: ({ number, marker }) =>
       note("findReview").pipe(
         Effect.as(
@@ -440,6 +448,30 @@ it.effect("skips a commit that a later push replaced before it ran", () =>
         ]);
         assert.equal(outcomeOf(yield* service.triggerWebhook(stale)), "duplicate");
         assert.deepEqual([github.state.reviews.length, github.state.issues.length], [0, 0]);
+      }),
+    ).pipe(Effect.withTracer(tracer));
+  }),
+);
+
+it.effect("leaves a version for GitHub's redelivery when its read failed in passing", () =>
+  Effect.gen(function* () {
+    const github = yield* makeGitHub;
+    github.state.flakyRead = true;
+    const { tracer, ended: released } = yield* spanEnd(
+      "ScheduledTaskService.releaseFailedDelivery",
+    );
+    yield* withService(github, ({ service, launches, sql, dispatch }) =>
+      Effect.gen(function* () {
+        const { task } = yield* service.upsert(yield* recipeInput());
+        assert.equal(outcomeOf(yield* service.triggerWebhook(delivery(task))), "accepted");
+        yield* TestClock.adjust("10 seconds");
+        yield* dispatch;
+        yield* Deferred.await(released);
+        assert.equal(yield* Queue.size(launches), 0);
+        assert.deepEqual(yield* sql`SELECT 1 FROM scheduled_task_github_versions`, []);
+        assert.equal(github.state.issues.length, 0);
+        github.state.flakyRead = false;
+        assert.equal(outcomeOf(yield* service.triggerWebhook(delivery(task))), "accepted");
       }),
     ).pipe(Effect.withTracer(tracer));
   }),

@@ -195,5 +195,28 @@ it.effect("an MCP client cannot change, replay or delete a GitHub recipe", () =>
       "Review",
       "Review",
     ]);
+
+    const doomed = yield* mcp.scheduleTask(client, { ...request, clientRequestId: "request-3" });
+    const racingDelete = {
+      ...schedules,
+      list: () =>
+        schedules
+          .list()
+          .pipe(Effect.tap(() => makeRecipe(doomed.scheduledTaskId).pipe(Effect.orDie))),
+    };
+    const kept = yield* Mcp.OrchestratorMcpService.pipe(
+      Effect.flatMap((racer) =>
+        racer.deleteScheduledTask(client, { scheduledTaskId: doomed.scheduledTaskId }),
+      ),
+      Effect.provide(Mcp.layer),
+      Effect.provideService(Schedules.ScheduledTaskService, racingDelete),
+      Effect.flip,
+    );
+    expect(kept.message).toContain("GitHub recipe");
+    expect((yield* schedules.list()).tasks.map((task) => task.github !== undefined)).toEqual([
+      true,
+      true,
+      true,
+    ]);
   }).pipe(Effect.provide(recipeLayer)),
 );

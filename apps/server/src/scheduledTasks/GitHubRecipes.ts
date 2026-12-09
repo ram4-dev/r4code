@@ -181,31 +181,40 @@ export const make = Effect.fn("GitHubRecipes.make")(function* (deps: {
       fork: row.fork === 1,
     };
     const read = !recipe.permissions.readPullRequest
-      ? { pullRequest: null, readError: null }
+      ? { pullRequest: null, readError: null, retryable: false }
       : api === null
-        ? { pullRequest: null, readError: NO_CONNECTION }
+        ? { pullRequest: null, readError: NO_CONNECTION, retryable: false }
         : yield* api
             .readPullRequest({ host: GITHUB_HOST, repository: row.repository, number: row.number })
             .pipe(
-              Effect.map((pullRequest) => ({ pullRequest, readError: null })),
+              Effect.map((pullRequest) => ({ pullRequest, readError: null, retryable: false })),
               Effect.catch((error) =>
-                Effect.succeed({ pullRequest: null, readError: error.message }),
+                Effect.succeed({
+                  pullRequest: null,
+                  readError: error.message,
+                  retryable: error.retryable,
+                }),
               ),
             );
+    // A passing failure leaves the version unclaimed, so GitHub's redelivery can try it again.
+    if (read.readError !== null && read.retryable) {
+      const skip = `${read.readError} Redeliver the event from GitHub to try again.`;
+      return { context: null, fork: version.fork, readError: null, skip };
+    }
     // A review without the pull request in front of it is no review, so the version fails instead.
     if (read.readError !== null)
-      return { context: null, fork: version.fork, readError: read.readError, superseded: null };
+      return { context: null, fork: version.fork, readError: read.readError, skip: null };
     // GitHub serves the head as it is now, so a version a later push replaced is not reviewed.
     if (read.pullRequest !== null && read.pullRequest.headSha !== row.head_sha) {
-      const superseded = `The pull request moved on to ${read.pullRequest.headSha.slice(0, 7)} before this commit was reviewed.`;
-      yield* finish(deliveryId, ["queued"], "superseded", { error: superseded });
-      return { context: null, fork: version.fork, readError: null, superseded };
+      const skip = `The pull request moved on to ${read.pullRequest.headSha.slice(0, 7)} before this commit was reviewed.`;
+      yield* finish(deliveryId, ["queued"], "superseded", { error: skip });
+      return { context: null, fork: version.fork, readError: null, skip };
     }
     return {
       context: recipeContext({ recipe, version, pullRequest: read.pullRequest, budget }),
       fork: version.fork,
       readError: null,
-      superseded: null,
+      skip: null,
     };
   });
 

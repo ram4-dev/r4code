@@ -307,6 +307,7 @@ export class ScheduledTaskService extends Context.Service<
     ) => Effect.Effect<ScheduledTaskMutationResult, ScheduledTaskError>;
     readonly delete: (
       input: ScheduledTaskDeleteInput,
+      options?: { readonly refuseGitHubRecipe?: boolean },
     ) => Effect.Effect<ScheduledTaskDeleteResult, ScheduledTaskError>;
     /** Deletes only tasks that still target this thread, including their webhook deliveries. */
     readonly deleteForThread: (threadId: ThreadId) => Effect.Effect<void, ScheduledTaskError>;
@@ -863,17 +864,26 @@ export const layer = Layer.effect(
         ),
       );
 
-    const deleteRow = (id: ScheduledTaskId) =>
+    const deleteRow = (id: ScheduledTaskId, refuseRecipe = false) =>
       sql
         .withTransaction(
-          sql`DELETE FROM scheduled_task_webhook_deliveries WHERE task_id = ${id}`.pipe(
-            Effect.andThen(sql`DELETE FROM scheduled_task_github_versions WHERE task_id = ${id}`),
-            Effect.andThen(sql`DELETE FROM scheduled_tasks WHERE task_id = ${id}`),
-          ),
+          Effect.gen(function* () {
+            // Checked inside the delete, so a recipe the owner just made is never removed.
+            const recipes = yield* sql`
+              SELECT 1 FROM scheduled_tasks WHERE task_id = ${id} AND github_json IS NOT NULL`;
+            if (refuseRecipe && recipes.length > 0) {
+              return yield* taskError(RECIPE_REFUSED, { taskId: id });
+            }
+            yield* sql`DELETE FROM scheduled_task_webhook_deliveries WHERE task_id = ${id}`;
+            yield* sql`DELETE FROM scheduled_task_github_versions WHERE task_id = ${id}`;
+            yield* sql`DELETE FROM scheduled_tasks WHERE task_id = ${id}`;
+          }),
         )
         .pipe(
           Effect.mapError((cause) =>
-            taskError("Could not delete schedule task.", { taskId: id, cause }),
+            isScheduledTaskError(cause)
+              ? cause
+              : taskError("Could not delete schedule task.", { taskId: id, cause }),
           ),
         );
 
@@ -1238,11 +1248,11 @@ export const layer = Layer.effect(
                     context: null,
                     fork: true,
                     readError: "The pull request could not be prepared for review.",
-                    superseded: null,
+                    skip: null,
                   })),
                 );
-        if (recipeRun?.superseded != null) {
-          return yield* new WebhookDeliverySkipped({ reason: recipeRun.superseded });
+        if (recipeRun?.skip != null) {
+          return yield* new WebhookDeliverySkipped({ reason: recipeRun.skip });
         }
 
         if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
@@ -2023,8 +2033,8 @@ export const layer = Layer.effect(
         { discard: true },
       );
 
-    const deleteTask: ScheduledTaskService["Service"]["delete"] = (input) =>
-      deleteRow(input.id).pipe(
+    const deleteTask: ScheduledTaskService["Service"]["delete"] = (input, options) =>
+      deleteRow(input.id, options?.refuseGitHubRecipe === true).pipe(
         Effect.andThen(forgetWebhookTask(input.id)),
         Effect.andThen(notifyChanged),
         Effect.as({ id: input.id }),

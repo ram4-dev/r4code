@@ -52,6 +52,7 @@ import {
   type ServerProviderCompatibilityAdvisory,
   type ServerProviderModel,
   isDelegatedAppThread,
+  ThreadCallError,
   ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
@@ -352,6 +353,25 @@ const decodeCodexBackgroundTerminalsListResponse = Schema.decodeUnknownEffect(
 );
 // Initialize normally answers in under a second; leave room for a slow first launch.
 const CODEX_INITIALIZE_TIMEOUT = "30 seconds";
+// `thread/realtime/start` answers `{}` at once; the SDP answer or an error arrives as a notification.
+const CODEX_REALTIME_ANSWER_TIMEOUT = "20 seconds";
+const CODEX_REALTIME_STOP_TIMEOUT = "5 seconds";
+const CODEX_REALTIME_DENIED =
+  /\b40[13]\b|api key|unauthori[sz]ed|forbidden|plan_required|not available for this account/i;
+
+/** Realtime errors can echo request ids or account details, so only their class leaves here. */
+const codexRealtimeErrorReason = (message: string | null) =>
+  message !== null && CODEX_REALTIME_DENIED.test(message)
+    ? "provider-denied"
+    : "negotiation-failed";
+
+interface CodexRealtimeCallState {
+  readonly answer: Deferred.Deferred<string>;
+  readonly failed: Deferred.Deferred<void>;
+  readonly closed: Deferred.Deferred<"closed" | "error">;
+  errorMessage: string | null;
+  stopped: boolean;
+}
 const CodexThreadSampleResponse = Schema.Struct({ text: Schema.NullOr(Schema.String) });
 const decodeCodexThreadSampleResponse = Schema.decodeUnknownEffect(CodexThreadSampleResponse);
 export const CODEX_PROMPT_SUGGESTION_PROMPT =
@@ -5522,6 +5542,38 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           return { node, request, turnItem, nativeQuestionIds };
         });
 
+        // Keyed by native thread; Codex runs one realtime session per thread.
+        const realtimeCalls = new Map<string, CodexRealtimeCallState>();
+        yield* Scope.addFinalizer(
+          scope,
+          Effect.forEach(realtimeCalls.values(), (call) => Deferred.succeed(call.closed, "error"), {
+            discard: true,
+          }),
+        );
+        yield* client.handleServerNotification("thread/realtime/sdp", (payload) => {
+          const call = realtimeCalls.get(payload.threadId);
+          return call === undefined ? Effect.void : Deferred.succeed(call.answer, payload.sdp);
+        });
+        yield* client.handleServerNotification("thread/realtime/error", (payload) => {
+          const call = realtimeCalls.get(payload.threadId);
+          if (call === undefined) return Effect.void;
+          call.errorMessage = payload.message;
+          // Before the answer this fails the start; after it, 0.174 sends no `closed`, so it ends the call.
+          return Deferred.succeed(call.failed, undefined).pipe(
+            Effect.andThen(Deferred.succeed(call.closed, "error")),
+          );
+        });
+        yield* client.handleServerNotification("thread/realtime/closed", (payload) => {
+          const call = realtimeCalls.get(payload.threadId);
+          if (call === undefined) return Effect.void;
+          realtimeCalls.delete(payload.threadId);
+          return Deferred.succeed(call.failed, undefined).pipe(
+            Effect.andThen(
+              Deferred.succeed(call.closed, payload.reason === "error" ? "error" : "closed"),
+            ),
+          );
+        });
+
         yield* client.handleServerNotification("item/agentMessage/delta", (payload) =>
           Effect.gen(function* () {
             const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
@@ -8726,6 +8778,72 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               ),
             ),
           );
+        const realtime: ProviderAdapter.ProviderAdapterV2Realtime = {
+          start: Effect.fn("CodexAdapterV2.realtime.start")(function* ({
+            threadId: appThreadId,
+            providerThread,
+            offerSdp,
+          }) {
+            const fail = (reason: ThreadCallError["reason"]) =>
+              new ThreadCallError({ threadId: appThreadId, reason });
+            const threadId = yield* getNativeThreadId(providerThread);
+            if (realtimeCalls.has(threadId)) return yield* fail("busy");
+            const call: CodexRealtimeCallState = {
+              answer: Deferred.makeUnsafe<string>(),
+              failed: Deferred.makeUnsafe<void>(),
+              closed: Deferred.makeUnsafe<"closed" | "error">(),
+              errorMessage: null,
+              stopped: false,
+            };
+            realtimeCalls.set(threadId, call);
+            const stop = Effect.suspend(() => {
+              if (call.stopped) return Effect.void;
+              call.stopped = true;
+              if (realtimeCalls.get(threadId) === call) realtimeCalls.delete(threadId);
+              return client.raw
+                .request("thread/realtime/stop", { threadId })
+                .pipe(Effect.timeout(CODEX_REALTIME_STOP_TIMEOUT), Effect.ignore);
+            });
+            const answer = yield* withLoadedThread(
+              providerThread,
+              threadId,
+              ensureInitialized.pipe(
+                Effect.andThen(
+                  client.raw.request("thread/realtime/start", {
+                    threadId,
+                    outputModality: "audio",
+                    transport: { type: "webrtc", sdp: offerSdp },
+                    // A hangup must not send the unfinished utterance to the agent as a second instruction.
+                    flushTranscriptTailOnSessionEnd: false,
+                  }),
+                ),
+              ),
+            ).pipe(
+              Effect.andThen(
+                Effect.raceFirst(
+                  Deferred.await(call.answer).pipe(Effect.asSome),
+                  Deferred.await(call.failed).pipe(Effect.as(Option.none<string>())),
+                ),
+              ),
+              Effect.timeoutOption(CODEX_REALTIME_ANSWER_TIMEOUT),
+              Effect.map(Option.flatten),
+              Effect.catch((cause) =>
+                Effect.sync(() => {
+                  call.errorMessage = isCodexAppServerRequestError(cause)
+                    ? cause.errorMessage
+                    : null;
+                  return Option.none<string>();
+                }),
+              ),
+              Effect.onInterrupt(() => stop),
+            );
+            if (Option.isNone(answer)) {
+              yield* stop;
+              return yield* fail(codexRealtimeErrorReason(call.errorMessage));
+            }
+            return { answerSdp: answer.value, closed: Deferred.await(call.closed), stop };
+          }),
+        };
         const mcpApps: ProviderAdapter.ProviderAdapterV2McpApps = {
           listTools: Effect.fn("CodexAdapterV2.listTools")(
             function* (toolsInput) {
@@ -8854,6 +8972,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if ((yield* Ref.get(pendingMcpAppCaptures)).size > 0) {
               return true;
             }
+            // A call lives in this process; an idle release would hang it up.
+            if (realtimeCalls.size > 0) return true;
             for (const state of imageTurns.values()) {
               if (state.running.size > 0 || state.saved.size > 0) return true;
             }
@@ -8866,6 +8986,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }),
           // Untraced: the run's event stream calls this once per provider event.
           hasPendingBackgroundWorkForThread: Effect.fnUntraced(function* (providerThread) {
+            const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
+            if (nativeThreadId != null && realtimeCalls.has(nativeThreadId)) return true;
             const contexts = [
               ...(yield* Ref.get(activeTurns)).values(),
               ...(yield* Ref.get(settledTurns)).values(),
@@ -9824,6 +9946,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             ),
           ),
           mcpApps,
+          realtime,
           mcpSignIn: {
             // Codex reconnects every loaded thread's servers from their config, the thread-level
             // gateway entries included.

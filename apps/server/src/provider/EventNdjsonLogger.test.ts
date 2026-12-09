@@ -77,6 +77,48 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
     }),
   );
 
+  it.effect("keeps a call's lifecycle but never its SDP, audio or transcript", () =>
+    Effect.gen(function* () {
+      const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));
+      const basePath = NodePath.join(tempDir, "events.log");
+
+      try {
+        const store = yield* makeEventNdjsonLogStore(basePath, { batchWindowMs: 0 });
+        const native = store.logger("native");
+        const threadId = ThreadId.make("thread-realtime");
+        const frame = (method: string, params: unknown) => ({
+          event: { stage: "decoded", direction: "incoming", payload: { method, params } },
+        });
+        yield* native.write(
+          {
+            event: {
+              stage: "decoded",
+              direction: "outgoing",
+              payload: { id: 3, method: "thread/realtime/start", params: { sdp: "v=0 offer" } },
+            },
+          },
+          threadId,
+        );
+        yield* native.write(frame("thread/realtime/sdp", { sdp: "v=0 answer" }), threadId);
+        yield* native.write(frame("thread/realtime/transcript/done", { text: "hi" }), threadId);
+        yield* native.write(frame("thread/realtime/item/completed", { item: "said" }), threadId);
+        yield* native.write(frame("thread/realtime/itemAdded", { item: "said" }), threadId);
+        yield* native.write(frame("thread/realtime/closed", { reason: "requested" }), threadId);
+        yield* store.close();
+
+        const methods = NodeFS.readFileSync(ownedLogPath(basePath, "thread-realtime"), "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => parseLogLine(line).payload);
+        assert.deepEqual(methods, [
+          '{"event":{"stage":"decoded","direction":"incoming","payload":{"method":"thread/realtime/closed","params":{"reason":"requested"}}}}',
+        ]);
+      } finally {
+        NodeFS.rmSync(tempDir, { recursive: true, force: true });
+      }
+    }),
+  );
+
   it.effect("summarizes large histories without reading their items", () =>
     Effect.gen(function* () {
       const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));

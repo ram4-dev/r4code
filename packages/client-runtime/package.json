@@ -243,6 +243,10 @@
       "types": "./src/providerSubProviders.ts",
       "default": "./src/providerSubProviders.ts"
     },
+    "./thread-call": {
+      "types": "./src/threadCall/index.ts",
+      "default": "./src/threadCall/index.ts"
+    },
     "./voice-input": {
       "types": "./src/voice-input/index.ts",
       "default": "./src/voice-input/index.ts"
@@ -370,6 +374,10 @@
     "./state/projectBoard": {
       "types": "./src/state/projectBoard.ts",
       "default": "./src/state/projectBoard.ts"
+    },
+    "./state/threadCall": {
+      "types": "./src/state/threadCall.ts",
+      "default": "./src/state/threadCall.ts"
     },
     "./state/environmentHttpAuth": {
       "types": "./src/state/environmentHttpAuth.ts",

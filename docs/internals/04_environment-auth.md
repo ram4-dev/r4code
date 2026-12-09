@@ -67,8 +67,8 @@ model.
   (`gh auth token`), so the guarantee rests on who may steer the run. A head from a fork, a pull
   request a bot opened (its text is often a third party's), or one whose origin is unknown runs in
   plan mode with every command needing approval, and its reply is kept in the thread rather than
-  published. Wrapper-shaped tags in the pull request's text are escaped so it cannot close
-  `<github-pull-request>`, and failure issues publish a redacted error, since the repository may
+  published. The wrapper names in the pull request's text get an invisible joiner, as webhook
+  templates do, so it cannot close `<github-pull-request>`, and failure issues publish a redacted error, since the repository may
   be public. The recipe's own modes live in
   `github_json`; the mode columns hold the restricted ones, so a server without recipes runs those
   deliveries only with approvals. A run that carries a project member's

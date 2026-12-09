@@ -151,10 +151,12 @@ const fence = (content: string) => {
 const MAX_DESCRIPTION_CHARS = 8_000;
 
 /**
- * Escapes the opening bracket of every hyphenated tag, the shape of the wrappers the server puts
- * around prompt data, so the author's text cannot close `<github-pull-request>` or open another.
+ * Breaks the names of the wrappers the server puts around prompt data with an invisible joiner, as
+ * webhook templates do, so the author's text cannot close `<github-pull-request>` and its code
+ * reads unchanged.
  */
-const inertTags = (content: string) => content.replace(/<(?=\/?\s*[a-z][a-z0-9]*-)/gi, "&lt;");
+const inertTags = (content: string) =>
+  content.replace(/github(?=-pull-request)|webhook(?=-data)/gi, "$&\u2060");
 
 /**
  * What the agent is told about the pull request, within \`budget\` characters. Everything from

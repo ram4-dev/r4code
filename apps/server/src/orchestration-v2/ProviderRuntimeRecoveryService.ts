@@ -673,6 +673,22 @@ export const make = Effect.gen(function* () {
           payload: { ...question, responseCapability: { type: "message" } },
         });
       }
+      // The provider process that would have taken these answers is gone. An answer sent as a
+      // message goes again with the next turn; one owed to a live callback never arrives.
+      for (const request of projection.runtimeRequests) {
+        if (request.status !== "resolved" || request.delivery !== "pending") continue;
+        events.push({
+          id: yield* allocateEventId(),
+          type: "runtime-request.updated",
+          threadId: projection.thread.id,
+          nodeId: request.nodeId,
+          occurredAt: now,
+          payload: {
+            ...request,
+            delivery: request.responseCapability.type === "message" ? "next_turn" : "not_applied",
+          },
+        });
+      }
       for (const request of requests) {
         events.push({
           id: yield* allocateEventId(),

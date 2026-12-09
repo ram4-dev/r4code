@@ -1,4 +1,4 @@
-import { CommandId, type RunId } from "@t3tools/contracts";
+import { CommandId, RuntimeRequestId, type RunId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -33,6 +33,8 @@ import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationServic
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
+
+const ASYNC_ANSWER_MESSAGE_PREFIX = "async-answer:";
 
 const isProviderTurnControlError = Schema.is(ProviderTurnControlService.ProviderTurnControlError);
 
@@ -159,6 +161,41 @@ export const layerExecutor: Layer.Layer<
             ),
         ),
       );
+    // Losing this record only leaves the answer shown as received; the answer itself stands.
+    const dispatchAnswerDelivery = (
+      effect: EffectOutbox.OrchestrationEffectV2,
+      requestId: RuntimeRequestId,
+      delivery: "applied" | "next_turn",
+    ) =>
+      threads
+        .dispatch({
+          type: "runtime-request.delivery.confirm",
+          commandId: CommandId.make(`${effect.commandId}:delivery-${delivery}:${requestId}`),
+          threadId: effect.threadId,
+          requestId,
+          delivery,
+        })
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to record answer delivery", {
+              effectId: effect.id,
+              cause,
+            }),
+          ),
+        );
+    /** A message-mode answer travels as the message `async-answer:<request id>`. */
+    const confirmAnswerDelivery = (
+      effect: EffectOutbox.OrchestrationEffectV2,
+      messageId: string,
+      delivery: "applied" | "next_turn",
+    ) =>
+      messageId.startsWith(ASYNC_ANSWER_MESSAGE_PREFIX)
+        ? dispatchAnswerDelivery(
+            effect,
+            RuntimeRequestId.make(messageId.slice(ASYNC_ANSWER_MESSAGE_PREFIX.length)),
+            delivery,
+          )
+        : Effect.void;
     return OrchestrationEffectExecutorV2.of({
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
         const willRetry = options?.willRetry ?? false;
@@ -380,6 +417,7 @@ export const layerExecutor: Layer.Layer<
                 Effect.tap(() =>
                   Effect.gen(function* () {
                     if (effect.request.type !== "provider-turn.steer") return;
+                    yield* confirmAnswerDelivery(effect, effect.request.messageId, "applied");
                     const messageId = effect.request.messageId;
                     const projection = yield* threads.getThreadRecords(
                       effect.threadId,
@@ -466,6 +504,7 @@ export const layerExecutor: Layer.Layer<
                           : { requestedByMemberId: message.requestedByMemberId }),
                       })
                       .pipe(
+                        Effect.andThen(confirmAnswerDelivery(effect, message.id, "next_turn")),
                         // A disabled instance cannot retry this completed turn; its result stands.
                         Effect.catchTags({
                           ThreadManagementProviderInstanceDisabledError: (disabledError) =>
@@ -553,6 +592,7 @@ export const layerExecutor: Layer.Layer<
                   : { answers: effect.request.answers }),
               })
               .pipe(
+                Effect.tap(() => dispatchAnswerDelivery(effect, requestId, "applied")),
                 Effect.tapCause((cause) =>
                   willRetry || Cause.hasInterruptsOnly(cause)
                     ? Effect.void

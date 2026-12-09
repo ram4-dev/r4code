@@ -1234,17 +1234,30 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     },
   );
   const answer: Workflows["Service"]["answer"] = Effect.fn("Workflows.answer")(
-    function* (runId, name, value, answeredBy) {
+    function* (runId, name, value, answeredBy, askedAt) {
       const wait = yield* store.waitAt({ runId, wait: name });
+      const open = wait !== undefined && wait.request_json !== null;
+      if (askedAt !== undefined && (!open || wait.opened_at !== askedAt)) {
+        return yield* new WorkflowInputError({
+          problem: open
+            ? "This question was asked again. Answer the current one."
+            : "This question is no longer open: it was answered, withdrawn or timed out.",
+        });
+      }
       // Answered already, or never asked: kept, it would answer whatever asks there next.
-      if (wait === undefined || wait.request_json === null) return;
+      if (!open) return;
       // Named by this asking of the question, so every answer to it is one signal.
-      yield* signal({ runId, wait: name }, value, {
+      const outcome = yield* signal({ runId, wait: name }, value, {
         id: `answer:${wait.token}`,
         ...(answeredBy === undefined
           ? {}
           : { answeredBy: answeredBy.label, answeredBySession: answeredBy.sessionId }),
       });
+      if (askedAt !== undefined && outcome === "already_delivered") {
+        return yield* new WorkflowInputError({
+          problem: "This question is no longer open: someone answered it first.",
+        });
+      }
     },
   );
   const withdraw: Workflows["Service"]["withdraw"] = Effect.fn("Workflows.withdraw")(

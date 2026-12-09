@@ -2820,6 +2820,106 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     }),
   );
 
+  it.effect.each(["startup", "shutdown"] as const)(
+    "says where an answer still on its way got to when the server goes down ($0)",
+    (trigger) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        const threadId = ThreadId.make(`runtime-undelivered-answer-${trigger}`);
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`${threadId}:create`),
+          createdBy: "user",
+          creationSource: "web",
+          threadId,
+          projectId: ProjectId.make(`${threadId}:project`),
+          title: "Answered before a restart",
+          modelSelection,
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`${threadId}:run`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:message`),
+          text: "Ask before you deploy",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          dispatchMode: { type: "start_immediately" },
+        });
+        const runId = (yield* orchestrator.getThreadProjection(threadId)).runs[0]?.id ?? null;
+        const { requestId } = yield* seedPendingQuestion(threadId, runId, {
+          type: "live",
+          providerSessionId: ProviderSessionId.make(`${threadId}:session`),
+        });
+        const pending = (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests[0]!;
+        const now = yield* DateTime.now;
+        const answered = {
+          ...pending,
+          status: "resolved" as const,
+          resolvedAt: now,
+          delivery: "pending" as const,
+        };
+        const viaMessage = RuntimeRequestId.make(`${threadId}:via-message`);
+        const applied = RuntimeRequestId.make(`${threadId}:applied`);
+        // Persisted answers whose delivery the lost process never confirmed, beside one it did.
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${threadId}:answered`),
+              type: "runtime-request.updated",
+              threadId,
+              occurredAt: now,
+              payload: { ...answered, kind: "command" },
+            },
+            {
+              id: EventId.make(`${threadId}:via-message`),
+              type: "runtime-request.updated",
+              threadId,
+              occurredAt: now,
+              payload: { ...answered, id: viaMessage, responseCapability: { type: "message" } },
+            },
+            {
+              id: EventId.make(`${threadId}:applied`),
+              type: "runtime-request.updated",
+              threadId,
+              occurredAt: now,
+              payload: { ...answered, id: applied, delivery: "applied" },
+            },
+          ],
+        });
+        yield* recovery.reconcile(trigger);
+        const deliveries = Object.fromEntries(
+          (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests.map((request) => [
+            request.id,
+            [request.status, request.delivery],
+          ]),
+        );
+        assert.deepEqual(deliveries, {
+          [requestId]: ["resolved", "not_applied"],
+          [viaMessage]: ["resolved", "next_turn"],
+          [applied]: ["resolved", "applied"],
+        });
+        // Settled, a later recovery leaves them as they are.
+        yield* recovery.reconcile("startup");
+        assert.deepEqual(
+          Object.fromEntries(
+            (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests.map((request) => [
+              request.id,
+              [request.status, request.delivery],
+            ]),
+          ),
+          deliveries,
+        );
+      }),
+  );
+
   it.effect("dismisses message-capable questions directly and while settling", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

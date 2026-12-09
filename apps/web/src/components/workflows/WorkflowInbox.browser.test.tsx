@@ -249,9 +249,9 @@ describe("WorkflowInbox", () => {
     await screen.getByRole("button", { name: /Intended/ }).click();
     await expect.element(screen.getByText("Queue clear.")).toBeVisible();
     expect(state.commands).toEqual([
-      { runId: "a", name: "triage", choice: "Bug" },
-      { runId: "a", name: "triage", choice: "Bug" },
-      { runId: "b", name: "triage", choice: "Intended" },
+      { runId: "a", name: "triage", askedAt: at(1), choice: "Bug" },
+      { runId: "a", name: "triage", askedAt: at(1), choice: "Bug" },
+      { runId: "b", name: "triage", askedAt: at(2), choice: "Intended" },
     ]);
   });
 });

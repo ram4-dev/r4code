@@ -57,6 +57,8 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2RemoteTaskChild,
+  type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2RuntimeRequestDelivery,
   type OrchestrationV2ModelSwitch,
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
@@ -759,6 +761,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "queued-run.edit":
     case "runtime-request.respond":
     case "runtime-request.delivery.fail":
+    case "runtime-request.delivery.confirm":
     case "thread.user-input.dismiss":
     case "checkpoint.rollback":
     case "checkpoint.rollback.fail":
@@ -12593,6 +12596,52 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
 
+      // A message-mode answer goes into the running turn when the provider can steer it, and
+      // otherwise waits for the next turn.
+      let answerDispatchMode:
+        | Extract<OrchestrationV2Command, { type: "message.dispatch" }>["dispatchMode"]
+        | undefined;
+      if (
+        runtimeRequest.responseCapability.type === "message" &&
+        resolvedNodeStatus !== "cancelled"
+      ) {
+        answerDispatchMode = { type: "queue_after_active" };
+        const {
+          run: activeRun,
+          providerThread: activeProviderThread,
+          providerTurn: activeProviderTurn,
+        } = yield* projectionStore
+          .getRunningTurnContext(command.threadId)
+          .pipe(mapDispatchError(command));
+        if (activeRun && activeProviderTurn && activeProviderThread?.providerSessionId) {
+          const activeSession = yield* providerSessions
+            .get(activeProviderThread.providerSessionId)
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestratorDispatchError({
+                    commandId: command.commandId,
+                    commandType: command.type,
+                    cause,
+                  }),
+              ),
+            );
+          if (
+            Option.isSome(activeSession) &&
+            activeSession.value.providerSession.capabilities.turns.supportsActiveSteering
+          ) {
+            answerDispatchMode = { type: "steer_active", targetRunId: activeRun.id };
+          }
+        }
+      }
+      const delivery =
+        answerDispatchMode !== undefined
+          ? answerDispatchMode.type === "steer_active"
+            ? ("pending" as const)
+            : ("next_turn" as const)
+          : providerSessionId !== null
+            ? ("pending" as const)
+            : undefined;
       const now = yield* DateTime.now;
       const resolvedRequest = {
         ...runtimeRequest,
@@ -12601,6 +12650,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.decision === undefined ? {} : { decision: command.decision }),
         ...(command.feedback === undefined ? {} : { feedback: command.feedback }),
         ...(answers === undefined ? {} : { answers }),
+        ...(delivery === undefined ? {} : { delivery }),
+        ...(command.requestedByMemberId === undefined
+          ? {}
+          : { answeredByMemberId: command.requestedByMemberId }),
       };
       const emitEvent = emit(events, command);
       const requestNode = context.node;
@@ -12738,40 +12791,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       if (runtimeRequest.responseCapability.type === "message") {
-        if (resolvedNodeStatus === "cancelled") return;
-        let dispatchMode: Extract<
-          OrchestrationV2Command,
-          { type: "message.dispatch" }
-        >["dispatchMode"] = {
-          type: "queue_after_active",
-        };
-        const {
-          run: activeRun,
-          providerThread: activeProviderThread,
-          providerTurn: activeProviderTurn,
-        } = yield* projectionStore
-          .getRunningTurnContext(command.threadId)
-          .pipe(mapDispatchError(command));
-        if (activeRun && activeProviderTurn && activeProviderThread?.providerSessionId) {
-          const activeSession = yield* providerSessions
-            .get(activeProviderThread.providerSessionId)
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new OrchestratorDispatchError({
-                    commandId: command.commandId,
-                    commandType: command.type,
-                    cause,
-                  }),
-              ),
-            );
-          if (
-            Option.isSome(activeSession) &&
-            activeSession.value.providerSession.capabilities.turns.supportsActiveSteering
-          ) {
-            dispatchMode = { type: "steer_active", targetRunId: activeRun.id };
-          }
-        }
+        if (answerDispatchMode === undefined) return;
+        const dispatchMode = answerDispatchMode;
         const answer = {
           type: "message.dispatch" as const,
           commandId: command.commandId,
@@ -12841,11 +12862,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .getThread(command.threadId)
       .pipe(mapDispatchError(command));
     if (thread.deletedAt !== null) return;
-    const node = (yield* projectionStore
+    const context = yield* projectionStore
       .getRuntimeResponseContext(command.threadId, command.requestId)
-      .pipe(mapDispatchError(command))).node;
-    if (node === undefined) return;
+      .pipe(mapDispatchError(command));
     const now = yield* DateTime.now;
+    yield* emitAnswerDelivery(events, command, context.request, "not_applied", now);
+    const node = context.node;
+    if (node === undefined) return;
     yield* emit(
       events,
       command,
@@ -12880,6 +12903,45 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       },
     });
+  });
+
+  /** Records where a recorded answer got to; an answer already settled keeps its outcome. */
+  const emitAnswerDelivery = Effect.fnUntraced(function* (
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    command: Extract<
+      OrchestrationV2InternalCommand,
+      { readonly type: "runtime-request.delivery.confirm" | "runtime-request.delivery.fail" }
+    >,
+    request: OrchestrationV2RuntimeRequest | undefined,
+    delivery: OrchestrationV2RuntimeRequestDelivery,
+    now: DateTime.Utc,
+  ) {
+    if (request?.status !== "resolved" || request.delivery !== "pending") return;
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "runtime-request.updated",
+      threadId: command.threadId,
+      nodeId: request.nodeId,
+      occurredAt: now,
+      payload: { ...request, delivery },
+    });
+  });
+
+  const dispatchRuntimeRequestDeliveryConfirm = Effect.fn(
+    "Orchestrator.dispatchRuntimeRequestDeliveryConfirm",
+  )(function* (
+    command: Extract<
+      OrchestrationV2InternalCommand,
+      { readonly type: "runtime-request.delivery.confirm" }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const request = yield* projectionStore
+      .getRuntimeRequest(command.threadId, command.requestId)
+      .pipe(mapDispatchError(command));
+    yield* emitAnswerDelivery(events, command, request, command.delivery, yield* DateTime.now);
   });
 
   const dispatchThreadUserInputDismiss = Effect.fn("Orchestrator.dispatchThreadUserInputDismiss")(
@@ -17624,6 +17686,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "runtime-request.delivery.fail":
         yield* dispatchRuntimeRequestDeliveryFail(command, events);
         break;
+      case "runtime-request.delivery.confirm":
+        yield* dispatchRuntimeRequestDeliveryConfirm(command, events);
+        break;
       case "thread.background-work.settle":
         yield* dispatchBackgroundWorkSettle(command, events, effects);
         break;
@@ -17816,6 +17881,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // A read can answer a watch again before a push's reopen lands; nothing is left to clear.
           command.type === "thread.pull-request-watch.checks-reopen" ||
           command.type === "thread.interrupt.unresponsive" ||
+          // A delivery already settled, as by a restart, keeps its outcome.
+          command.type === "runtime-request.delivery.confirm" ||
           command.type === "thread.stop" ||
           (command.type === "run.interrupt" && command.allowAlreadySettled === true) ||
           command.type === "subagent.stop" ||

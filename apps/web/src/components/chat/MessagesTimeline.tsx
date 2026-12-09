@@ -33,10 +33,12 @@ import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRunt
 import { observeResize } from "~/lib/observeResize";
 import { preserveReadingPosition } from "~/lib/preserveReadingPosition";
 import { useStableCallback } from "~/hooks/useStableCallback";
+import { answerDeliveriesByRequest } from "@t3tools/client-runtime/state/thread-requests";
 
 const NOOP_USE_ARTIFACT_TEMPLATE = () => {};
 const EMPTY_PENDING_APPROVALS: ReadonlyArray<PendingApproval> = [];
 const EMPTY_RESPONDING_REQUEST_IDS: TimelineRowSharedState["respondingRequestIds"] = [];
+const EMPTY_RUNTIME_REQUESTS: Parameters<typeof answerDeliveriesByRequest>[0] = [];
 
 const NOOP_OPEN_ATTACHMENT = (_attachment: ChatFileAttachment) => {};
 
@@ -250,6 +252,9 @@ interface MessagesTimelineProps {
     sourceAnchor: AssistantCitationSourceAnchor,
   ) => boolean;
   onReplyToResponse?: TimelineRowSharedState["onReplyToResponse"];
+  /** The thread's runtime requests, for where each answer got to. */
+  runtimeRequests?: Parameters<typeof answerDeliveriesByRequest>[0];
+  onPrefillComposer?: TimelineRowSharedState["onPrefillComposer"];
   isWorking: boolean;
   /** The thread is catching up from a cached copy, whose working state may be stale. */
   syncing?: boolean;
@@ -380,6 +385,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   citationHistory = CITED_HISTORY_LOADING,
   onCiteAssistantText,
   onReplyToResponse,
+  runtimeRequests = EMPTY_RUNTIME_REQUESTS,
+  onPrefillComposer,
   isWorking,
   syncing = false,
   runlessWorkActive = false,
@@ -1091,8 +1098,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
       .filter(isVisiblePendingApproval)
       .map((approval) => [approval.requestId, approval]),
   );
+  const answerDeliveries = answerDeliveriesByRequest(runtimeRequests);
   const sharedState: TimelineRowSharedState = {
     pendingApprovals: pendingApprovalsByRequestId,
+    answerDeliveries,
+    onPrefillComposer,
     respondingRequestIds,
     canOperateThread,
     onRespondToApproval,

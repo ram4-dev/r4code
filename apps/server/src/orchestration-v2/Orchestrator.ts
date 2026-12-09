@@ -18811,7 +18811,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             continue;
           }
           const commandId = CommandId.make(`command:member-revoked:${pending.runId}`);
-          yield* dispatchWithReceiptEffect(
+          yield* dispatchWithReceipt(
             pending.status === "queued"
               ? {
                   type: "queued-run.cancel",

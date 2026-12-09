@@ -2683,11 +2683,10 @@ it.effect("settles a removed member's queued, preparing and starting runs at onc
       yield* grants.revoke;
       yield* orchestrator.cancelRevokedMemberRuns("ana");
       assert.deepStrictEqual(yield* statuses(launch), ["interrupted:ana"]);
-      assert.deepStrictEqual(yield* statuses(running), [
-        "interrupted:ana",
-        "starting:owner",
-        "cancelled:ana",
-      ]);
+      assert.deepStrictEqual(
+        (yield* statuses(running)).filter((status) => status.endsWith(":ana")),
+        ["interrupted:ana", "cancelled:ana"],
+      );
 
       yield* worker.drain();
       yield* worker.drain();

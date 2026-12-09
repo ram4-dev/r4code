@@ -222,6 +222,24 @@ const withService = <A, E>(
     ),
   );
 
+/** Resolves when a span of this name ends: background work has no other handle to wait on. */
+const spanEnd = (name: string) =>
+  Effect.gen(function* () {
+    const ended = yield* Deferred.make<void>();
+    const tracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        const end = span.end.bind(span);
+        span.end = (...args) => {
+          end(...args);
+          if (span.name === name) Deferred.doneUnsafe(ended, Effect.void);
+        };
+        return span;
+      },
+    });
+    return { tracer, ended };
+  });
+
 const decodeUpsertInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
 const recipeInput = (overrides: Record<string, unknown> = {}) =>
   decodeUpsertInput({
@@ -300,6 +318,12 @@ it.effect("stores each pull request version once, with its delivery, before answ
     yield* withService(github, ({ service, sql }) =>
       Effect.gen(function* () {
         const { task } = yield* service.upsert(yield* recipeInput());
+        // A server without recipes reads only the mode columns, so they hold the restricted modes.
+        assert.deepEqual(yield* sql`SELECT runtime_mode, interaction_mode FROM scheduled_tasks`, [
+          { runtime_mode: "approval-required", interaction_mode: "plan" },
+        ]);
+        assert.deepEqual([task.runtimeMode, task.interactionMode], ["full-access", "default"]);
+        assert.notProperty(task.github, "runtimeMode");
         assert.equal(
           outcomeOf(yield* service.triggerWebhook(delivery(task, { unsigned: true }))),
           "rejected_signature",
@@ -399,20 +423,9 @@ it.effect("opens the issue for a version whose delivery could not run", () =>
 it.effect("skips a commit that a later push replaced before it ran", () =>
   Effect.gen(function* () {
     const github = yield* makeGitHub;
-    const released = yield* Deferred.make<void>();
-    const tracer = Tracer.make({
-      span: (options) => {
-        const span = new Tracer.NativeSpan(options);
-        const end = span.end.bind(span);
-        span.end = (...args) => {
-          end(...args);
-          if (span.name === "ScheduledTaskService.releaseFailedDelivery") {
-            Deferred.doneUnsafe(released, Effect.void);
-          }
-        };
-        return span;
-      },
-    });
+    const { tracer, ended: released } = yield* spanEnd(
+      "ScheduledTaskService.releaseFailedDelivery",
+    );
     yield* withService(github, ({ service, launches, sql, dispatch }) =>
       Effect.gen(function* () {
         const { task } = yield* service.upsert(yield* recipeInput());
@@ -461,10 +474,11 @@ it.effect("publishes one review of the head commit, written from the pull reques
   }),
 );
 
-it.effect("runs a fork's pull request without trust", () =>
+it.effect("runs a fork's pull request without trust and keeps its reply", () =>
   Effect.gen(function* () {
     const github = yield* makeGitHub;
-    yield* withService(github, ({ service, launches, dispatch }) =>
+    const { tracer, ended: settled } = yield* spanEnd("GitHubRecipes.settle");
+    yield* withService(github, ({ service, launches, sql, dispatch }) =>
       Effect.gen(function* () {
         const { task } = yield* service.upsert(yield* recipeInput());
         yield* service.triggerWebhook(delivery(task, { fork: true }));
@@ -474,8 +488,14 @@ it.effect("runs a fork's pull request without trust", () =>
         assert.equal(launched.runtimeMode, "approval-required");
         assert.equal(launched.interactionMode, "plan");
         assert.include(launched.initialMessage?.text ?? "", "comes from a fork");
+        assert.include(launched.initialMessage?.text ?? "", "stays in this thread");
+        yield* Deferred.await(settled);
+        assert.deepEqual(yield* sql`SELECT state, outcome FROM scheduled_task_github_versions`, [
+          { state: "done", outcome: "kept" },
+        ]);
+        assert.equal(github.state.reviews.length, 0);
       }),
-    );
+    ).pipe(Effect.withTracer(tracer));
   }),
 );
 

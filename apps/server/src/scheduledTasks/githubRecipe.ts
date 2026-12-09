@@ -177,7 +177,7 @@ export function recipeContext(input: {
     tail.push("This pull request comes from a fork: do not check out, build or run its code.");
   }
   tail.push(
-    recipe.permissions.publishReview
+    recipe.permissions.publishReview && !version.fork
       ? "Your final reply is published on GitHub as a review of the head commit."
       : "Your final reply stays in this thread.",
   );

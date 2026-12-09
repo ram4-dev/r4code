@@ -216,9 +216,17 @@ const decodeWorkspaceStrategyJson = Schema.decodeUnknownEffect(
 const decodeModelSelectionJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ScheduledTask.fields.modelSelection),
 );
+// A recipe's own modes live with the recipe. Its mode columns hold the restricted modes, so
+// a server without recipes runs these deliveries only with approvals.
+const StoredGitHubRecipe = Schema.Struct({
+  ...ScheduledTaskGitHubRecipe.fields,
+  runtimeMode: ScheduledTask.fields.runtimeMode,
+  interactionMode: ScheduledTask.fields.interactionMode,
+});
 const decodeGitHubRecipeJson = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(ScheduledTaskGitHubRecipe),
+  Schema.fromJsonString(StoredGitHubRecipe),
 );
+const encodeGitHubRecipeJson = Schema.encodeSync(Schema.fromJsonString(StoredGitHubRecipe));
 const HeadersJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
 const MissingFieldsJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const decodeHeadersJson = Schema.decodeUnknownOption(HeadersJson);
@@ -439,7 +447,7 @@ const decodeRow = Effect.fnUntraced(
     const webhook = schedule.type === "webhook" ? webhookEndpoint(row, origin) : undefined;
     const workspaceStrategy = yield* decodeWorkspaceStrategyJson(row.workspace_strategy_json);
     const modelSelection = yield* decodeModelSelectionJson(row.model_selection_json);
-    const github =
+    const stored =
       row.github_json === null || schedule.type !== "webhook"
         ? undefined
         : yield* decodeGitHubRecipeJson(row.github_json);
@@ -454,8 +462,8 @@ const decodeRow = Effect.fnUntraced(
       threadMode: row.thread_mode,
       workspaceStrategy,
       modelSelection,
-      runtimeMode: row.runtime_mode,
-      interactionMode: row.interaction_mode,
+      runtimeMode: stored?.runtimeMode ?? row.runtime_mode,
+      interactionMode: stored?.interactionMode ?? row.interaction_mode,
       createdBy: row.created_by,
       creationSource: row.creation_source,
       createdAt: row.created_at,
@@ -466,7 +474,8 @@ const decodeRow = Effect.fnUntraced(
       lastRunError: row.last_run_error,
       runCount: row.run_count,
       ...(webhook === undefined ? {} : { webhook }),
-      ...(github === undefined ? {} : { github }),
+      // Decoding keeps only the recipe's own fields.
+      ...(stored === undefined ? {} : { github: stored }),
     });
   },
   (effect, row, _origin?) =>
@@ -767,8 +776,8 @@ export const layer = Layer.effect(
           ${scheduledTaskThreadMode(task)},
           ${JSON.stringify(task.workspaceStrategy)},
           ${JSON.stringify(task.modelSelection)},
-          ${task.runtimeMode},
-          ${task.interactionMode},
+          ${task.github === undefined ? task.runtimeMode : "approval-required"},
+          ${task.github === undefined ? task.interactionMode : "plan"},
           ${task.createdBy},
           ${task.creationSource},
           ${task.createdAt},
@@ -780,7 +789,15 @@ export const layer = Layer.effect(
           ${task.runCount},
           ${webhook.token},
           ${webhook.secret},
-          ${task.github === undefined ? null : JSON.stringify(task.github)}
+          ${
+            task.github === undefined
+              ? null
+              : encodeGitHubRecipeJson({
+                  ...task.github,
+                  runtimeMode: task.runtimeMode,
+                  interactionMode: task.interactionMode,
+                })
+          }
         WHERE ${requireExisting ? 0 : 1} = 1
            OR EXISTS (SELECT 1 FROM scheduled_tasks WHERE task_id = ${task.id})
         ON CONFLICT (task_id)

@@ -110,11 +110,12 @@ export const make = Effect.gen(function* () {
       if (found !== undefined) return { url: found.html_url };
       if (entries.length < PAGE_SIZE) return null;
     }
-    // Past the pages read, a repeated write is safer to refuse than to risk.
+    // Past the pages read, a repeated write is safer to refuse than to risk, and asking again
+    // finds no fewer entries.
     return yield* new GitHubRequestPolicy.GitHubApiResponseError({
       host: input.host,
       operation: input.operation,
-      status: 507,
+      status: 422,
       githubErrors: ["Too many entries to look through for an earlier attempt."],
     });
   });

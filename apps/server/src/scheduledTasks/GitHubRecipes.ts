@@ -344,7 +344,8 @@ export const make = Effect.fn("GitHubRecipes.make")(function* (deps: {
       return;
     }
     if (outcome._tag === "replied") {
-      if (!recipe.permissions.publishReview) {
+      // A fork's author can steer the run, so its reply is never published without the owner.
+      if (!recipe.permissions.publishReview || row.fork === 1) {
         yield* finish(deliveryId, from, "kept", {});
         return;
       }
@@ -431,6 +432,7 @@ export const make = Effect.fn("GitHubRecipes.make")(function* (deps: {
     outcomeOf(threadId, webhookRunMessageId(taskId, deliveryId)).pipe(
       // A run waiting on approvals can outlast one wait.
       Effect.repeat({ while: (result) => result === null }),
+      Effect.retry(Schedule.spaced(RETRY_EVERY)),
       Effect.flatMap((result) => (result === null ? Effect.void : settle(deliveryId, result))),
       Effect.catchCause((cause) =>
         Effect.logWarning("Could not follow a GitHub recipe run", { cause }),

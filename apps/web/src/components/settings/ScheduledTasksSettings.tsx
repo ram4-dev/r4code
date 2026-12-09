@@ -365,7 +365,8 @@ function GitHubRecipeFields({
         <T>
           Point a GitHub webhook for pull requests at the URL above, with content type
           application/json. This server publishes with its own GitHub sign-in; the agent never gets
-          it, and pull requests from forks run in plan mode with every command needing approval.
+          it. Pull requests from forks run in plan mode with every command needing approval, and
+          their reviews stay in the thread.
         </T>
       </p>
     </div>

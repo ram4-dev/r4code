@@ -13,6 +13,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import { PROJECT_MEMBER_SCOPES, ProjectMemberGrants } from "./ProjectMemberGrants.ts";
@@ -40,8 +41,23 @@ export const makeAdmin = Effect.gen(function* () {
   const grants = yield* ProjectMemberGrants;
   const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
   const projects = yield* ProjectStore.ProjectStoreV2;
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
   const random = yield* SecureRandom.SecureRandom;
   const failed = () => new ProjectMemberError({ reason: "failed" });
+  // Work the member can no longer run is settled with the change, not left for its start check.
+  const writeGrants = (memberId: string, entry: Parameters<typeof grants.write>[1]) =>
+    grants.write(memberId, entry).pipe(
+      Effect.andThen(
+        orchestrator.cancelRevokedMemberRuns(memberId).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to settle a member's runs after a grant change", {
+              memberId,
+              cause,
+            }),
+          ),
+        ),
+      ),
+    );
 
   const list: ProjectMembersAdmin["Service"]["list"] = Effect.fn("ProjectMembersAdmin.list")(
     function* () {
@@ -80,7 +96,7 @@ export const makeAdmin = Effect.gen(function* () {
       }
       const memberId = input.memberId ?? (yield* random.uuidV4()).replaceAll("-", "");
       const now = DateTime.formatIso(yield* DateTime.now);
-      yield* grants.write(memberId, {
+      yield* writeGrants(memberId, {
         name: input.name,
         createdAt: Option.match(existing, {
           onNone: () => now,
@@ -97,7 +113,7 @@ export const makeAdmin = Effect.gen(function* () {
       if (Option.isNone(yield* grants.member(memberId))) {
         return yield* new ProjectMemberError({ reason: "not_found" });
       }
-      yield* grants.write(memberId, undefined);
+      yield* writeGrants(memberId, undefined);
       const subject = projectMemberSubject(memberId);
       const links = yield* environmentAuth
         .listPairingLinks({ excludeSubjects: [] })

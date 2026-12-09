@@ -678,6 +678,16 @@ export interface ProjectionStoreV2Shape {
     ReadonlyArray<ThreadId>,
     ProjectionStoreV2Error
   >;
+  /** A member's runs that have not reached a provider yet: queued, preparing or starting. */
+  readonly listMemberPendingRuns: (memberId: string) => Effect.Effect<
+    ReadonlyArray<{
+      readonly threadId: ThreadId;
+      readonly projectId: ProjectId;
+      readonly runId: RunId;
+      readonly status: "queued" | "preparing" | "starting";
+    }>,
+    ProjectionStoreV2Error
+  >;
   /** Threads that are not deleted, archived ones included. */
   readonly countThreads: () => Effect.Effect<number, ProjectionStoreV2Error>;
   /** Every active thread, in shell order. */
@@ -10351,6 +10361,30 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       Effect.mapError(shellSnapshotReadError),
     );
 
+    const listMemberPendingRuns = Effect.fn("ProjectionStore.listMemberPendingRuns")(function* (
+      memberId: string,
+    ) {
+      const rows = yield* sql<{
+        readonly thread_id: string;
+        readonly project_id: string;
+        readonly run_id: string;
+        readonly status: "queued" | "preparing" | "starting";
+      }>`
+        SELECT run.thread_id, thread.project_id, run.run_id, run.status
+        FROM orchestration_v2_projection_runs AS run
+        JOIN orchestration_v2_projection_threads AS thread ON thread.thread_id = run.thread_id
+        WHERE run.status IN ('queued', 'preparing', 'starting')
+          AND json_extract(run.payload_json, '$.requestedByMemberId') = ${memberId}
+        ORDER BY run.thread_id, run.ordinal
+      `;
+      return rows.map((row) => ({
+        threadId: ThreadId.make(row.thread_id),
+        projectId: ProjectId.make(row.project_id),
+        runId: RunId.make(row.run_id),
+        status: row.status,
+      }));
+    }, Effect.mapError(shellSnapshotReadError));
+
     const findAppOwnedTaskThreadId: ProjectionStoreV2Shape["findAppOwnedTaskThreadId"] = (taskId) =>
       sql<{ readonly thread_id: string }>`SELECT thread_id
         FROM orchestration_v2_projection_subagents
@@ -10745,6 +10779,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getShellSnapshot: readOnReader(getShellSnapshot),
       getPullRequestSnapshot: readOnReader(getPullRequestSnapshot),
       listActiveSubagentThreadIds: readOnReader(listActiveSubagentThreadIds),
+      listMemberPendingRuns: readOnReader(listMemberPendingRuns),
       countThreads: readOnReader(countThreads),
       listActiveShellIndex: readOnReader(listActiveShellIndex),
       listActiveThreads: readOnReader(listActiveThreads),

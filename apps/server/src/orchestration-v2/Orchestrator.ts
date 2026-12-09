@@ -480,6 +480,11 @@ export interface OrchestratorV2Shape {
   readonly dispatch: (
     command: DispatchCommand,
   ) => Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error>;
+  /**
+   * Settles the queued, preparing and starting runs of a member who may no longer run their
+   * project, parked steers included, so none of their words reach a provider after the change.
+   */
+  readonly cancelRevokedMemberRuns: (memberId: string) => Effect.Effect<void, OrchestratorV2Error>;
   readonly autoArmLimitRecovery: (input: {
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
@@ -1707,6 +1712,7 @@ function sessionsReleasedByFreshContext(
 }
 
 const FRESH_CONTEXT_DETACH_REASON = "Started a fresh session.";
+const MEMBER_ACCESS_REVOKED_REASON = "Member access was revoked";
 
 function uniqueSessions(
   sessions: ReadonlyArray<OrchestrationV2ProviderSession>,
@@ -18789,6 +18795,50 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
     }),
     dispatch: dispatchWithReceipt,
+    cancelRevokedMemberRuns: Effect.fn("OrchestratorV2.cancelRevokedMemberRuns")(
+      function* (memberId) {
+        const pendingRuns = yield* projectionStore
+          .listMemberPendingRuns(memberId)
+          .pipe(Effect.mapError(shellProjectionError));
+        for (const pending of pendingRuns) {
+          if (
+            yield* ProjectMemberGrants.memberMayRunProject(
+              memberGrants,
+              memberId,
+              pending.projectId,
+            )
+          ) {
+            continue;
+          }
+          const commandId = CommandId.make(`command:member-revoked:${pending.runId}`);
+          yield* dispatchWithReceiptEffect(
+            pending.status === "queued"
+              ? {
+                  type: "queued-run.cancel",
+                  commandId,
+                  threadId: pending.threadId,
+                  runId: pending.runId,
+                }
+              : {
+                  type: "run.interrupt",
+                  commandId,
+                  threadId: pending.threadId,
+                  runId: pending.runId,
+                  reason: MEMBER_ACCESS_REVOKED_REASON,
+                },
+          ).pipe(
+            // The run may have settled or moved on since the read; its start check still refuses it.
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Failed to settle a revoked member's run", {
+                threadId: pending.threadId,
+                runId: pending.runId,
+                cause,
+              }),
+            ),
+          );
+        }
+      },
+    ),
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {
       return threadDispatch.withLock(
         input.threadId,

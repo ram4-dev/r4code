@@ -16,8 +16,6 @@ export type WithheldWordsSource = Pick<
 > &
   Partial<Pick<OrchestrationV2ThreadProjection, "messages">>;
 
-const SETTLED = new Set(["completed", "interrupted", "failed", "cancelled", "rolled_back"]);
-
 /**
  * Messages a member sent that never reached a provider, once that member can no longer run the
  * project. No provider input may carry them: not a resume, a retry's missed history, a handoff or
@@ -32,10 +30,10 @@ export const withheldMemberMessages = Effect.fn("withheldMemberMessages")(functi
   const delivered = new Set(
     source.providerTurns.filter(isDeliveredProviderTurn).map((turn) => turn.runAttemptId),
   );
-  // A run's message travels with its latest attempt, so a settled run without a delivered one
-  // never sent it, whether it failed, was dropped, refused or was a restart steer.
+  // A run's message travels with its latest attempt, so a run without a delivered one has not sent
+  // it, whatever its status: queued, still preparing or starting, failed, dropped or refused.
   const unsent = source.runs
-    .filter((run) => SETTLED.has(run.status) && !delivered.has(run.activeAttemptId))
+    .filter((run) => run.activeAttemptId === null || !delivered.has(run.activeAttemptId))
     .map((run) => run.userMessageId);
   if (unsent.length === 0) return withheld;
   const loaded = new Map(source.messages?.map((message) => [message.id, message]));

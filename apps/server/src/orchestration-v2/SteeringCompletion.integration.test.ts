@@ -2546,6 +2546,158 @@ it.effect.each(["slash", "dropped"] as const)(
     }),
 );
 
+const memberMessage = (
+  threadId: ThreadId,
+  key: string,
+  text: string,
+  dispatchMode: "defer_start" | "start_immediately" | "queue_after_active",
+  memberId?: string,
+) =>
+  Effect.flatMap(Orchestrator.OrchestratorV2, (orchestrator) =>
+    orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(key),
+      threadId,
+      messageId: MessageId.make(`message:${key}`),
+      text,
+      attachments: [],
+      modelSelection: runSelection,
+      dispatchMode: { type: dispatchMode },
+      ...(memberId === undefined ? {} : { requestedByMemberId: memberId }),
+      createdBy: "user",
+      creationSource: "web",
+    }),
+  );
+
+const createThread = (name: string, threadId: ThreadId) =>
+  Effect.flatMap(Orchestrator.OrchestratorV2, (orchestrator) =>
+    orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make(`create:${threadId}`),
+      threadId,
+      projectId: ProjectId.make(`project:${name}`),
+      title: name,
+      modelSelection: runSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    }),
+  );
+
+it.effect.each(["a launch", "an owner turn"] as const)(
+  "keeps a removed member's words out of a side chat while their run on %s is still preparing",
+  (opening) =>
+    Effect.gen(function* () {
+      const name = `preparing-side-chat-${opening === "a launch" ? "launch" : "owner"}`;
+      const { started, layer } = yield* nextTurnSelectionHarness(name);
+      const grants = revocableEditor(ProjectId.make(`project:${name}`));
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = ThreadId.make(`thread:${name}`);
+        const sideChatId = ThreadId.make(`side:${name}`);
+        if (opening === "an owner turn") {
+          yield* startTurn(name, "owner opening request");
+          yield* settleLatestTurn(threadId, "completed", false);
+        } else {
+          yield* createThread(name, threadId);
+        }
+        yield* memberMessage(threadId, "ana", "Ana's preparing words", "defer_start", "ana");
+        yield* worker.drain();
+        const anaRun = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+        assert.strictEqual(anaRun.status, "preparing");
+        yield* orchestrator.dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make("side-fork"),
+          sourceThreadId: threadId,
+          targetThreadId: sideChatId,
+          sourcePoint: { type: "latest_stable" },
+          sideChat: true,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* worker.drain();
+        yield* grants.revoke;
+        yield* memberMessage(sideChatId, "side-1", "owner side question", "start_immediately");
+        yield* worker.drain();
+        yield* orchestrator.dispatch({
+          type: "prepared-run.release",
+          commandId: CommandId.make("release"),
+          threadId,
+          runId: anaRun.id,
+        });
+        yield* worker.drain();
+
+        const sideTurn = started.at(-1)!.message.text;
+        assert.include(sideTurn, "owner side question");
+        assert.include(sideTurn, "You are in a side chat beside the main thread.");
+        assert.isFalse(started.some((turn) => turn.message.text.includes("Ana's preparing words")));
+      }).pipe(Effect.provide(layer.pipe(Layer.provide(grants.layer))));
+    }),
+);
+
+it.effect("settles a removed member's queued, preparing and starting runs at once", () =>
+  Effect.gen(function* () {
+    const name = "removed-member-pending-runs";
+    const { started, layer } = yield* nextTurnSelectionHarness(name);
+    const grants = revocableEditor(ProjectId.make(`project:${name}`));
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const running = ThreadId.make(`thread:${name}`);
+      const launch = ThreadId.make(`launch:${name}`);
+      yield* createThread(name, running);
+      yield* createThread(name, launch);
+      yield* memberMessage(launch, "ana-launch", "Ana's launch words", "defer_start", "ana");
+      yield* worker.drain();
+      yield* memberMessage(
+        running,
+        "ana-start",
+        "Ana's starting words",
+        "start_immediately",
+        "ana",
+      );
+      yield* memberMessage(running, "owner-queued", "owner queued", "queue_after_active");
+      yield* memberMessage(
+        running,
+        "ana-queued",
+        "Ana's queued words",
+        "queue_after_active",
+        "ana",
+      );
+      const statuses = Effect.fn(function* (threadId: ThreadId) {
+        return (yield* orchestrator.getThreadProjection(threadId)).runs.map(
+          (run) => `${run.status}:${run.requestedByMemberId ?? "owner"}`,
+        );
+      });
+      assert.deepStrictEqual(yield* statuses(launch), ["preparing:ana"]);
+      assert.deepStrictEqual(yield* statuses(running), [
+        "starting:ana",
+        "queued:owner",
+        "queued:ana",
+      ]);
+
+      yield* grants.revoke;
+      yield* orchestrator.cancelRevokedMemberRuns("ana");
+      assert.deepStrictEqual(yield* statuses(launch), ["interrupted:ana"]);
+      assert.deepStrictEqual(yield* statuses(running), [
+        "interrupted:ana",
+        "starting:owner",
+        "cancelled:ana",
+      ]);
+
+      yield* worker.drain();
+      yield* worker.drain();
+      assert.strictEqual(started.length, 1);
+      assert.include(started[0]!.message.text, "owner queued");
+      assert.notMatch(started[0]!.message.text, /Ana's/);
+    }).pipe(Effect.provide(layer.pipe(Layer.provide(grants.layer))));
+  }),
+);
+
 it.effect("keeps the owner's queue moving past a refused member start", () =>
   Effect.gen(function* () {
     const name = "refused-member-start-queue";

@@ -7,6 +7,7 @@ import * as Layer from "effect/Layer";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
@@ -17,10 +18,16 @@ import * as ServerSecretStore from "./ServerSecretStore.ts";
 
 const projectA = ProjectId.make("project:a");
 const knownProjects = new Set([projectA]);
+const settledMembers: Array<string> = [];
 
 const layerAdmin = ProjectMembers.layerAdmin.pipe(
   Layer.provideMerge(ProjectMemberGrants.layerGrants),
   Layer.provideMerge(EnvironmentAuth.layer),
+  Layer.provide(
+    Layer.mock(Orchestrator.OrchestratorV2)({
+      cancelRevokedMemberRuns: (memberId) => Effect.sync(() => void settledMembers.push(memberId)),
+    }),
+  ),
   Layer.provide(
     Layer.mock(ProjectStore.ProjectStoreV2)({
       listShells: (options) =>
@@ -78,7 +85,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         const unused = yield* admin.createPairing(memberId);
         expect((yield* admin.list())[0]?.sessionCount).toBe(1);
 
+        expect(settledMembers).toEqual([memberId]);
         expect(yield* admin.remove(memberId)).toEqual([]);
+        expect(settledMembers).toEqual([memberId, memberId]);
         expect(
           (yield* auth.authenticateHttpRequest(bearer(session.access_token)).pipe(Effect.flip))
             ._tag,

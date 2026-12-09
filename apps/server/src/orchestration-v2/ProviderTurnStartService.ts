@@ -868,15 +868,18 @@ export const layer: Layer.Layer<
           });
         },
       );
-      // Every start path ends here. The words sent decide whose work this is: a resume can send an
-      // older message, and a restart sends the steer that caused it, not the run's first message.
+      // Every start path ends here. Both the person who asked for this start and the person whose
+      // words are sent must still hold the project: a resume can send someone else's older message.
       // A refusal cancels the run, so the owner's queue behind it keeps going.
-      if (
-        !(yield* ProjectMemberGrants.memberMayRunProject(
+      const mayRun = (memberId: string | undefined) =>
+        ProjectMemberGrants.memberMayRunProject(
           memberGrants,
-          providerMessage.requestedByMemberId,
+          memberId,
           projection.thread.projectId,
-        ))
+        );
+      if (
+        !(yield* mayRun(message.requestedByMemberId)) ||
+        !(yield* mayRun(providerMessage.requestedByMemberId))
       ) {
         yield* settleRunBeforeStart({
           run,

@@ -2147,7 +2147,7 @@ const revocableEditor = (projectId: ProjectId) => {
   };
 };
 
-const startMemberTurn = Effect.fn(function* (name: string, text: string) {
+const startTurn = Effect.fn(function* (name: string, text: string, memberId?: string) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
   const threadId = ThreadId.make(`thread:${name}`);
@@ -2182,7 +2182,7 @@ const startMemberTurn = Effect.fn(function* (name: string, text: string) {
     attachments: [],
     modelSelection: runSelection,
     dispatchMode: { type: "start_immediately" },
-    requestedByMemberId: "ana",
+    ...(memberId === undefined ? {} : { requestedByMemberId: memberId }),
     createdBy: "user",
     creationSource: "web",
   });
@@ -2238,7 +2238,7 @@ it.effect("starts the owner's restart steer into a turn of a member who lost acc
     yield* Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-      const threadId = yield* startMemberTurn(name, "member turn");
+      const threadId = yield* startTurn(name, "member turn", "ana");
       yield* grants.revoke;
       yield* orchestrator.dispatch({
         type: "message.dispatch",
@@ -2262,63 +2262,79 @@ it.effect("starts the owner's restart steer into a turn of a member who lost acc
   }),
 );
 
+// Interrupts a turn whose prompt never reached the agent, revokes Ana, then resumes the turn.
+const resumeUnsentTurn = Effect.fn(function* (input: {
+  readonly name: string;
+  readonly turnBy?: string;
+  readonly resumedBy?: string;
+}) {
+  const { started, layer } = yield* nextTurnSelectionHarness(input.name);
+  const grants = revocableEditor(ProjectId.make(`project:${input.name}`));
+  yield* Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    const threadId = yield* startTurn(input.name, "unsent words", input.turnBy);
+    const before = yield* orchestrator.getThreadProjection(threadId);
+    const run = before.runs[0]!;
+    const now = yield* DateTime.now;
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [
+        {
+          id: EventId.make("resume-turn"),
+          type: "provider-turn.updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            ...before.providerTurns[0]!,
+            status: "interrupted",
+            completedAt: now,
+            promptDropped: true,
+          },
+        },
+        {
+          id: EventId.make("resume-run"),
+          type: "run.updated",
+          threadId,
+          occurredAt: now,
+          payload: { ...run, status: "interrupted", completedAt: now },
+        },
+      ],
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("resume"),
+      threadId,
+      messageId: MessageId.make("message:resume"),
+      text: "Continue",
+      attachments: [],
+      modelSelection: runSelection,
+      dispatchMode: { type: "start_immediately" },
+      manualContinuationOfRunId: run.id,
+      ...(input.resumedBy === undefined ? {} : { requestedByMemberId: input.resumedBy }),
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* grants.revoke;
+    yield* worker.drain();
+  }).pipe(Effect.provide(layer.pipe(Layer.provide(grants.layer))));
+  return started.length;
+});
+
 it.effect("does not deliver a member's unsent words when someone resumes their turn", () =>
   Effect.gen(function* () {
-    const name = "resume-member-unsent";
-    const { started, layer } = yield* nextTurnSelectionHarness(name);
-    const grants = revocableEditor(ProjectId.make(`project:${name}`));
-    yield* Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-      const threadId = yield* startMemberTurn(name, "member unsent words");
-      const before = yield* orchestrator.getThreadProjection(threadId);
-      const run = before.runs[0]!;
-      const now = yield* DateTime.now;
-      // The provider dropped the prompt when the turn was interrupted, so it never reached the agent.
-      yield* (yield* EventSink.EventSinkV2).write({
-        events: [
-          {
-            id: EventId.make("resume-turn"),
-            type: "provider-turn.updated",
-            threadId,
-            occurredAt: now,
-            payload: {
-              ...before.providerTurns[0]!,
-              status: "interrupted",
-              completedAt: now,
-              promptDropped: true,
-            },
-          },
-          {
-            id: EventId.make("resume-run"),
-            type: "run.updated",
-            threadId,
-            occurredAt: now,
-            payload: { ...run, status: "interrupted", completedAt: now },
-          },
-        ],
-      });
-      yield* grants.revoke;
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("owner-resume"),
-        threadId,
-        messageId: MessageId.make("message:owner-resume"),
-        text: "Continue",
-        attachments: [],
-        modelSelection: runSelection,
-        dispatchMode: { type: "start_immediately" },
-        manualContinuationOfRunId: run.id,
-        createdBy: "user",
-        creationSource: "web",
-      });
-      yield* worker.drain();
+    assert.equal(
+      yield* resumeUnsentTurn({ name: "owner-resumes-member-unsent", turnBy: "ana" }),
+      1,
+    );
+  }),
+);
 
-      assert.deepEqual(
-        started.map((turn) => turn.message.text),
-        ["member unsent words"],
-      );
-    }).pipe(Effect.provide(layer.pipe(Layer.provide(grants.layer))));
+it.effect("does not resume unsent words for a member who lost access", () =>
+  Effect.gen(function* () {
+    assert.equal(
+      yield* resumeUnsentTurn({ name: "member-resumes-owner-unsent", resumedBy: "ana" }),
+      1,
+    );
   }),
 );
 

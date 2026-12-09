@@ -661,7 +661,27 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
           respondToRuntimeRequest: () => Effect.void,
           readThreadSnapshot: () => Effect.die("unused"),
           rollbackThread: () => Effect.die("unused"),
-          forkThread: () => Effect.die("unused"),
+          forkThread: (forkInput) =>
+            Effect.gen(function* () {
+              const now = yield* DateTime.now;
+              return {
+                ...forkInput.sourceProviderThread,
+                id: ProviderThreadId.make(`provider-thread:${forkInput.targetThreadId}`),
+                appThreadId: forkInput.targetThreadId,
+                nativeThreadRef: {
+                  driver,
+                  nativeId: `native-fork:${forkInput.targetThreadId}`,
+                  strength: "strong" as const,
+                },
+                handoffIds: [],
+                status: "idle" as const,
+                firstRunOrdinal: null,
+                lastRunOrdinal: null,
+                forkedFrom: null,
+                createdAt: now,
+                updatedAt: now,
+              };
+            }),
         };
       }),
   };
@@ -2404,6 +2424,126 @@ it.effect("renders a carried side chat digest without a removed member's unsent 
       assert.notInclude(sideTurn, "Ana's unsent words");
     }).pipe(Effect.provide(layer.pipe(Layer.provide(grants.layer))));
   }),
+);
+
+// Ana's unsent fork words reach the main thread in a merge-back, then a side chat digests it.
+const mergeBackIntoSideChat = Effect.fn(function* (name: string, mainTurn: "slash" | "dropped") {
+  const { started, layer } = yield* nextTurnSelectionHarness(name);
+  const grants = revocableEditor(ProjectId.make(`project:${name}`));
+  return yield* Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    const main = ThreadId.make(`thread:${name}`);
+    const fork = ThreadId.make(`fork:${name}`);
+    const side = ThreadId.make(`side:${name}`);
+    const send = Effect.fn(function* (
+      threadId: ThreadId,
+      key: string,
+      text: string,
+      memberId?: string,
+    ) {
+      const running = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) =>
+            event.threadId === threadId &&
+            event.type === "provider-turn.updated" &&
+            event.payload.status === "running",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(key),
+        threadId,
+        messageId: MessageId.make(`message:${key}`),
+        text,
+        attachments: [],
+        modelSelection: runSelection,
+        dispatchMode: { type: "start_immediately" },
+        ...(memberId === undefined ? {} : { requestedByMemberId: memberId }),
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain();
+      yield* Fiber.join(running);
+    });
+    const latestRunId = (threadId: ThreadId) =>
+      orchestrator.getThreadProjection(threadId).pipe(Effect.map(({ runs }) => runs.at(-1)!.id));
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create"),
+      threadId: main,
+      projectId: ProjectId.make(`project:${name}`),
+      title: name,
+      modelSelection: runSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* send(main, "m1", "owner opening request");
+    yield* settleLatestTurn(main, "completed", false);
+    yield* orchestrator.dispatch({
+      type: "thread.fork",
+      commandId: CommandId.make("fork"),
+      sourceThreadId: main,
+      targetThreadId: fork,
+      sourcePoint: { type: "run", runId: yield* latestRunId(main) },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* worker.drain();
+    yield* send(fork, "ana", "Ana's unsent words", "ana");
+    yield* settleLatestTurn(fork, "interrupted", true);
+    yield* send(fork, "f2", "/status");
+    yield* settleLatestTurn(fork, "completed", false);
+    yield* orchestrator.dispatch({
+      type: "thread.merge_back",
+      commandId: CommandId.make("merge"),
+      sourceThreadId: fork,
+      targetThreadId: main,
+      sourcePoint: { type: "run", runId: yield* latestRunId(fork) },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* worker.drain();
+    yield* orchestrator.dispatch({
+      type: "thread.fork",
+      commandId: CommandId.make("side-fork"),
+      sourceThreadId: main,
+      targetThreadId: side,
+      sourcePoint: { type: "latest_stable" },
+      sideChat: true,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* worker.drain();
+    // The merge-back turn carries no words of Ana's to a provider, so they never reached one.
+    yield* send(main, "m2", mainTurn === "slash" ? "/status" : "owner follow-up");
+    yield* settleLatestTurn(
+      main,
+      mainTurn === "dropped" ? "interrupted" : "completed",
+      mainTurn === "dropped",
+    );
+    yield* grants.revoke;
+    yield* send(side, "side-1", "owner side question");
+    return started.at(-1)!.message.text;
+  }).pipe(Effect.provide(layer.pipe(Layer.provide(grants.layer))));
+});
+
+it.effect.each(["slash", "dropped"] as const)(
+  "keeps a removed member's unsent fork words out of a side chat after a merge-back turn that was %s",
+  (mainTurn) =>
+    Effect.gen(function* () {
+      const sideTurn = yield* mergeBackIntoSideChat(`merge-back-side-chat-${mainTurn}`, mainTurn);
+      assert.include(sideTurn, "owner side question");
+      assert.include(sideTurn, "- Handoff:");
+      assert.notInclude(sideTurn, "Ana's unsent words");
+    }),
 );
 
 it.effect("keeps the owner's queue moving past a refused member start", () =>

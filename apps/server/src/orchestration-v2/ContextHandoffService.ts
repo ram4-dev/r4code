@@ -244,8 +244,9 @@ function summarizeDeltaItem(item: OrchestrationV2TurnItem): string | null {
       return `- File change: ${compactText(item.changes?.length ? item.changes.map((change) => change.path).join(", ") : item.fileName)}`;
     case "checkpoint":
       return `- Checkpoint: ${item.files.length} files`;
+    // A handoff's summary embeds other items' words, which no filter could see here.
     case "handoff":
-      return `- Handoff: ${compactText(item.summary ?? item.strategy)}`;
+      return `- Handoff: ${compactText(item.title ?? item.strategy)}`;
     default:
       return null;
   }

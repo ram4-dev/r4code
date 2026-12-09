@@ -393,9 +393,14 @@ export const make = Effect.fn("GitHubRecipes.make")(function* (deps: {
       ["messages", "runtimeRequests"],
       { messageRunIds: runs.map((run) => run.id) },
     );
+    // Another agent's words may carry a member's, since MCP sends do not say whose they are.
     return (
-      messages.some((message) => message.requestedByMemberId !== undefined) ||
-      runtimeRequests.some((request) => request.requestedByMemberId !== undefined)
+      messages.some(
+        (message) =>
+          message.requestedByMemberId !== undefined ||
+          message.senderThreadId !== undefined ||
+          message.linkedSender !== undefined,
+      ) || runtimeRequests.some((request) => request.requestedByMemberId !== undefined)
     );
   });
 
@@ -465,7 +470,7 @@ export const make = Effect.fn("GitHubRecipes.make")(function* (deps: {
       Effect.asVoid,
     );
 
-  /** Inside the run's own record, so a restart never finds the run recorded and its version queued. */
+  /** Right after the launch, so a restart never finds the run going and its version queued. */
   const markDispatched = Effect.fn("GitHubRecipes.markDispatched")(function* (
     deliveryId: string,
     threadId: ThreadId,

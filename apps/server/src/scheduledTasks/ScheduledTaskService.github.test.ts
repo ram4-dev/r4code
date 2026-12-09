@@ -41,6 +41,7 @@ interface RunScript {
   reply: string;
   memberMessage: boolean;
   memberAnswer: boolean;
+  agentMessage: boolean;
 }
 
 /** GitHub as the recipe sees it, kept in memory. A lost answer keeps the write and fails the call. */
@@ -142,10 +143,13 @@ const fakeThreads = (script: RunScript) => {
     getProjectThreadRecords: ((_thread: unknown, fields: ReadonlyArray<string>) =>
       Effect.succeed({
         runs: [run()],
-        messages:
-          fields.includes("messages") && script.memberMessage
+        messages: !fields.includes("messages")
+          ? []
+          : script.memberMessage
             ? [{ id: "message-member", runId: "run-1", requestedByMemberId: "member-1" }]
-            : [],
+            : script.agentMessage
+              ? [{ id: "message-agent", runId: "run-1", senderThreadId: "thread-member" }]
+              : [],
         runtimeRequests: script.memberAnswer
           ? [{ id: "request-1", status: "resolved", requestedByMemberId: "member-1" }]
           : [],
@@ -187,6 +191,7 @@ const withService = <A, E>(
       reply: "Looks good: the cache is bounded.",
       memberMessage: false,
       memberAnswer: false,
+      agentMessage: false,
       ...options.script,
     };
     const dependencies = Layer.mergeAll(
@@ -555,7 +560,7 @@ it.effect("runs a fork's pull request without trust and keeps its reply", () =>
 
 it.effect("withholds a run a project member took part in", () =>
   Effect.forEach(
-    [{ memberMessage: true }, { memberAnswer: true }],
+    [{ memberMessage: true }, { memberAnswer: true }, { agentMessage: true }],
     (script) =>
       Effect.gen(function* () {
         const github = yield* makeGitHub;

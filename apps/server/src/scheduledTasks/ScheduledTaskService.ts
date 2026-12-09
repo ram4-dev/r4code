@@ -1389,10 +1389,22 @@ export const layer = Layer.effect(
         // writing the next run computed from it. The origin is read first: it reads
         // files, and the transaction holds SQLite's writer lock.
         const origin = yield* readWebhookOrigin;
+        // Before the run's record: a restart that finds the delivery still running replays the
+        // same launch, and one that finds the version running follows its thread.
+        const recipeThread =
+          webhook !== undefined && active.github !== undefined && threadId !== null
+            ? { deliveryId: webhook.deliveryId, threadId }
+            : null;
+        if (recipeThread !== null) {
+          yield* githubRecipes
+            .markDispatched(recipeThread.deliveryId, recipeThread.threadId)
+            .pipe(
+              Effect.mapError((cause) =>
+                taskError("Could not record webhook completion.", { taskId: task.id, cause }),
+              ),
+            );
+        }
         const record = Effect.gen(function* () {
-          if (webhook !== undefined && active.github !== undefined && threadId !== null) {
-            yield* githubRecipes.markDispatched(webhook.deliveryId, threadId);
-          }
           const [row] = yield* getRows(task.id);
           const current = row === undefined ? null : yield* decodeRow(row, origin);
           const scheduleSource = current ?? task;
@@ -1434,20 +1446,26 @@ export const layer = Layer.effect(
           // A row recreated mid-run is not this run's, so report what is stored.
           return { recorded: written ? completed : current, written };
         });
-        const { recorded, written } = yield* sql
-          .withTransaction(record)
-          .pipe(
-            Effect.mapError((cause) =>
-              isScheduledTaskError(cause)
-                ? cause
-                : taskError(
-                    webhook === undefined
-                      ? "Could not record schedule task run."
-                      : "Could not record webhook completion.",
-                    { taskId: task.id, cause },
-                  ),
-            ),
-          );
+        const { recorded, written } = yield* sql.withTransaction(record).pipe(
+          Effect.mapError((cause) =>
+            isScheduledTaskError(cause)
+              ? cause
+              : taskError(
+                  webhook === undefined
+                    ? "Could not record schedule task run."
+                    : "Could not record webhook completion.",
+                  { taskId: task.id, cause },
+                ),
+          ),
+          // The run is going either way, so its version is followed even if the record failed.
+          Effect.onError(() =>
+            recipeThread === null
+              ? Effect.void
+              : githubRecipes
+                  .dispatched(active.id, recipeThread.deliveryId, recipeThread.threadId)
+                  .pipe(Effect.ignoreCause),
+          ),
+        );
         if (written) yield* notifyChanged;
         if (written && threadId !== null) {
           yield* watchRunOutcome(active.id, startedAtIso, threadId, messageId);

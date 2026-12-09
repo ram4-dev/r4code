@@ -1,11 +1,11 @@
 name: Agent review
 # Reusable: one agent review of a PR, on the self-hosted runner `oracle-agents-review-r4code` (label ai-review, user
-# `reviewer` on oracle-agents) with that user's account logins, not API keys. Called by gemini-review.yml so the
-# review has its own run and check: docs/ai-review.md. The agent reviews the PR head and posts or updates its comment.
+# `reviewer` on oracle-agents) with that user's account logins, not API keys. Called by claude-review.yml and
+# gemini-review.yml so each review has its own run and check: docs/ai-review.md. The agent reviews the PR head and posts or updates its comment.
 on:
   workflow_call:
     inputs:
-      reviewer: { type: string, required: true, description: gemini }
+      reviewer: { type: string, required: true, description: claude or gemini }
       title: { type: string, required: true, description: Name shown in the comment }
 env:
   PR: ${{ github.event.pull_request.number }}
@@ -99,6 +99,7 @@ jobs:
           # The .credentials files of every runner in this home hold its client id and RSA key; .runner only holds ids
           # and URLs.
           sources = [home / ".codex/auth.json", home / ".gemini/antigravity-cli/antigravity-oauth-token",
+                     home / ".claude/.credentials.json", home / ".config/claude-review/oauth-token",
                      *home.glob("actions-runner*/.credentials*")]
           text = pathlib.Path(sys.argv[1]).read_text(errors="replace")
           # Tokens have digits; paths that a review may cite usually do not. URLs are dropped first: the runner's
@@ -117,6 +118,30 @@ jobs:
           text_windows = runs(text, alnum(text))
           sys.exit(1 if windows & text_windows else 0)
           CHECK_EOF
+      - name: Review with Claude Code
+        if: inputs.reviewer == 'claude'
+        env:
+          MODEL: ${{ vars.CLAUDE_REVIEW_MODEL || 'opus' }}
+        run: |
+          export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"
+          # A long-lived token from `claude setup-token` run as reviewer, kept outside every checkout: docs/ai-review.md.
+          token_file="$HOME/.config/claude-review/oauth-token"
+          [ -s "$token_file" ] || { echo "::error::reviewer has no Claude Code token; see docs/ai-review.md."; exit 1; }
+          echo "$MODEL" > .review/model.txt
+          # Like agy, it starts in an empty directory outside the checkout, with no --add-dir, so the PR's .claude/
+          # settings, hooks, skills, CLAUDE.md and .mcp.json are never loaded. It may only Read, Grep and Glob, and
+          # only inside the checkout; dontAsk denies everything else, and no MCP server is configured.
+          cwd="$RUNNER_TEMP/claude-cwd"
+          rm -rf "$cwd" && mkdir -p "$cwd"
+          prompt="$(cat .review/prompt.md)
+
+          Repository path: $GITHUB_WORKSPACE
+          Read files with your file tools only; do not run shell commands."
+          (cd "$cwd" && CLAUDE_CODE_OAUTH_TOKEN="$(cat "$token_file")" timeout 20m claude -p "$prompt" \
+            --model "$MODEL" --tools "Read,Grep,Glob" --allowedTools "Read(/$GITHUB_WORKSPACE/**)" \
+            --permission-mode dontAsk --setting-sources user --strict-mcp-config --no-session-persistence \
+            < /dev/null) > .review/out.md 2> .review/agent.log
+          [ -s .review/out.md ] || { echo "::error::Claude Code returned no output."; exit 1; }
       - name: Review with Gemini (Antigravity CLI)
         if: inputs.reviewer == 'gemini'
         env:

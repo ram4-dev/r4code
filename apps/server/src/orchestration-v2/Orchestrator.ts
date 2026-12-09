@@ -12808,6 +12808,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : { requestedByMemberId: command.requestedByMemberId }),
         };
         yield* dispatchMessage(answer, events, effects);
+        // A restart or a maintenance turn can turn the steer into a new turn, and only a steer
+        // effect confirms delivery later.
+        const steered = (yield* Ref.get(effects)).some(
+          (effect) =>
+            effect.request.type === "provider-turn.steer" &&
+            effect.request.messageId === answer.messageId,
+        );
+        if (delivery === "pending" && !steered) {
+          yield* emitEvent({
+            type: "runtime-request.updated",
+            threadId: command.threadId,
+            nodeId: runtimeRequest.nodeId,
+            occurredAt: now,
+            payload: { ...resolvedRequest, delivery: "next_turn" },
+          });
+        }
         return yield* recordSubagentFollowup(answer, events).pipe(mapDispatchError(answer));
       }
       if (providerSessionId === null) return;

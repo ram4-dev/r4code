@@ -93,6 +93,7 @@ const handlers = {
           .pipe(Effect.mapError(boardFailure));
         return { post };
       }),
+    "post on this environment's project boards",
   ),
 } satisfies McpToolAccess.Handlers<typeof BoardToolkit.tools>;
 

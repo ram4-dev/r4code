@@ -70,13 +70,6 @@ export class ProjectBoardRepository extends Context.Service<
       readonly recipient: BoardParticipantId;
       readonly status: BoardDeliveryStatus;
     }) => Effect.Effect<void, PersistenceSqlError>;
-    /** The newest post that woke this recipient, which an answer from it continues. */
-    readonly latestWake: (
-      recipient: BoardParticipantId,
-    ) => Effect.Effect<
-      Option.Option<{ readonly hop: number; readonly requestedByMemberId: string | null }>,
-      PersistenceSqlError
-    >;
   }
 >()("t3/persistence/ProjectBoard/ProjectBoardRepository") {}
 
@@ -237,24 +230,6 @@ export const make = Effect.gen(function* () {
       WHERE post_id = ${input.postId} AND recipient_id = ${input.recipient}
     `.pipe(Effect.asVoid, Effect.mapError(failed("setDeliveryStatus")));
 
-  const latestWake: ProjectBoardRepository["Service"]["latestWake"] = (recipient) =>
-    sql<{ readonly hop: number; readonly requested_by_member_id: string | null }>`
-      SELECT p.hop, p.requested_by_member_id FROM project_board_deliveries d
-      JOIN project_board_posts p ON p.post_id = d.post_id
-      WHERE d.recipient_id = ${recipient} AND d.status = 'woken'
-      ORDER BY p.sequence DESC LIMIT 1
-    `.pipe(
-      Effect.map((rows) =>
-        Option.fromNullishOr(rows[0]).pipe(
-          Option.map((row) => ({
-            hop: Number(row.hop),
-            requestedByMemberId: row.requested_by_member_id,
-          })),
-        ),
-      ),
-      Effect.mapError(failed("latestWake")),
-    );
-
   return {
     insert,
     get,
@@ -262,7 +237,6 @@ export const make = Effect.gen(function* () {
     latestSequence,
     pendingPostIds,
     setDeliveryStatus,
-    latestWake,
   } satisfies ProjectBoardRepository["Service"];
 });
 

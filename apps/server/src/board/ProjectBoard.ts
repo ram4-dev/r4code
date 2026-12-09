@@ -29,6 +29,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -113,6 +114,19 @@ const wakeText = (input: {
   readonly text: string;
 }) =>
   `${input.authorName} mentioned you on the board of project "${input.projectTitle}" (post ${input.postId}):\n\n${input.text}\n\nTo answer where the others can read it, post on the board with t3_board_post (projectId ${input.projectId}).`;
+
+const wakeKey = (postId: BoardPostId, threadId: ThreadId) => `board:${postId}:${threadId}`;
+
+/** The post a board wake message carries, read back from the run that message started. */
+const wakePostId = (messageId: string, threadId: ThreadId) => {
+  const suffix = `:${threadId}`;
+  return messageId.startsWith("board:") && messageId.endsWith(suffix)
+    ? (messageId.slice("board:".length, -suffix.length) as BoardPostId)
+    : undefined;
+};
+
+/** Covers a store still starting or a busy database; the deterministic message id keeps retries single. */
+const wakeRetry = { schedule: Schedule.exponential("200 millis"), times: 5 } as const;
 
 /** @public */
 export const make = Effect.gen(function* () {
@@ -227,9 +241,7 @@ export const make = Effect.gen(function* () {
   ) {
     const ref = parseBoardParticipantId(recipient);
     if (ref?.kind !== "agent") return "refused" as const;
-    const shell = yield* threads
-      .getThreadShell(ref.threadId)
-      .pipe(Effect.orElseSucceed(() => null));
+    const shell = yield* threads.getThreadShell(ref.threadId);
     if (
       shell === null ||
       shell.projectId !== post.projectId ||
@@ -241,7 +253,7 @@ export const make = Effect.gen(function* () {
     const memberId = post.requestedByMemberId ?? undefined;
     if (!(yield* memberMayRunProject(grants, memberId, post.projectId))) return "refused" as const;
     const author = parseBoardParticipantId(post.author);
-    const key = `board:${post.postId}:${ref.threadId}`;
+    const key = wakeKey(post.postId, ref.threadId);
     return yield* threads
       .sendToThread({
         projectId: post.projectId,
@@ -256,20 +268,14 @@ export const make = Effect.gen(function* () {
           text: post.text,
         }),
         attachments: [],
-        mode: "auto",
+        // Its own run, so the run's message names the post an answer continues.
+        mode: "queue",
         ...(author?.kind === "agent" ? { senderThreadId: author.threadId } : {}),
         createdBy: author?.kind === "agent" ? "agent" : "user",
         creationSource: "server",
         ...(memberId === undefined ? {} : { requestedByMemberId: memberId }),
       })
-      .pipe(
-        Effect.as("woken" as const),
-        Effect.catch((error) =>
-          Effect.logWarning("Board wake was refused", { postId: post.postId, error }).pipe(
-            Effect.as("refused" as const),
-          ),
-        ),
-      );
+      .pipe(Effect.as("woken" as const));
   });
 
   const deliver = (postId: BoardPostId) =>
@@ -288,7 +294,14 @@ export const make = Effect.gen(function* () {
         for (const delivery of pending) {
           const status = Option.isNone(project)
             ? ("refused" as const)
-            : yield* wake(post, delivery.recipient, projectTitle);
+            : yield* wake(post, delivery.recipient, projectTitle).pipe(
+                Effect.retry(wakeRetry),
+                Effect.catch((error) =>
+                  Effect.logWarning("Board wake failed", { postId, error }).pipe(
+                    Effect.as("refused" as const),
+                  ),
+                ),
+              );
           yield* repository
             .setDeliveryStatus({ postId, recipient: delivery.recipient, status })
             .pipe(Effect.mapError(failed));
@@ -297,6 +310,31 @@ export const make = Effect.gen(function* () {
         if (Option.isSome(updated)) yield* publish(updated.value);
       }),
     );
+
+  /**
+   * An agent's post continues the run it is in: a run a board post started answers that post one
+   * hop further, for the same member; any other run starts a chain as whoever sent it.
+   */
+  const agentChain = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const fresh = { hop: 0, requestedByMemberId: null as string | null };
+    const shell = yield* threads.getThreadShell(threadId);
+    if (shell === null || shell.activeRunId === null) return fresh;
+    const { runs } = yield* threads.getProjectThreadRecords(
+      { projectId: shell.projectId, threadId },
+      ["runs"],
+    );
+    const run = runs.find((candidate) => candidate.id === shell.activeRunId);
+    if (run === undefined) return fresh;
+    const wokenBy = wakePostId(run.userMessageId, threadId);
+    const post = wokenBy === undefined ? Option.none() : yield* repository.get(wokenBy);
+    return Option.match(post, {
+      onNone: () => ({ hop: 0, requestedByMemberId: run.requestedByMemberId ?? null }),
+      onSome: (waking) => ({
+        hop: waking.hop + 1,
+        requestedByMemberId: waking.requestedByMemberId,
+      }),
+    });
+  }, Effect.mapError(failed));
 
   const post: ProjectBoard["Service"]["post"] = Effect.fn("ProjectBoard.post")(
     function* (author, input) {
@@ -315,13 +353,7 @@ export const make = Effect.gen(function* () {
       }
       const chain =
         author.kind === "agent"
-          ? Option.match(yield* repository.latestWake(identity.id).pipe(Effect.mapError(failed)), {
-              onNone: () => ({ hop: 0, requestedByMemberId: null }),
-              onSome: (wake) => ({
-                hop: wake.hop + 1,
-                requestedByMemberId: wake.requestedByMemberId,
-              }),
-            })
+          ? yield* agentChain(author.threadId)
           : {
               hop: 0,
               requestedByMemberId: author.kind === "member" ? author.memberId : null,

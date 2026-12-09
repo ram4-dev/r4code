@@ -37,6 +37,8 @@ const threads = new Map([
   [outsider, { projectId: projectB, title: "Other project work" }],
 ]);
 const sends: Array<ThreadManagement.ThreadManagementSendInput> = [];
+/** The run each thread is in, as the message that started it; a wake queues its own run. */
+const activeRuns = new Map<ThreadId, { userMessageId: string; requestedByMemberId?: string }>();
 
 const layerBoard = Layer.effect(ProjectBoard.ProjectBoard, ProjectBoard.make).pipe(
   Layer.provideMerge(Repository.layer),
@@ -64,12 +66,30 @@ const layerBoard = Layer.effect(ProjectBoard.ProjectBoard, ProjectBoard.make).pi
         return Effect.succeed(
           thread === undefined
             ? null
-            : ({ id: threadId, ...thread, archivedAt: null, deletedAt: null } as never),
+            : ({
+                id: threadId,
+                ...thread,
+                archivedAt: null,
+                deletedAt: null,
+                activeRunId: activeRuns.has(threadId) ? `run:${threadId}` : null,
+              } as never),
         );
+      },
+      getProjectThreadRecords: (input) => {
+        const run = activeRuns.get(input.threadId);
+        return Effect.succeed({
+          runs: run === undefined ? [] : [{ id: `run:${input.threadId}`, ...run }],
+        } as never);
       },
       sendToThread: (input) =>
         Effect.sync(() => {
           sends.push(input);
+          activeRuns.set(input.threadId, {
+            userMessageId: input.messageId,
+            ...(input.requestedByMemberId === undefined
+              ? {}
+              : { requestedByMemberId: input.requestedByMemberId }),
+          });
           return {} as never;
         }),
     }),
@@ -230,6 +250,41 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         postInput("chain-restart", "again", [boardThreadParticipantId(builder)]),
       );
       expect(restart.hop).toBe(0);
+    }).pipe(Effect.provide(layerBoard)),
+  );
+
+  it.effect("an agent's post continues the run it is in, not an older wake", () =>
+    Effect.gen(function* () {
+      sends.length = 0;
+      const board = yield* ProjectBoard.ProjectBoard;
+      const grants = yield* ProjectMemberGrants.ProjectMemberGrants;
+      yield* grants.write("bea", {
+        name: "Bea",
+        createdAt: "2026-12-09T00:00:00.000Z",
+        roles: new Map([[projectA, "editor"]]),
+      });
+      yield* board.post(
+        { kind: "member", memberId: "bea" },
+        postInput("run-1", "go", [boardThreadParticipantId(reviewer)]),
+      );
+      yield* settled;
+      const answer = yield* board.post(
+        { kind: "agent", threadId: reviewer },
+        postInput("run-2", "done", [boardThreadParticipantId(builder)]),
+      );
+      yield* settled;
+      expect(answer.hop).toBe(1);
+      expect(sends.at(-1)?.requestedByMemberId).toBe("bea");
+
+      // The owner then writes in the reviewer's own thread: a new chain, sent as nobody's member.
+      activeRuns.set(reviewer, { userMessageId: "message:owner-direct" });
+      const fromOwnerRun = yield* board.post(
+        { kind: "agent", threadId: reviewer },
+        postInput("run-3", "again", [boardThreadParticipantId(builder)]),
+      );
+      yield* settled;
+      expect(fromOwnerRun.hop).toBe(0);
+      expect(sends.at(-1)?.requestedByMemberId).toBeUndefined();
     }).pipe(Effect.provide(layerBoard)),
   );
 

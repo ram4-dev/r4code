@@ -1,4 +1,8 @@
-import { AuthPreviewOperateScope, type EnvironmentId } from "@t3tools/contracts";
+import {
+  AuthPreviewOperateScope,
+  type EnvironmentId,
+  type ScopedProjectRef,
+} from "@t3tools/contracts";
 import type { AnyRouter } from "@tanstack/react-router";
 import { msg } from "gt-react";
 
@@ -14,6 +18,7 @@ import { shouldCreateNewThreadInCurrentProject } from "../components/Sidebar.log
 import {
   createNewThreadHandler,
   readLastUsedProjectKey,
+  redirectToDefaultEnvironment,
   resolveDefaultProjectRef,
 } from "../hooks/useHandleNewThread";
 import { createScratchProjectActions } from "../hooks/useScratchProject";
@@ -94,6 +99,12 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
         selectProjectGroupingSettings(getClientSettings()),
       ),
       handleNewThread,
+      redirectToDefaultEnvironment: (projectRef: ScopedProjectRef) =>
+        redirectToDefaultEnvironment(
+          projectRef,
+          readProjects(),
+          selectProjectGroupingSettings(getClientSettings()),
+        ),
     };
   };
   // Grouped like the sidebar, so the shortcut and the New thread button agree.

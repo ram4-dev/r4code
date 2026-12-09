@@ -36,6 +36,12 @@ T3CODE_HOST=127.0.0.1
 - `PATH`, `T3CODE_HOME`, `T3_BOOT_SERVICE_UNIT`, and `T3_SERVICE_LAUNCHER_CONTEXT` cannot be overridden here.
 - Run `t3 service restart` after editing (and `chmod 600 ~/.t3/service.env` if it holds secrets).
 
+## After the host restarts
+
+Clients keep the host in the sidebar while it is down and reconnect on their own, so there is nothing to reopen. Threads on the host show **Reconnecting** or **Offline** until it answers, then catch up from the host's state.
+
+When the host restarts mid-turn, it continues the interrupted turn with a "continue where you left off" prompt once the provider is up (at most three times in a row for a crashing turn). It does not continue a turn that is archived, settled, snoozed, stopped by you, or waiting on you for an approval, a question, or a secret: those stay where they were and need your answer. Background work a turn had started is reported to the agent as cancelled.
+
 ## Platform support
 
 - **Linux**: Requires systemd user services with lingering enabled so T3 Code starts at boot and survives logout.

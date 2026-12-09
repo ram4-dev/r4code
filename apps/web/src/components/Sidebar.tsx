@@ -3246,6 +3246,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         activeThread: newThreadContext.activeThread ?? undefined,
         defaultProjectRef: newThreadContext.defaultProjectRef,
         handleNewThread,
+        redirectToDefaultEnvironment: newThreadContext.redirectToDefaultEnvironment,
       }).then((started) => {
         if (!started) openCommandPalette({ open: "new-thread-in" });
       });

@@ -1,10 +1,15 @@
+import { Distribution } from "./distribution.ts";
 import { isLoopbackHost } from "./preview.ts";
+
+const DESKTOP_PROTOCOLS = [Distribution.scheme.production, Distribution.scheme.development].map(
+  (scheme) => `${scheme}:`,
+);
 
 export function providerAuthReturnUrl(value: string | undefined): string | undefined {
   if (!value) return undefined;
   try {
     const url = new URL(value);
-    const desktop = ["t3code:", "t3code-dev:"].includes(url.protocol) && url.host === "app";
+    const desktop = DESKTOP_PROTOCOLS.includes(url.protocol) && url.host === "app";
     const web =
       ["http:", "https:"].includes(url.protocol) &&
       (isLoopbackHost(url.hostname) || url.origin === "https://app.t3.codes");

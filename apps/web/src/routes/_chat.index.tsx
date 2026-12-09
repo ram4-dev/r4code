@@ -13,9 +13,12 @@ import { HostedEmptyState } from "../components/HostedEmptyState";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/ui/empty";
 import { SidebarInset } from "../components/ui/sidebar";
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
-import { useNewThreadHandler } from "../hooks/useHandleNewThread";
+import { redirectToDefaultEnvironment, useNewThreadHandler } from "../hooks/useHandleNewThread";
+import { getClientSettings } from "../hooks/useSettings";
+import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import {
   readProject,
+  readProjects,
   useAllEnvironmentShellsBootstrapped,
   useProjects,
   useVisibleThreadShells,
@@ -59,7 +62,11 @@ function IndexDraftLanding() {
     if (mostRecentProject === null || startedAttemptRef.current === attempt || !isStillOnIndex()) {
       return;
     }
-    const projectRef = scopeProjectRef(mostRecentProject.environmentId, mostRecentProject.id);
+    const projectRef = redirectToDefaultEnvironment(
+      scopeProjectRef(mostRecentProject.environmentId, mostRecentProject.id),
+      readProjects(),
+      selectProjectGroupingSettings(getClientSettings()),
+    );
     if (readProject(projectRef) === null) {
       return;
     }

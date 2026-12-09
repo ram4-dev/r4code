@@ -1,0 +1,21 @@
+name: Claude review
+# Independent review of every PR by Claude Code. Required check: a PR merges only with a Claude review of its
+# head. docs/ai-review.md.
+on:
+  pull_request:
+    # edited covers a base branch change, which changes what the review must cover without a new head.
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+permissions: {}
+concurrency:
+  # An edit that leaves the base alone gets its own group so it cannot cancel a review in progress.
+  group: ${{ github.event.action == 'edited' && !github.event.changes.base && format('claude-review-edit-{0}', github.run_id) || format('claude-review-{0}', github.event.pull_request.number) }}
+  cancel-in-progress: true
+jobs:
+  claude:
+    name: Claude
+    # Drafts are not ready for review; ready_for_review runs it. Skipping here rather than in the reusable job leaves
+    # no skipped `Claude / review` check, which the ruleset would count as passed.
+    if: ${{ !github.event.pull_request.draft && (github.event.action != 'edited' || github.event.changes.base != null) }}
+    uses: ./.github/workflows/agent-review.yml
+    permissions: { contents: read, pull-requests: write }
+    with: { reviewer: claude, title: Claude }

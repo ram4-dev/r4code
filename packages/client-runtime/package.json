@@ -399,6 +399,10 @@
       "types": "./src/state/pullRequests.ts",
       "default": "./src/state/pullRequests.ts"
     },
+    "./state/project-default-environment": {
+      "types": "./src/state/projectDefaultEnvironment.ts",
+      "default": "./src/state/projectDefaultEnvironment.ts"
+    },
     "./state/project-grouping": {
       "types": "./src/state/projectGrouping.ts",
       "default": "./src/state/projectGrouping.ts"

@@ -266,13 +266,23 @@ export const makeMemberShellFilter = (canRead: (projectId: ProjectId) => boolean
         const archivedThreads = snapshot.archivedThreads.filter((shell) =>
           canRead(shell.projectId),
         );
+        const projects = snapshot.projects.filter((project) => canRead(project.id));
+        const readableRoots = new Set(projects.map((project) => project.workspaceRoot));
         visibleThreads.clear();
         for (const shell of [...threads, ...archivedThreads]) visibleThreads.add(shell.id);
         return {
           ...item,
+          // Enrichment names resolved roots across every project, so a member sees only its own.
+          ...(item.resolvedRepositoryIdentityRoots === undefined
+            ? {}
+            : {
+                resolvedRepositoryIdentityRoots: item.resolvedRepositoryIdentityRoots.filter(
+                  (root) => readableRoots.has(root),
+                ),
+              }),
           snapshot: {
             ...snapshot,
-            projects: snapshot.projects.filter((project) => canRead(project.id)),
+            projects,
             threads,
             archivedThreads,
             ...(snapshot.olderSettled === undefined

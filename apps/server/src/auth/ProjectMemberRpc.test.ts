@@ -267,6 +267,27 @@ describe("member shell filter", () => {
       } as never),
     ).toEqual({ kind: "thread.removed", sequence: 7, location: "active", threadId: threadA });
   });
+
+  it("keeps other projects' roots out of a resolved-identity snapshot", () => {
+    const narrow = ProjectMemberRpc.makeMemberShellFilter((projectId) => projectId === projectA);
+    const enrichment = narrow({
+      kind: "snapshot",
+      snapshot: {
+        projects: [
+          { id: projectA, workspaceRoot: "/work/shared" },
+          { id: projectB, workspaceRoot: "/work/private" },
+        ],
+        threads: [],
+        archivedThreads: [],
+      },
+      resolvedRepositoryIdentityRoots: ["/work/shared", "/work/private"],
+    } as unknown as OrchestrationV2ShellStreamItem);
+    expect(enrichment).toMatchObject({
+      snapshot: { projects: [{ id: projectA }] },
+      resolvedRepositoryIdentityRoots: ["/work/shared"],
+    });
+    expect(JSON.stringify(enrichment)).not.toContain("/work/private");
+  });
 });
 
 describe("member settings", () => {

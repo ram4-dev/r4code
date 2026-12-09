@@ -2637,6 +2637,8 @@ export const layer: Layer.Layer<
           const { providerThread: targetThread, retryHandoff } = deliveryTarget;
           const retryHandoffIds = new Set(retryHandoff.handoffs.map((handoff) => handoff.id));
           const deliveredHandoffs = [...effectiveHandoffs, ...retryHandoff.handoffs];
+          // Before any history goes out: an injecting provider receives it ahead of the prompt.
+          if (yield* refusedMember()) return;
           const delivery = yield* deliverContextHandoffs({
             handoffs: deliveredHandoffs,
             deferInline: compact || slashCommand,

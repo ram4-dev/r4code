@@ -1,4 +1,5 @@
 import {
+  type ProjectId,
   type ThreadCallEndReason,
   ThreadCallError,
   type ThreadCallEvent,
@@ -15,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Stream from "effect/Stream";
 
 import { memberMayRunProject, ProjectMemberGrants } from "../auth/ProjectMemberGrants.ts";
@@ -105,16 +107,36 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => null),
     );
 
-  /** Completes once a member may no longer run the thread's agent. */
+  /** Completes once the thread is recorded in a project other than `projectId`, or can't be followed. */
+  const leavesProject = (threadId: ThreadId, afterSequence: number, projectId: ProjectId) =>
+    threads.streamStoredEventsFrom({ threadId, afterSequence }).pipe(
+      Stream.filter(
+        ({ event }) =>
+          event.type.startsWith("thread.") &&
+          Predicate.hasProperty(event.payload, "projectId") &&
+          event.payload.projectId !== projectId,
+      ),
+      Stream.take(1),
+      Stream.runDrain,
+      Effect.ignore,
+    );
+
+  /** Completes once a member may no longer run the thread's agent: their role or the thread's project changed. */
   const accessLost = Effect.fn("ThreadCallService.accessLost")(function* (
     memberId: string,
     threadId: ThreadId,
   ) {
     while (true) {
       if (Option.isNone(grants)) return;
+      // The cursor is read before the project, so a move committed in between is replayed.
+      const afterSequence = yield* threads.getThreadEventSequence(threadId).pipe(Effect.option);
+      if (Option.isNone(afterSequence)) return;
       const projectId = yield* projectOf(threadId);
       if (projectId === null || !(yield* memberMayRunProject(grants, memberId, projectId))) return;
-      yield* grants.value.awaitChange(memberId);
+      yield* Effect.raceFirst(
+        grants.value.awaitChange(memberId),
+        leavesProject(threadId, afterSequence.value, projectId),
+      );
     }
   });
 

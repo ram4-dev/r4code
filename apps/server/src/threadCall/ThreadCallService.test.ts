@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -34,6 +35,15 @@ const makeHarness = Effect.fn("makeHarness")(function* (options?: {
 }) {
   const providerClosed = yield* Deferred.make<"closed" | "error">();
   const grantsChanged = { current: yield* Deferred.make<void>() };
+  const threadProject = { current: projectId };
+  const threadEvents = yield* Queue.unbounded<never>();
+  const moveThread = (next: ProjectId) =>
+    Effect.gen(function* () {
+      threadProject.current = next;
+      yield* Queue.offer(threadEvents, {
+        event: { type: "thread.meta-updated", threadId, payload: { projectId: next } },
+      } as never);
+    });
   const roles = new Map<string, MemberEntry["roles"]>([
     ["ana", new Map([[projectId, "editor"]])],
     ["bea", new Map([[projectId, "editor"]])],
@@ -43,6 +53,7 @@ const makeHarness = Effect.fn("makeHarness")(function* (options?: {
     stops: 0,
     offers: [] as Array<string>,
     opens: [] as Array<string | undefined>,
+    stopped: yield* Deferred.make<void>(),
   };
   const runtime = (
     options?.realtime === false
@@ -56,7 +67,9 @@ const makeHarness = Effect.fn("makeHarness")(function* (options?: {
                 return {
                   answerSdp: "answer-sdp",
                   closed: Deferred.await(providerClosed),
-                  stop: Effect.sync(() => void (native.stops += 1)),
+                  stop: Effect.sync(() => void (native.stops += 1)).pipe(
+                    Effect.andThen(Deferred.succeed(native.stopped, undefined)),
+                  ),
                 };
               }),
           },
@@ -79,7 +92,10 @@ const makeHarness = Effect.fn("makeHarness")(function* (options?: {
             ],
             providerSessions: [],
           } as never),
-        getThreadLinkMetadata: () => Effect.succeed({ [threadId]: { projectId } } as never),
+        getThreadLinkMetadata: () =>
+          Effect.sync(() => ({ [threadId]: { projectId: threadProject.current } }) as never),
+        getThreadEventSequence: () => Effect.succeed(0),
+        streamStoredEventsFrom: () => Stream.fromQueue(threadEvents),
       }),
     ),
     Layer.provide(
@@ -116,7 +132,7 @@ const makeHarness = Effect.fn("makeHarness")(function* (options?: {
       grantsChanged.current = yield* Deferred.make<void>();
       yield* Deferred.succeed(changed, undefined);
     });
-  return { service, native, providerClosed, changeGrants };
+  return { service, native, providerClosed, changeGrants, moveThread };
 });
 
 /** Follows a call and returns once the stream is attached, i.e. its first event arrived. */
@@ -212,6 +228,23 @@ describe("ThreadCallService", () => {
           { type: "live" },
           { type: "ended", reason: "access-revoked" },
         ]);
+        assert.strictEqual(native.stops, 1);
+      }),
+    ),
+  );
+
+  it.effect("a member is hung up once the thread moves to a project they can't run", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { service, native, moveThread } = yield* makeHarness();
+        const { callId } = yield* service.start({ threadId, offerSdp: "offer" }, ana);
+        const events = yield* collect(service.watch({ threadId, callId }, ana));
+        yield* moveThread(ProjectId.make("project-elsewhere"));
+        assert.deepStrictEqual(yield* Fiber.join(events), [
+          { type: "live" },
+          { type: "ended", reason: "access-revoked" },
+        ]);
+        yield* Deferred.await(native.stopped);
         assert.strictEqual(native.stops, 1);
       }),
     ),

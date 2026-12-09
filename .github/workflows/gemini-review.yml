@@ -3,7 +3,8 @@ name: Gemini review
 # docs/ai-review.md.
 on:
   pull_request:
-    # edited covers a base branch change, which changes what the review must cover without a new head.
+    # edited covers a base branch change, which changes what the review must cover without a new head. An edit that
+    # leaves the base alone only confirms the existing review: agent-review.yml.
     types: [opened, synchronize, reopened, ready_for_review, edited]
 permissions: {}
 concurrency:
@@ -14,8 +15,9 @@ jobs:
   gemini:
     name: Gemini
     # Drafts are not ready for review; ready_for_review runs it. Skipping here rather than in the reusable job leaves
-    # no skipped `Gemini / review` check, which the ruleset would count as passed.
-    if: ${{ !github.event.pull_request.draft && (github.event.action != 'edited' || github.event.changes.base != null) }}
+    # no skipped `Gemini / review` check, which the ruleset would count as passed. Never skip an edit: a skipped run
+    # that is the newest leaves the required check without a state.
+    if: ${{ !github.event.pull_request.draft }}
     uses: ./.github/workflows/agent-review.yml
     permissions: { contents: read, pull-requests: write }
     with: { reviewer: gemini, title: Gemini }

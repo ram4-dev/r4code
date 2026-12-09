@@ -16,10 +16,21 @@ export const revocableEditor = (projectId: ProjectId) => {
       },
     ],
   ]);
+  let revokeAfterRead = false;
   return {
     revoke: Effect.sync(() => void members.delete("ana")),
+    /** Ana passes the next grant read, then loses access. */
+    revokeAfterNextRead: Effect.sync(() => void (revokeAfterRead = true)),
     layer: Layer.succeed(ProjectMemberGrants.ProjectMemberGrants, {
-      member: (memberId) => Effect.sync(() => Option.fromNullishOr(members.get(memberId))),
+      member: (memberId) =>
+        Effect.sync(() => {
+          const member = Option.fromNullishOr(members.get(memberId));
+          if (revokeAfterRead && memberId === "ana") {
+            revokeAfterRead = false;
+            members.delete("ana");
+          }
+          return member;
+        }),
       members: () => Effect.sync(() => new Map(members)),
       isSharedProject: (id) =>
         Effect.sync(() => [...members.values()].some((member) => member.roles.has(id))),

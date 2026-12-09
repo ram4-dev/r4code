@@ -2261,6 +2261,7 @@ const resumeUnsentTurn = Effect.fn(function* (input: {
   readonly name: string;
   readonly turnBy?: string;
   readonly resumedBy?: string;
+  readonly revokedWhileStarting?: boolean;
 }) {
   const { started, layer } = yield* nextTurnSelectionHarness(input.name);
   const grants = revocableEditor(ProjectId.make(`project:${input.name}`));
@@ -2308,7 +2309,7 @@ const resumeUnsentTurn = Effect.fn(function* (input: {
       createdBy: "user",
       creationSource: "web",
     });
-    yield* grants.revoke;
+    yield* input.revokedWhileStarting === true ? grants.revokeAfterNextRead : grants.revoke;
     yield* worker.drain();
   }).pipe(Effect.provide(layer.pipe(Layer.provide(grants.layer))));
   return started.length;
@@ -2321,6 +2322,21 @@ it.effect("does not deliver a member's unsent words when someone resumes their t
       1,
     );
   }),
+);
+
+it.effect(
+  "does not deliver a member's unsent words when they lose access while a resume starts",
+  () =>
+    Effect.gen(function* () {
+      assert.equal(
+        yield* resumeUnsentTurn({
+          name: "owner-resume-member-revoked-while-starting",
+          turnBy: "ana",
+          revokedWhileStarting: true,
+        }),
+        1,
+      );
+    }),
 );
 
 it.effect("does not resume unsent words for a member who lost access", () =>

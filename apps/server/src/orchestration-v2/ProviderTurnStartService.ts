@@ -591,6 +591,7 @@ export const layer: Layer.Layer<
         readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
         readonly signal: string;
         readonly status: "completed" | "failed" | "cancelled";
+        readonly fromStatus?: "starting" | "running";
         readonly now: DateTime.Utc;
         readonly startedAt?: DateTime.Utc;
         readonly providerInstanceId: OrchestrationV2Run["providerInstanceId"];
@@ -667,7 +668,7 @@ export const layer: Layer.Layer<
           threadId: run.threadId,
           runId,
           activeAttemptId: attempt.id,
-          expectedStatus: "starting",
+          expectedStatus: input.fromStatus ?? "starting",
           events,
         });
         // A steering restart that cannot start still ends a run whose earlier turns counted.
@@ -2564,6 +2565,37 @@ export const layer: Layer.Layer<
       if (!runningWrite.committed) {
         return;
       }
+      // Opening the session and delivering history can take seconds, so a removal in that time
+      // still refuses the start, even for an owner's run that sends a member's words.
+      const refusedMember = Effect.fn("ProviderTurnStartService.refusedMember")(function* () {
+        if (
+          (yield* mayRun(message.requestedByMemberId)) &&
+          (yield* mayRun(providerMessage.requestedByMemberId))
+        ) {
+          return false;
+        }
+        yield* settleRunBeforeStart({
+          run: runningRun,
+          rootNode: runningRootNode,
+          attempt: runningAttempt,
+          turnItems: projection.turnItems,
+          signal: "member-access-revoked",
+          status: "cancelled",
+          fromStatus: "running",
+          now: yield* DateTime.now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: providerThread.id,
+          item: {
+            type: "error",
+            title: "Turn not started",
+            failure: makeProviderFailure({
+              class: "permission_error",
+              message: "The project member who started this no longer has editor access.",
+            }),
+          },
+        });
+        return true;
+      });
       // Delegated (app_owned) children run their own runs; routing them here ingests their items twice.
       const routableSubagents = projection.subagents.filter(
         (subagent) =>
@@ -2623,7 +2655,7 @@ export const layer: Layer.Layer<
                 }),
             persist: persistHandoff,
           });
-          if (!(yield* isCurrentAttemptInStatus("running"))) return;
+          if (!(yield* isCurrentAttemptInStatus("running")) || (yield* refusedMember())) return;
           const start = compact ? session.compactThread! : session.startTurn;
           // Like history, the side chat context waits for a turn that sends a prompt.
           const sideChatContext =
@@ -2856,9 +2888,36 @@ export const layer: Layer.Layer<
               }),
         ),
       );
+      const unlessRefused =
+        <Input>(
+          startTurn: (input: Input) => Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error>,
+        ) =>
+        (input: Input) =>
+          refusedMember().pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderAdapter.ProviderAdapterTurnStartError({
+                  driver: session.driver,
+                  threadId: projection.thread.id,
+                  providerThreadId: providerThread.id,
+                  runId: run.id,
+                  cause,
+                }),
+            ),
+            Effect.flatMap((refused) => (refused ? Effect.void : startTurn(input))),
+          );
       const deliverySession = carriesPendingContext
         ? makeDeliverySession(session, startWithHandoffs)
-        : session;
+        : {
+            ...session,
+            startTurn: unlessRefused(session.startTurn),
+            ...(session.resumeTurn === undefined
+              ? {}
+              : { resumeTurn: unlessRefused(session.resumeTurn) }),
+            ...(session.compactThread === undefined
+              ? {}
+              : { compactThread: unlessRefused(session.compactThread) }),
+          };
       return runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,

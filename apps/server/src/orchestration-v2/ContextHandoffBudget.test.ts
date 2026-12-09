@@ -461,6 +461,7 @@ describe("handoff delivery", () => {
           providerThread,
           budget: 16_000,
           alreadyDeliveredItemIds: new Set(),
+          withheldItemIds: new Set<string>(),
           inject: (value) => {
             assert.include(value.context, "omitted 2 items");
             assert.notInclude(
@@ -498,6 +499,7 @@ describe("handoff delivery", () => {
         providerThread,
         budget: 16_000,
         alreadyDeliveredItemIds: new Set<string>(),
+        withheldItemIds: new Set<string>(),
         inject: (value: ProviderAdapter.ProviderAdapterV2HistoricalContext) =>
           Effect.sync(() => {
             history.push(...historyResponseItems(value.messages, value.context));
@@ -529,6 +531,7 @@ describe("handoff delivery", () => {
           providerThread,
           budget: 16_000,
           alreadyDeliveredItemIds: new Set(),
+          withheldItemIds: new Set<string>(),
           inject: () => Effect.succeed(false),
           persist: (value) =>
             Effect.sync(() => {
@@ -557,6 +560,7 @@ describe("handoff delivery", () => {
           providerThread,
           budget: 16_000,
           alreadyDeliveredItemIds: new Set(),
+          withheldItemIds: new Set<string>(),
           deferInline: true,
           inject: () => Effect.succeed(false),
           persist,
@@ -569,6 +573,7 @@ describe("handoff delivery", () => {
           providerThread,
           budget: 16_000,
           alreadyDeliveredItemIds: new Set(),
+          withheldItemIds: new Set<string>(),
           inject: () => Effect.succeed(false),
           persist,
         });
@@ -586,6 +591,7 @@ describe("handoff delivery", () => {
         providerThread,
         budget: 16_000,
         alreadyDeliveredItemIds: new Set<string>(),
+        withheldItemIds: new Set<string>(),
         inject: () =>
           Effect.sync(() => {
             calls++;
@@ -621,6 +627,7 @@ describe("handoff delivery", () => {
         providerThread,
         budget: 2_500,
         alreadyDeliveredItemIds: new Set(["item:one"]),
+        withheldItemIds: new Set<string>(),
         inject: (value) =>
           Effect.sync(() => {
             delivered = historyResponseItems(value.messages, value.context);
@@ -656,6 +663,7 @@ describe("handoff delivery", () => {
         providerThread: resumed,
         budget,
         alreadyDeliveredItemIds: new Set(),
+        withheldItemIds: new Set<string>(),
         persist: () => Effect.void,
       }).pipe(Effect.result);
       assert.equal(result._tag, "Success");
@@ -670,6 +678,7 @@ describe("handoff delivery", () => {
         providerThread,
         budget: 0,
         alreadyDeliveredItemIds: new Set(),
+        withheldItemIds: new Set<string>(),
         inject: () =>
           Effect.sync(() => {
             calls++;
@@ -702,6 +711,7 @@ describe("handoff delivery", () => {
         providerThread,
         budget: 16_000,
         alreadyDeliveredItemIds: new Set(),
+        withheldItemIds: new Set<string>(),
         persist: () => Effect.void,
       });
       assert.include(result.context, "Agent teams");

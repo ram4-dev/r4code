@@ -36,6 +36,8 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
     readonly budget: number | Effect.Effect<number, BudgetError>;
     readonly deferInline?: boolean;
     readonly alreadyDeliveredItemIds: ReadonlySet<string>;
+    /** Items no provider may receive, such as a removed member's unsent words. */
+    readonly withheldItemIds: ReadonlySet<string>;
     readonly inject?: (
       history: ProviderAdapter.ProviderAdapterV2HistoricalContext,
     ) => Effect.Effect<boolean, InjectError>;
@@ -68,7 +70,7 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
     const messages = pending
       .flatMap((handoff) => handoff.history?.messages ?? [])
       .filter((message) => {
-        if (seen.has(message.itemId)) return false;
+        if (seen.has(message.itemId) || input.withheldItemIds.has(message.itemId)) return false;
         seen.add(message.itemId);
         return true;
       })

@@ -237,6 +237,7 @@ import {
   ThreadForkServiceV2,
 } from "./ThreadForkService.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
+import { withoutWithheldMemberWords } from "./withheldMemberWords.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 
@@ -9787,7 +9788,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const sideChatParentItems =
       !sideChatFork || sourceProjection === null
         ? []
-        : [
+        : yield* withoutWithheldMemberWords(memberGrants, projectionStore, [
             ...(sideChatWithoutSource ? yield* readInheritedItems(sourceProjection.thread) : []),
             ...(sideChatParentRunIds.length === 0
               ? []
@@ -9795,7 +9796,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   sourceProjection,
                   yield* readHandoffItems(sourceProjection.thread.id, sideChatParentRunIds),
                 )),
-          ];
+          ]).pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestratorProjectionError({ threadId: sourceProjection.thread.id, cause }),
+            ),
+          );
     // The framing note goes in even when the parent has no activity after the fork point.
     const sideChatContextHandoff =
       !sideChatFork || pendingForkTransfer === undefined || sourceProjection === null
@@ -13514,12 +13520,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.modelSelection === undefined
         ? queuedRun
         : { ...queuedRun, modelSelection, providerInstanceId: modelSelection.instanceId };
-    // The edited words are the editor's, so the run starts only while that member may run it.
-    if (
-      command.requestedByMemberId !== undefined &&
-      updatedRun.requestedByMemberId !== command.requestedByMemberId
-    ) {
-      updatedRun = { ...updatedRun, requestedByMemberId: command.requestedByMemberId };
+    // The edited words are the editor's: a member's run starts only while they may run it, and
+    // the owner's edit makes it the owner's.
+    if (updatedRun.requestedByMemberId !== command.requestedByMemberId) {
+      const { requestedByMemberId: _previousEditor, ...edited } = updatedRun;
+      updatedRun =
+        command.requestedByMemberId === undefined
+          ? edited
+          : { ...edited, requestedByMemberId: command.requestedByMemberId };
     }
     if (
       updatedRun.steerWhenReadyRunId !== undefined &&
@@ -13546,6 +13554,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const editedAttachments =
       command.attachments === undefined ? {} : { attachments: command.attachments };
     const { followsThreadSelection: _followsThreadSelection, ...pinnedMessage } = queuedMessage;
+    const { requestedByMemberId: _previousSender, ...editedMessage } =
+      command.modelSelection === undefined ? queuedMessage : pinnedMessage;
     yield* emitEvent({
       type: "message.updated",
       threadId: command.threadId,
@@ -13554,7 +13564,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       providerInstanceId: queuedRun.providerInstanceId,
       occurredAt: now,
       payload: withoutGuestAttribution({
-        ...(command.modelSelection === undefined ? queuedMessage : pinnedMessage),
+        ...editedMessage,
         text: command.text,
         ...editedAttachments,
         ...(command.context ? { context: command.context } : {}),

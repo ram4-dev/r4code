@@ -13249,6 +13249,45 @@ it.layer(layerMemberQueueTest)("a member's queued message", (it) => {
     }),
   );
 
+  it.effect("is the owner's once the owner rewrites a removed member's queued message", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("owner-edit-thread");
+      const { orchestrator, send, demote } = yield* setUpMemberThread(threadId);
+      yield* send("active", "defer_start");
+      yield* send("ana-queued", "queue_after_active", "ana");
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make(`${threadId}:stop`),
+        threadId,
+      });
+      yield* demote;
+      const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.status === "queued",
+      )!;
+      yield* orchestrator.dispatch({
+        type: "queued-run.edit",
+        commandId: CommandId.make(`${threadId}:edit`),
+        threadId,
+        runId: queued.id,
+        text: "The owner's words",
+      });
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make(`${threadId}:resume`),
+        threadId,
+      });
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        after.runs.map((run) => `${run.status}:${run.requestedByMemberId ?? "owner"}`),
+        ["interrupted:owner", "starting:owner"],
+      );
+      assert.isUndefined(
+        after.messages.find((message) => message.id === queued.userMessageId)?.requestedByMemberId,
+      );
+    }),
+  );
+
   // The provider start refuses a run whose member lost the project; see SteeringCompletion.
   const assertContinuationIsMembers = Effect.fn(function* (
     threadId: ThreadId,

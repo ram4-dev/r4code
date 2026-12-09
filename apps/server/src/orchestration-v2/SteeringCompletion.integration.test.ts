@@ -32,7 +32,6 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -48,7 +47,7 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
+import { revocableEditor } from "./testkit/memberGrants.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
@@ -2121,31 +2120,6 @@ it.effect("queues a limited caller's steer into a turn that is not running yet",
     }).pipe(Effect.provide(layer));
   }),
 );
-
-// Grants a test can revoke between a member's dispatch and the provider start.
-const revocableEditor = (projectId: ProjectId) => {
-  const members = new Map<string, ProjectMemberGrants.MemberEntry>([
-    [
-      "ana",
-      {
-        name: "Ana",
-        createdAt: "2026-01-01T00:00:00.000Z",
-        roles: new Map([[projectId, "editor"]]),
-      },
-    ],
-  ]);
-  return {
-    revoke: Effect.sync(() => void members.delete("ana")),
-    layer: Layer.succeed(ProjectMemberGrants.ProjectMemberGrants, {
-      member: (memberId) => Effect.sync(() => Option.fromNullishOr(members.get(memberId))),
-      members: () => Effect.sync(() => new Map(members)),
-      isSharedProject: (id) =>
-        Effect.sync(() => [...members.values()].some((member) => member.roles.has(id))),
-      awaitChange: () => Effect.never,
-      write: () => Effect.void,
-    }),
-  };
-};
 
 const startTurn = Effect.fn(function* (name: string, text: string, memberId?: string) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;

@@ -1045,7 +1045,10 @@ function preserveRunRecordedFields(
     ...(next.explicitQueue === undefined && current.explicitQueue !== undefined
       ? { explicitQueue: current.explicitQueue }
       : {}),
-    ...(next.requestedByMemberId === undefined && current.requestedByMemberId !== undefined
+    // An edit of a queued run says whose words it now holds, so there the write decides.
+    ...(next.requestedByMemberId === undefined &&
+    current.requestedByMemberId !== undefined &&
+    !(current.status === "queued" && next.status === "queued")
       ? { requestedByMemberId: current.requestedByMemberId }
       : {}),
     // Only a submission sets the output; a lifecycle write carries it as it was when read.
@@ -2549,6 +2552,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ELSE ${payload}
       END
     `;
+    const keepRecordedRunMember = (payload: Statement.Fragment) => sql`
+      CASE
+        WHEN excluded.status = 'queued' AND orchestration_v2_projection_runs.status = 'queued'
+        THEN ${payload}
+        ELSE ${keepRecordedRunField(payload, "$.requestedByMemberId")}
+      END
+    `;
     // Only a submission sets the output; a lifecycle write carries it as it was when read.
     const keepRecordedRunOutput = (payload: Statement.Fragment) => sql`
       CASE
@@ -2795,7 +2805,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 requested_at = excluded.requested_at,
                 completed_at = excluded.completed_at,
                 payload_json = ${keepRecordedRunOutput(
-                  keepRecordedRunField(
+                  keepRecordedRunMember(
                     keepRecordedRunField(
                       keepRecordedRunField(
                         keepRecordedRunField(sql`excluded.payload_json`, "$.delegatedCompletion"),
@@ -2803,7 +2813,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       ),
                       "$.explicitQueue",
                     ),
-                    "$.requestedByMemberId",
                   ),
                 )}
             `;

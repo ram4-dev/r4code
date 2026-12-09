@@ -90,6 +90,11 @@ import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
+  withheldMemberMessages,
+  withheldMemberMessagesIn,
+  withoutWithheldMessages,
+} from "./withheldMemberWords.ts";
+import {
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
   stoppedRunIdsOnProviderThread,
@@ -902,6 +907,28 @@ export const layer: Layer.Layer<
         });
         return;
       }
+      const withheldMessages = yield* Effect.cached(
+        withheldMemberMessages(memberGrants, projectionStore, projection),
+      );
+      // Handoffs can carry history from a fork's source threads, so each one is checked too.
+      const withheldItemIds = Effect.fn("ProviderTurnStartService.withheldItemIds")(function* (
+        handoffs: ReadonlyArray<OrchestrationV2ContextHandoff>,
+      ) {
+        const sourceThreadIds = handoffs
+          .flatMap((handoff) => handoff.history?.messages ?? [])
+          .filter(
+            (historical) =>
+              historical.kind === "user_message" && historical.threadId !== projection.thread.id,
+          )
+          .map((historical) => historical.threadId);
+        const withheld = [
+          ...(yield* withheldMessages),
+          ...(yield* withheldMemberMessagesIn(memberGrants, projectionStore, sourceThreadIds)),
+        ];
+        return new Set<string>(
+          withheld.map((messageId) => idAllocator.derive.userTurnItem({ messageId })),
+        );
+      });
       if (
         expandAssistantCitationsForProvider(providerMessage.text).length >
         PROVIDER_SEND_TURN_MAX_INPUT_CHARS
@@ -1659,9 +1686,10 @@ export const layer: Layer.Layer<
           const missedHistory =
             missedRunIds.size === 0
               ? []
-              : (yield* projectionStore.getTurnStartHistory(input.threadId, [
-                  ...missedRunIds,
-                ])).filter((item) => item.runId !== null && missedRunIds.has(item.runId));
+              : withoutWithheldMessages(
+                  yield* projectionStore.getTurnStartHistory(input.threadId, [...missedRunIds]),
+                  yield* withheldMessages,
+                ).filter((item) => item.runId !== null && missedRunIds.has(item.runId));
           const missedItems = missedHistory.filter(
             (item) => !coveredItemIds.has(item.id) && historicalMessage(item) !== null,
           );
@@ -2196,12 +2224,14 @@ export const layer: Layer.Layer<
           context.budget = yield* Effect.cached(context.budget);
           resumedHandoffContext = context;
           resumedRetryHandoff = yield* prepareRetryHandoff(context);
+          const resumedHandoffs = [...handoffs, ...resumedRetryHandoff.handoffs];
           const fits = yield* deliverContextHandoffs({
-            handoffs: [...handoffs, ...resumedRetryHandoff.handoffs],
+            handoffs: resumedHandoffs,
             providerThread: { ...resumed.success, id: providerThread.id },
             budget: context.budget,
             deferInline: slashCommand,
             alreadyDeliveredItemIds: context.deliveredItemIds,
+            withheldItemIds: yield* withheldItemIds(resumedHandoffs),
             persist: () => Effect.void,
           }).pipe(
             Effect.as(true),
@@ -2211,11 +2241,13 @@ export const layer: Layer.Layer<
           const freshThread = { ...resumed.success, nativeThreadRef: null };
           const freshContext = handoffContextForThread(freshThread);
           const { handoff } = yield* recoveryHandoff;
+          const recoveryHandoffs = withRecoveryHandoff(handoff);
           const fitsFresh = yield* deliverContextHandoffs({
-            handoffs: withRecoveryHandoff(handoff),
+            handoffs: recoveryHandoffs,
             providerThread: freshThread,
             budget: freshContext.budget,
             alreadyDeliveredItemIds: freshContext.deliveredItemIds,
+            withheldItemIds: yield* withheldItemIds(recoveryHandoffs),
             persist: () => Effect.void,
           }).pipe(
             Effect.as(true),
@@ -2568,12 +2600,14 @@ export const layer: Layer.Layer<
         function* (turnInput: Parameters<typeof session.startTurn>[0], compact = false) {
           const { providerThread: targetThread, retryHandoff } = deliveryTarget;
           const retryHandoffIds = new Set(retryHandoff.handoffs.map((handoff) => handoff.id));
+          const deliveredHandoffs = [...effectiveHandoffs, ...retryHandoff.handoffs];
           const delivery = yield* deliverContextHandoffs({
-            handoffs: [...effectiveHandoffs, ...retryHandoff.handoffs],
+            handoffs: deliveredHandoffs,
             deferInline: compact || slashCommand,
             providerThread: targetThread,
             budget: deliveryTarget.budget,
             alreadyDeliveredItemIds: deliveryTarget.deliveredItemIds,
+            withheldItemIds: yield* withheldItemIds(deliveredHandoffs),
             ...(session.injectHistory === undefined
               ? {}
               : {

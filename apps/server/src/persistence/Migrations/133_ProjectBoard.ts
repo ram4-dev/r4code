@@ -25,12 +25,11 @@ export default Effect.gen(function* () {
       recipient_id TEXT NOT NULL,
       recipient_name TEXT NOT NULL,
       ordinal INTEGER NOT NULL,
-      status TEXT NOT NULL CHECK (status IN ('notified', 'pending', 'woken', 'held', 'refused')),
+      status TEXT NOT NULL CHECK (status IN ('notified', 'pending', 'woken', 'held', 'refused', 'failed')),
       PRIMARY KEY (post_id, recipient_id)
     ) WITHOUT ROWID
   `;
   yield* sql`
-    CREATE INDEX project_board_deliveries_recipient_idx
-    ON project_board_deliveries(recipient_id, status)
+    CREATE INDEX project_board_deliveries_status_idx ON project_board_deliveries(status)
   `;
 });

@@ -155,13 +155,20 @@ function BoardFeedView(props: {
   const post = useAtomCommand(projectBoardEnvironment.post, { reportFailure: false });
   const readOlder = useAtomCommand(projectBoardEnvironment.readOlder, { reportFailure: false });
   const connected = useConnectedEnvironmentIds().includes(props.environmentId);
-  const [older, setOlder] = useState<{ posts: ReadonlyArray<BoardPost>; hasOlder: boolean }>({
-    posts: [],
-    hasOlder: true,
-  });
+  const [loadedOlder, setOlder] = useState<{
+    posts: ReadonlyArray<BoardPost>;
+    hasOlder: boolean;
+    /** The live feed's first post when these were loaded; a resubscribed feed starts elsewhere. */
+    anchor: number | undefined;
+  }>({ posts: [], hasOlder: true, anchor: undefined });
   const [outbox, setOutbox] = useState<ReadonlyArray<BoardOutboxEntry & { error?: string }>>([]);
 
   const livePosts = feed.data?.posts ?? [];
+  const liveFirst = livePosts[0]?.sequence;
+  const older =
+    loadedOlder.anchor === liveFirst
+      ? loadedOlder
+      : { posts: [], hasOlder: true, anchor: liveFirst };
   const posts = [
     ...older.posts.filter((p) => !livePosts.some((l) => l.postId === p.postId)),
     ...livePosts,
@@ -206,10 +213,11 @@ function BoardFeedView(props: {
       input: { projectId: props.projectId, beforeSequence: first.sequence },
     });
     if (result._tag === "Success") {
-      setOlder((current) => ({
-        posts: [...result.value.posts, ...current.posts],
+      setOlder({
+        posts: [...result.value.posts, ...older.posts],
         hasOlder: result.value.hasOlder,
-      }));
+        anchor: liveFirst,
+      });
     }
   };
 
@@ -300,6 +308,8 @@ function BoardPostRow(props: { readonly post: BoardPost }) {
         return gt({ context: "board mention held by the agent reply limit" })`held: reply limit`;
       case "refused":
         return gt({ context: "board mention that could not wake an agent" })`not woken`;
+      case "failed":
+        return gt({ context: "board mention whose wake kept failing" })`couldn't wake`;
     }
   };
   const { post } = props;

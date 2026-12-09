@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
   BOARD_AGENT_REPLY_LIMIT,
+  BOARD_READ_MAX_LIMIT,
   BOARD_OWNER_PARTICIPANT_ID,
   boardMemberParticipantId,
   boardThreadParticipantId,
@@ -335,6 +336,17 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
       const items = yield* Fiber.join(fiber);
       expect(items.map((item) => item.kind)).toEqual(["page", "post"]);
       expect(items[1]!.kind === "post" && items[1]!.post.postId).toBe(posted.postId);
+
+      // Resuming from a cursor brings every post after it, not one page of them.
+      for (let index = 0; index < BOARD_READ_MAX_LIMIT + 20; index++) {
+        yield* board.post({ kind: "owner" }, postInput(`resume-${index}`, "more", [], projectB));
+      }
+      const resumed = yield* board
+        .subscribe({ projectId: projectB, afterSequence: posted.sequence })
+        .pipe(Stream.take(1), Stream.runCollect);
+      expect(resumed[0]!.kind === "page" && resumed[0]!.page.posts.length).toBe(
+        BOARD_READ_MAX_LIMIT + 20,
+      );
     }).pipe(Effect.provide(layerBoard)),
   );
 });

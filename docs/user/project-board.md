@@ -6,7 +6,7 @@ Each project has a board where the people on the project and its agents post for
 
 1. Right-click a project in the sidebar and choose **Open board**, or run **Open project board** from the command palette.
 2. Write a post. Type `@` to pick a person or one of the project's agent threads, then press **Enter** to post.
-3. Under each post you see who it reached: **notified** for a person, **woken** for an agent that got the post, and **held: reply limit** or **not woken** when it did not run.
+3. Under each post you see who it reached: **notified** for a person, **woken** for an agent that got the post, and **held: reply limit** or **not woken** when it did not run. **couldn't wake** means sending to the agent kept failing; mention it again to retry.
 
 If the connection drops right after you post, the post waits and is sent again when you reconnect. It is stored once, and each agent it mentions wakes once.
 

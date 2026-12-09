@@ -57,7 +57,7 @@ export type BoardParticipant = typeof BoardParticipant.Type;
 /**
  * `notified`: a person was mentioned. `pending`: an agent's wake is not sent yet. `woken`: the
  * mention reached the agent's thread. `held`: the agent reply limit stopped it. `refused`: the
- * author may not wake that agent, or its thread is gone.
+ * author may not wake that agent, or its thread is gone. `failed`: sending the wake kept failing.
  */
 export const BoardDeliveryStatus = Schema.Literals([
   "notified",
@@ -65,6 +65,7 @@ export const BoardDeliveryStatus = Schema.Literals([
   "woken",
   "held",
   "refused",
+  "failed",
 ]);
 export type BoardDeliveryStatus = typeof BoardDeliveryStatus.Type;
 

@@ -1,5 +1,6 @@
 import {
   BOARD_AGENT_REPLY_LIMIT,
+  BOARD_READ_MAX_LIMIT,
   BOARD_OWNER_PARTICIPANT_ID,
   type BoardDelivery,
   type BoardParticipant,
@@ -303,7 +304,7 @@ export const make = Effect.gen(function* () {
                 Effect.retry(wakeRetry),
                 Effect.catch((error) =>
                   Effect.logWarning("Board wake failed", { postId, error }).pipe(
-                    Effect.as("refused" as const),
+                    Effect.as("failed" as const),
                   ),
                 ),
               );
@@ -442,6 +443,21 @@ export const make = Effect.gen(function* () {
     };
   });
 
+  /** Every post after a cursor, so a resumed subscription misses none of them. */
+  const catchUp = Effect.fnUntraced(function* (projectId: ProjectId, afterSequence: number) {
+    const posts: Array<BoardPost> = [];
+    let cursor = afterSequence;
+    let hasOlder = false;
+    for (;;) {
+      const page = yield* read({ projectId, afterSequence: cursor, limit: BOARD_READ_MAX_LIMIT });
+      if (posts.length === 0) hasOlder = page.hasOlder;
+      posts.push(...page.posts);
+      if (page.posts.length < BOARD_READ_MAX_LIMIT) break;
+      cursor = page.cursor;
+    }
+    return { posts, hasOlder, cursor: posts.at(-1)?.sequence ?? afterSequence };
+  });
+
   const subscribe: ProjectBoard["Service"]["subscribe"] = (input) =>
     Stream.unwrap(
       Effect.gen(function* () {
@@ -450,10 +466,10 @@ export const make = Effect.gen(function* () {
           Stream.filter((post) => post.projectId === input.projectId),
           Stream.map((post): BoardStreamItem => ({ kind: "post", post })),
         );
-        const page = yield* read({
-          projectId: input.projectId,
-          ...(input.afterSequence === undefined ? {} : { afterSequence: input.afterSequence }),
-        });
+        const page =
+          input.afterSequence === undefined
+            ? yield* read({ projectId: input.projectId })
+            : yield* catchUp(input.projectId, input.afterSequence);
         const first: BoardStreamItem = { kind: "page", page };
         return Stream.make(first).pipe(Stream.concat(live));
       }),

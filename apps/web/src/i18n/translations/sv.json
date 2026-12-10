@@ -10426,6 +10426,17 @@
       "v": "v"
     }
   ],
+  "7dce180dba4a112a": [
+    "OpenAI talar och ",
+    ["agentName"],
+    " gör jobbet. Ljudet debiteras den här miljöns OpenAI-nyckel."
+  ],
+  "61161b96667ac337": [
+    ["agentName"],
+    " talar och gör jobbet. Ljudet debiteras ",
+    ["agentName"],
+    "-kontot."
+  ],
   "439b403e3850c061": "Ring agenten",
   "2ec7e17a777c5a9a": "Ett samtal pågår redan i en annan tråd.",
   "fa081cfca6657e83": "Slå på ljudet",
@@ -10442,14 +10453,28 @@
   "b94a6e65c38e98b7": "Anslutningen bröts.",
   "d91895c830d03011": "Samtalet avslutades medan du var offline.",
   "a3f4867d43d26af2": "Du förlorade åtkomsten till den här tråden.",
+  "891b3ab097c5296e": "Tråden har tagits bort.",
+  "e71d995eff526aeb": "Lägg till en OpenAI-nyckel under Inställningar → Röst för att ringa den här agenten.",
   "81835583a2014b31": "Agenten avslutade samtalet.",
   "878bfea6119510fa": "Samtalet kunde inte kopplas upp.",
+  "ff1728d6a7065373": "Arbetar",
+  "9c0a8129eb2c5961": "Behöver ditt godkännande",
+  "2c8214dc8de70f73": "Resultatet bekräftat",
+  "f50f0edce093026b": "Uppgiften misslyckades",
+  "11e66104037836f2": "Uppgiften stoppades",
   "4f0d04f9eef08d58": "Samtalet avslutades",
   "15faa4baa6e49919": "Ingen åtkomst",
   "3723ff2473893ab3": "Ring igen",
   "c404674ac931b4cd": "Ansluter…",
   "b4c83e29c727f3a2": "I samtal",
   "43b6273a36bbbd78": "Återansluter…",
+  "e87356e765682ca4": [
+    "OpenAI → ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "6cfcdea92cfd773f": "Versionshantering",
   "913eaa8bec3d6292": "Tryck på blanksteg eller Retur för att plocka upp ett block. Flytta det med piltangenterna, släpp det med blanksteg eller Retur och avbryt med Escape.",
   "aef65e1ba59f67a4": [["item"], " har plockats upp."],

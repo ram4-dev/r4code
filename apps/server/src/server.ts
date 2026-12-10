@@ -49,6 +49,7 @@ import { fixPath } from "./os-jank.ts";
 import * as ProjectMemberGrants from "./auth/ProjectMemberGrants.ts";
 import * as ProjectMembers from "./auth/ProjectMembers.ts";
 import * as ProjectBoard from "./board/ProjectBoard.ts";
+import * as OpenAiRealtimeVoice from "./threadCall/OpenAiRealtimeVoice.ts";
 import * as ThreadCallService from "./threadCall/ThreadCallService.ts";
 import * as Ws from "./ws.ts";
 import * as AgentScopeLive from "./process/agentScope.ts";
@@ -1002,7 +1003,10 @@ const layerMakeRoutes = Layer.mergeAll(
     Layer.mergeAll(
       ProjectMembers.layerAdmin,
       ProjectBoard.layer,
-      ThreadCallService.layer.pipe(Layer.provide(RuntimeLayer.layerRuntimePolicyProvided)),
+      ThreadCallService.layer.pipe(
+        Layer.provide(RuntimeLayer.layerRuntimePolicyProvided),
+        Layer.provide(OpenAiRealtimeVoice.layer),
+      ),
     ),
   ),
   // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.

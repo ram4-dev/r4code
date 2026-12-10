@@ -10538,6 +10538,17 @@
       "v": "v"
     }
   ],
+  "7dce180dba4a112a": [
+    "OpenAI parle et ",
+    ["agentName"],
+    " fait le travail. L’audio est facturé à la clé OpenAI de cet environnement."
+  ],
+  "61161b96667ac337": [
+    ["agentName"],
+    " parle et fait le travail. L’audio est facturé à son compte ",
+    ["agentName"],
+    "."
+  ],
   "439b403e3850c061": "Appeler l'agent",
   "2ec7e17a777c5a9a": "Un appel est déjà en cours dans un autre fil.",
   "fa081cfca6657e83": "Réactiver le micro",
@@ -10554,14 +10565,28 @@
   "b94a6e65c38e98b7": "La connexion a été coupée.",
   "d91895c830d03011": "L'appel s'est terminé pendant que vous étiez hors ligne.",
   "a3f4867d43d26af2": "Vous avez perdu l'accès à ce fil.",
+  "891b3ab097c5296e": "Le fil a été supprimé.",
+  "e71d995eff526aeb": "Ajoutez une clé OpenAI dans Réglages → Voix pour appeler cet agent.",
   "81835583a2014b31": "L'agent a mis fin à l'appel.",
   "878bfea6119510fa": "L'appel n'a pas pu être établi.",
+  "ff1728d6a7065373": "En cours",
+  "9c0a8129eb2c5961": "Attend votre approbation",
+  "2c8214dc8de70f73": "Résultat confirmé",
+  "f50f0edce093026b": "Tâche échouée",
+  "11e66104037836f2": "Tâche arrêtée",
   "4f0d04f9eef08d58": "Appel terminé",
   "15faa4baa6e49919": "Aucun accès",
   "3723ff2473893ab3": "Rappeler",
   "c404674ac931b4cd": "Connexion…",
   "b4c83e29c727f3a2": "En appel",
   "43b6273a36bbbd78": "Reconnexion…",
+  "e87356e765682ca4": [
+    "OpenAI → ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "6cfcdea92cfd773f": "Gestion de versions",
   "913eaa8bec3d6292": "Pour saisir un bloc, appuie sur Espace ou Entrée. Déplace-le avec les flèches, dépose-le avec Espace ou Entrée, et annule avec Échap.",
   "aef65e1ba59f67a4": [["item"], " saisi."],

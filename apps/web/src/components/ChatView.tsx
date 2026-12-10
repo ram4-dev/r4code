@@ -91,7 +91,9 @@ import {
   ProviderInstanceId,
   type ServerProvider,
   type ScopedThreadRef,
+  type ThreadCallVoice,
   type ThreadId,
+  PROVIDER_DISPLAY_NAMES,
   ProviderInteractionMode,
   resolveIdleCompaction,
   RuntimeMode,
@@ -1601,6 +1603,13 @@ export default function ChatView(props: ChatViewProps) {
   });
   const selectedProvider = selectedProviderEntry?.driverKind ?? requestedDriverKind;
   const activeProviderInstanceId = selectedProviderEntry?.instanceId ?? null;
+  // Codex talks for itself; any other agent borrows OpenAI's voice on this environment's key.
+  const callVoice: ThreadCallVoice | null =
+    selectedProvider === "codex"
+      ? "agent"
+      : serverConfig?.settings?.cloudSpeechCredentials?.openai
+        ? "openai"
+        : null;
   const activeProviderStatus = selectedProviderEntry?.snapshot ?? null;
   const activeUsageModel =
     [
@@ -3867,7 +3876,12 @@ export default function ChatView(props: ChatViewProps) {
                 ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
                 : {})}
               {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
-              callable={selectedProvider === "codex"}
+              callVoice={callVoice}
+              callAgentName={
+                selectedProviderEntry?.displayName ??
+                PROVIDER_DISPLAY_NAMES[selectedProvider] ??
+                selectedProvider
+              }
             />
           </header>
         )}

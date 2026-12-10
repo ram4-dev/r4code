@@ -10573,6 +10573,17 @@
       "v": "v"
     }
   ],
+  "7dce180dba4a112a": [
+    "OpenAI spricht und ",
+    ["agentName"],
+    " erledigt die Arbeit. Das Audio wird über den OpenAI-Schlüssel dieser Umgebung abgerechnet."
+  ],
+  "61161b96667ac337": [
+    ["agentName"],
+    " spricht und erledigt die Arbeit. Das Audio wird über das ",
+    ["agentName"],
+    "-Konto abgerechnet."
+  ],
   "439b403e3850c061": "Agent anrufen",
   "2ec7e17a777c5a9a": "In einem anderen Thread läuft bereits ein Anruf.",
   "fa081cfca6657e83": "Stummschaltung aufheben",
@@ -10589,14 +10600,28 @@
   "b94a6e65c38e98b7": "Die Verbindung wurde unterbrochen.",
   "d91895c830d03011": "Der Anruf endete, während du offline warst.",
   "a3f4867d43d26af2": "Du hast den Zugriff auf diesen Thread verloren.",
+  "891b3ab097c5296e": "Der Thread wurde gelöscht.",
+  "e71d995eff526aeb": "Füge unter Einstellungen → Sprache einen OpenAI-Schlüssel hinzu, um diesen Agenten anzurufen.",
   "81835583a2014b31": "Der Agent hat den Anruf beendet.",
   "878bfea6119510fa": "Der Anruf konnte nicht verbunden werden.",
+  "ff1728d6a7065373": "Arbeitet",
+  "9c0a8129eb2c5961": "Braucht deine Freigabe",
+  "2c8214dc8de70f73": "Ergebnis bestätigt",
+  "f50f0edce093026b": "Aufgabe fehlgeschlagen",
+  "11e66104037836f2": "Aufgabe gestoppt",
   "4f0d04f9eef08d58": "Anruf beendet",
   "15faa4baa6e49919": "Kein Zugriff",
   "3723ff2473893ab3": "Erneut anrufen",
   "c404674ac931b4cd": "Verbinden…",
   "b4c83e29c727f3a2": "Im Anruf",
   "43b6273a36bbbd78": "Verbindung wird wiederhergestellt…",
+  "e87356e765682ca4": [
+    "OpenAI → ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "6cfcdea92cfd773f": "Versionskontrolle",
   "913eaa8bec3d6292": "Drücke Leertaste oder Eingabe, um einen Block aufzunehmen. Verschiebe ihn mit den Pfeiltasten, lege ihn mit Leertaste oder Eingabe ab und brich mit Escape ab.",
   "aef65e1ba59f67a4": [["item"], " aufgenommen."],

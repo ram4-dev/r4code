@@ -10461,6 +10461,17 @@
       "v": "v"
     }
   ],
+  "7dce180dba4a112a": [
+    "OpenAI habla y ",
+    ["agentName"],
+    " hace el trabajo. El audio se cobra a la clave de OpenAI de este entorno."
+  ],
+  "61161b96667ac337": [
+    ["agentName"],
+    " habla y hace el trabajo. El audio se cobra a su cuenta de ",
+    ["agentName"],
+    "."
+  ],
   "439b403e3850c061": "Llamar al agente",
   "2ec7e17a777c5a9a": "Ya hay una llamada en curso en otro hilo.",
   "fa081cfca6657e83": "Activar micrófono",
@@ -10477,14 +10488,28 @@
   "b94a6e65c38e98b7": "Se cortó la conexión.",
   "d91895c830d03011": "La llamada terminó mientras estabas sin conexión.",
   "a3f4867d43d26af2": "Perdiste el acceso a este hilo.",
+  "891b3ab097c5296e": "Se eliminó el hilo.",
+  "e71d995eff526aeb": "Agrega una clave de OpenAI en Configuración → Voz para llamar a este agente.",
   "81835583a2014b31": "El agente terminó la llamada.",
   "878bfea6119510fa": "No se pudo conectar la llamada.",
+  "ff1728d6a7065373": "Trabajando",
+  "9c0a8129eb2c5961": "Necesita tu aprobación",
+  "2c8214dc8de70f73": "Resultado confirmado",
+  "f50f0edce093026b": "La tarea falló",
+  "11e66104037836f2": "La tarea se detuvo",
   "4f0d04f9eef08d58": "Llamada terminada",
   "15faa4baa6e49919": "Sin acceso",
   "3723ff2473893ab3": "Volver a llamar",
   "c404674ac931b4cd": "Conectando…",
   "b4c83e29c727f3a2": "En llamada",
   "43b6273a36bbbd78": "Reconectando…",
+  "e87356e765682ca4": [
+    "OpenAI → ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "6cfcdea92cfd773f": "Control de versiones",
   "913eaa8bec3d6292": "Para tomar un bloque, pulsa Espacio o Intro. Muévelo con las flechas, suéltalo con Espacio o Intro y cancela con Escape.",
   "aef65e1ba59f67a4": [["item"], " seleccionado."],

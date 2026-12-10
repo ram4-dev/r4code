@@ -18,7 +18,9 @@ import {
   MessageId,
   type ProjectId,
   ProjectBoardError,
+  type ProjectBotId,
   type ThreadId,
+  boardBotParticipantId,
   boardHandleBase,
   boardMemberParticipantId,
   boardThreadParticipantId,
@@ -40,6 +42,8 @@ import {
   memberRoleAllows,
   ProjectMemberGrants,
 } from "../auth/ProjectMemberGrants.ts";
+import { ProjectBotRegistry } from "../bots/ProjectBotRegistry.ts";
+import { ProjectBots } from "../bots/ProjectBots.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as Repository from "../persistence/ProjectBoard.ts";
@@ -135,6 +139,8 @@ export const make = Effect.gen(function* () {
   const projects = yield* ProjectStore.ProjectStoreV2;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const grants = yield* Effect.serviceOption(ProjectMemberGrants);
+  const botRegistry = yield* ProjectBotRegistry;
+  const bots = yield* ProjectBots;
   const random = yield* SecureRandom.SecureRandom;
   const changes = yield* PubSub.unbounded<BoardPost>();
   /** Posts being delivered; a second deliver of one waits for the first instead of waking twice. */
@@ -165,9 +171,20 @@ export const make = Effect.gen(function* () {
             },
           ];
     });
-    const agents = (yield* threads
+    const projectBots = (yield* botRegistry.projectBots(projectId))
+      .filter((bot) => bot.status !== "archived")
+      .map((bot) => ({
+        id: boardBotParticipantId(bot.botId),
+        kind: "bot" as const,
+        name: bot.name,
+      }));
+    const threadList = yield* threads
       .listProjectThreads({ projectId, includeSubagents: false })
-      .pipe(Effect.mapError(failed)))
+      .pipe(Effect.mapError(failed));
+    // A bot's runs speak as the bot, so its threads are not participants of their own.
+    const agents = (yield* Effect.filter(threadList, (thread) =>
+      Effect.map(botRegistry.isBotThread(thread.id), (owned) => !owned),
+    ))
       .toSorted((left, right) => left.id.localeCompare(right.id))
       .map((thread) => ({
         id: boardThreadParticipantId(thread.id),
@@ -177,6 +194,7 @@ export const make = Effect.gen(function* () {
     return withUniqueHandles([
       { id: BOARD_OWNER_PARTICIPANT_ID, kind: "person", name: OWNER_NAME, role: "owner" },
       ...people,
+      ...projectBots,
       ...agents,
     ]);
   });
@@ -228,6 +246,18 @@ export const make = Effect.gen(function* () {
       case "agent": {
         const shell = yield* threads.getThreadShell(author.threadId).pipe(Effect.mapError(failed));
         if (shell === null) return yield* new ProjectBoardError({ reason: "unknown_participant" });
+        const bot = yield* botRegistry.botForThread(author.threadId);
+        // A bot's run posts as the bot, and only on its own project's board.
+        if (Option.isSome(bot)) {
+          if (bot.value.projectId !== projectId || shell.projectId !== projectId) {
+            return yield* new ProjectBoardError({ reason: "unknown_participant" });
+          }
+          return {
+            id: boardBotParticipantId(bot.value.botId),
+            name: bot.value.name,
+            mayWake: true,
+          };
+        }
         return { id: boardThreadParticipantId(author.threadId), name: shell.title, mayWake: true };
       }
     }
@@ -242,6 +272,24 @@ export const make = Effect.gen(function* () {
     projectTitle: string,
   ) {
     const ref = parseBoardParticipantId(recipient);
+    if (ref?.kind === "bot") {
+      const memberId = post.requestedByMemberId ?? undefined;
+      if (!(yield* memberMayRunProject(grants, memberId, post.projectId)))
+        return "refused" as const;
+      const author = parseBoardParticipantId(post.author);
+      return yield* bots
+        .invoke({
+          botId: ref.botId as ProjectBotId,
+          projectId: post.projectId,
+          postId: post.postId,
+          invokedBy: { id: post.author, name: post.authorName },
+          requestedByMemberId: post.requestedByMemberId,
+          createdBy: author?.kind === "agent" || author?.kind === "bot" ? "agent" : "user",
+          hop: post.hop,
+          text: post.text,
+        })
+        .pipe(Effect.mapError(failed));
+    }
     if (ref?.kind !== "agent") return "refused" as const;
     const shell = yield* threads.getThreadShell(ref.threadId);
     if (
@@ -342,14 +390,17 @@ export const make = Effect.gen(function* () {
     const requestedByMemberId = run.requestedByMemberId ?? null;
     const wokenBy = wakePostId(run.userMessageId, threadId);
     const post = wokenBy === undefined ? Option.none() : yield* repository.get(wokenBy);
+    const bot = yield* botRegistry.botForThread(threadId);
+    const recipient = Option.match(bot, {
+      onNone: () => boardThreadParticipantId(threadId),
+      onSome: (owner) => boardBotParticipantId(owner.botId),
+    });
     const continues = Option.filter(
       post,
       (waking) =>
         waking.projectId === shell.projectId &&
         waking.requestedByMemberId === requestedByMemberId &&
-        waking.deliveries.some(
-          (delivery) => delivery.recipient === boardThreadParticipantId(threadId),
-        ),
+        waking.deliveries.some((delivery) => delivery.recipient === recipient),
     );
     return {
       hop: Option.match(continues, { onNone: () => 0, onSome: (waking) => waking.hop + 1 }),

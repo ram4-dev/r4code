@@ -56,6 +56,7 @@ import {
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { botCredentialGrant, ProjectBotRegistry } from "../bots/ProjectBotRegistry.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   EMPTY_MCP_PROVIDER_SESSION_TOOLS,
@@ -505,23 +506,26 @@ export const layerWithOptions = (
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
+      const botRegistry = yield* Effect.serviceOption(ProjectBotRegistry);
       const withEnvironmentReferences = Effect.fn(
         "ProviderSessionManagerV2.withEnvironmentReferences",
       )(function* (threadId: ThreadId, tools: McpProviderSessionTools) {
         const names = environmentReferenceNames(tools.servers);
         if (names.length === 0) return tools;
+        // A bot's run resolves only the credentials its bot names; every other one reads as unset.
+        const granted = yield* botCredentialGrant(botRegistry, threadId);
+        const allowed = (name: string) => granted === undefined || granted.has(name);
         const environment = yield* HostProcess.Environment;
         // Read each time, so a token rotated in the shell profile reaches the next session.
-        const unset = names.filter((name) => environment[name] === undefined);
+        const unset = names.filter((name) => allowed(name) && environment[name] === undefined);
         const shell: Partial<Record<string, string>> =
           unset.length === 0 || Option.isNone(spawner)
             ? {}
             : yield* readLoginShellVariables(unset).pipe(
                 Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner.value),
               );
-        const expanded = expandEnvironmentReferences(
-          tools.servers,
-          (name) => environment[name] ?? shell[name],
+        const expanded = expandEnvironmentReferences(tools.servers, (name) =>
+          allowed(name) ? (environment[name] ?? shell[name]) : undefined,
         );
         if (expanded.missing.length > 0) {
           yield* Effect.logWarning("Left out MCP servers whose environment variables aren't set.", {

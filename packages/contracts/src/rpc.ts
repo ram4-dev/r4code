@@ -268,6 +268,15 @@ import {
   BoardSubscribeInput,
   ProjectBoardError,
 } from "./projectBoard.ts";
+import {
+  ProjectBotCreateInput,
+  ProjectBotError,
+  ProjectBotResult,
+  ProjectBotSetStatusInput,
+  ProjectBotUpdateInput,
+  ProjectBotsInput,
+  ProjectBotsSnapshot,
+} from "./projectBots.ts";
 import { PullRequestReviewGuideResult } from "./pullRequestReviewGuide.ts";
 import {
   PullRequestActionInput,
@@ -725,6 +734,10 @@ export const WS_METHODS = {
   projectBoardRead: "projectBoard.read",
   projectBoardPost: "projectBoard.post",
   projectBoardParticipants: "projectBoard.participants",
+  projectBotsSubscribe: "projectBots.subscribe",
+  projectBotsCreate: "projectBots.create",
+  projectBotsUpdate: "projectBots.update",
+  projectBotsSetStatus: "projectBots.setStatus",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
 
@@ -2670,6 +2683,31 @@ const WsProjectBoardParticipantsRpc = Rpc.make(WS_METHODS.projectBoardParticipan
   error: Schema.Union([ProjectBoardError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectBotsSubscribeRpc = Rpc.make(WS_METHODS.projectBotsSubscribe, {
+  payload: ProjectBotsInput,
+  success: ProjectBotsSnapshot,
+  error: Schema.Union([ProjectBotError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsProjectBotsCreateRpc = Rpc.make(WS_METHODS.projectBotsCreate, {
+  payload: ProjectBotCreateInput,
+  success: ProjectBotResult,
+  error: Schema.Union([ProjectBotError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectBotsUpdateRpc = Rpc.make(WS_METHODS.projectBotsUpdate, {
+  payload: ProjectBotUpdateInput,
+  success: ProjectBotResult,
+  error: Schema.Union([ProjectBotError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectBotsSetStatusRpc = Rpc.make(WS_METHODS.projectBotsSetStatus, {
+  payload: ProjectBotSetStatusInput,
+  success: ProjectBotResult,
+  error: Schema.Union([ProjectBotError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectMembersListRpc = Rpc.make(WS_METHODS.projectMembersList, {
   payload: Schema.Struct({}),
   success: ProjectMembersListResult,
@@ -2762,6 +2800,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectBoardReadRpc,
   WsProjectBoardPostRpc,
   WsProjectBoardParticipantsRpc,
+  WsProjectBotsSubscribeRpc,
+  WsProjectBotsCreateRpc,
+  WsProjectBotsUpdateRpc,
+  WsProjectBotsSetStatusRpc,
   WsProjectMembersUpsertRpc,
   WsProjectMembersRemoveRpc,
   WsProjectMembersCreatePairingRpc,

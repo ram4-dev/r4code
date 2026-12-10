@@ -111,6 +111,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.projectBoardSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.projectBoardRead]: AuthOrchestrationReadScope,
   [WS_METHODS.projectBoardParticipants]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectBotsSubscribe]: AuthOrchestrationReadScope,
   // Names only, so a client that reads threads can open a linked environment's.
   [WS_METHODS.peerLinksNames]: AuthOrchestrationReadScope,
   // A linked environment's thread is read as this one's own are.

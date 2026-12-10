@@ -107,6 +107,10 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectMembersCreatePairing]: AuthAccessWriteScope,
   // A post can wake the agents it mentions.
   [WS_METHODS.projectBoardPost]: AuthOrchestrationOperateScope,
+  // A bot runs agents on its harness and may resolve host credentials by name.
+  [WS_METHODS.projectBotsCreate]: AuthSettingsWriteScope,
+  [WS_METHODS.projectBotsUpdate]: AuthSettingsWriteScope,
+  [WS_METHODS.projectBotsSetStatus]: AuthSettingsWriteScope,
   [WS_METHODS.peerLinksLink]: AuthAccessWriteScope,
   [WS_METHODS.peerLinksUnlink]: AuthAccessWriteScope,
   // A link lets every agent here reach the other environment: Settings' bar.

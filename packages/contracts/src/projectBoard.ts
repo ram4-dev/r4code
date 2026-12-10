@@ -6,12 +6,12 @@ import { NonNegativeInt, ProjectId, ThreadId, TrimmedNonEmptyString } from "./ba
  * A project's board: posts from people and agents, and who each post reached. One board per
  * project, keyed by the project's id, so renaming or moving the project keeps its channel.
  *
- * A participant is named by one string so a later kind (a native bot) is one more prefix:
- * `owner`, `member:<memberId>` or `thread:<threadId>`.
+ * A participant is named by one string: `owner`, `member:<memberId>`, `thread:<threadId>` or
+ * `bot:<botId>` for a project's native bot.
  */
 export const BoardParticipantId = TrimmedNonEmptyString.check(
   Schema.isMaxLength(200),
-  Schema.isPattern(/^(owner|member:[A-Za-z0-9_-]{1,64}|thread:\S{1,190})$/),
+  Schema.isPattern(/^(owner|member:[A-Za-z0-9_-]{1,64}|thread:\S{1,190}|bot:[A-Za-z0-9_-]{1,64})$/),
 );
 export type BoardParticipantId = typeof BoardParticipantId.Type;
 
@@ -20,11 +20,13 @@ export const boardMemberParticipantId = (memberId: string) =>
   `member:${memberId}` as BoardParticipantId;
 export const boardThreadParticipantId = (threadId: ThreadId) =>
   `thread:${threadId}` as BoardParticipantId;
+export const boardBotParticipantId = (botId: string) => `bot:${botId}` as BoardParticipantId;
 
 export type BoardParticipantRef =
   | { readonly kind: "owner" }
   | { readonly kind: "member"; readonly memberId: string }
-  | { readonly kind: "agent"; readonly threadId: ThreadId };
+  | { readonly kind: "agent"; readonly threadId: ThreadId }
+  | { readonly kind: "bot"; readonly botId: string };
 
 export const parseBoardParticipantId = (id: string): BoardParticipantRef | undefined => {
   if (id === BOARD_OWNER_PARTICIPANT_ID) return { kind: "owner" };
@@ -32,6 +34,7 @@ export const parseBoardParticipantId = (id: string): BoardParticipantRef | undef
   if (id.startsWith("thread:") && id.length > 7) {
     return { kind: "agent", threadId: id.slice(7) as ThreadId };
   }
+  if (id.startsWith("bot:") && id.length > 4) return { kind: "bot", botId: id.slice(4) };
   return undefined;
 };
 
@@ -45,18 +48,18 @@ export const BOARD_AGENT_REPLY_LIMIT = 3;
 
 export const BoardParticipant = Schema.Struct({
   id: BoardParticipantId,
-  kind: Schema.Literals(["person", "agent"]),
+  kind: Schema.Literals(["person", "agent", "bot"]),
   name: TrimmedNonEmptyString,
   /** What follows `@` in a post; unique among the project's participants. */
   handle: TrimmedNonEmptyString,
-  /** A person's role here. Agents have none. */
+  /** A person's role here. Agents and bots have none. */
   role: Schema.optional(Schema.Literals(["owner", "editor", "viewer"])),
 });
 export type BoardParticipant = typeof BoardParticipant.Type;
 
 /**
  * `notified`: a person was mentioned. `pending`: an agent's wake is not sent yet. `woken`: the
- * mention reached the agent's thread. `held`: the agent reply limit stopped it. `refused`: the
+ * mention reached the agent's thread, or the bot's queue. `held`: the agent reply limit stopped it. `refused`: the
  * author may not wake that agent, or its thread is gone. `failed`: sending the wake kept failing.
  */
 export const BoardDeliveryStatus = Schema.Literals([

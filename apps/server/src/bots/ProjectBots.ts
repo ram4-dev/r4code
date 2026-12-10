@@ -1,0 +1,619 @@
+import {
+  BOARD_OWNER_PARTICIPANT_ID,
+  type BoardParticipantId,
+  type BoardPostId,
+  CommandId,
+  MessageId,
+  type OrchestrationV2Actor,
+  type ProjectBot,
+  ProjectBotError,
+  type ProjectBotCreateInput,
+  type ProjectBotEventKind,
+  type ProjectBotId,
+  type ProjectBotRun,
+  type ProjectBotRunId,
+  type ProjectBotRunStatus,
+  type ProjectBotSetStatusInput,
+  type ProjectBotStatus,
+  type ProjectBotUpdateInput,
+  type ProjectBotsSnapshot,
+  type ProjectId,
+  ThreadId,
+  boardBotParticipantId,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+
+import { memberMayRunProject, ProjectMemberGrants } from "../auth/ProjectMemberGrants.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as Repository from "../persistence/ProjectBots.ts";
+import { ProjectBotRegistry } from "./ProjectBotRegistry.ts";
+
+/** Who changes a bot or mentions it, as the board names participants. */
+export interface ProjectBotActor {
+  readonly id: BoardParticipantId;
+  readonly name: string;
+}
+
+export interface ProjectBotInvocation {
+  readonly botId: ProjectBotId;
+  readonly projectId: ProjectId;
+  readonly postId: BoardPostId;
+  readonly invokedBy: ProjectBotActor;
+  readonly requestedByMemberId: string | null;
+  readonly createdBy: OrchestrationV2Actor;
+  readonly hop: number;
+  readonly text: string;
+}
+
+const RECENT_RUNS = 50;
+const RECENT_EVENTS = 100;
+const WAIT_SLICE_MS = 10 * 60_000;
+
+/**
+ * A project's native bots: managing them, queueing the runs their mentions ask for, and starting
+ * each run as a thread the bot owns, no more at once than the bot allows.
+ */
+export class ProjectBots extends Context.Service<
+  ProjectBots,
+  {
+    readonly snapshot: (
+      projectId: ProjectId,
+    ) => Effect.Effect<ProjectBotsSnapshot, ProjectBotError>;
+    readonly subscribe: (
+      projectId: ProjectId,
+    ) => Stream.Stream<ProjectBotsSnapshot, ProjectBotError>;
+    readonly create: (
+      actor: ProjectBotActor,
+      input: ProjectBotCreateInput,
+    ) => Effect.Effect<ProjectBot, ProjectBotError>;
+    readonly update: (
+      actor: ProjectBotActor,
+      input: ProjectBotUpdateInput,
+    ) => Effect.Effect<ProjectBot, ProjectBotError>;
+    readonly setStatus: (
+      actor: ProjectBotActor,
+      input: ProjectBotSetStatusInput,
+    ) => Effect.Effect<ProjectBot, ProjectBotError>;
+    /** Queues the run a mention asks for; a post queues at most one run per bot. */
+    readonly invoke: (
+      invocation: ProjectBotInvocation,
+    ) => Effect.Effect<"woken" | "refused", ProjectBotError>;
+    /** Rewrites the notes of the bot whose run is this thread. */
+    readonly updateNotes: (
+      threadId: ThreadId,
+      notes: string,
+    ) => Effect.Effect<ProjectBot, ProjectBotError>;
+  }
+>()("t3/bots/ProjectBots") {}
+
+const failed = () => new ProjectBotError({ reason: "failed" });
+
+/** Bots are managed by the environment's owner; members only read and mention them. */
+export const OWNER_ACTOR: ProjectBotActor = { id: BOARD_OWNER_PARTICIPANT_ID, name: "Owner" };
+
+const toWireRun = (record: Repository.ProjectBotRunRecord): ProjectBotRun => ({
+  runId: record.runId,
+  botId: record.botId,
+  projectId: record.projectId,
+  threadId: record.threadId,
+  postId: record.postId,
+  invokedBy: record.invokedBy,
+  invokedByName: record.invokedByName,
+  status: record.status,
+  detail: record.detail,
+  queuedAt: DateTime.makeUnsafe(record.queuedAt),
+  startedAt: record.startedAt === null ? null : DateTime.makeUnsafe(record.startedAt),
+  endedAt: record.endedAt === null ? null : DateTime.makeUnsafe(record.endedAt),
+});
+
+const firstLine = (text: string) => {
+  const line =
+    text
+      .split("\n")
+      .find((candidate) => candidate.trim().length > 0)
+      ?.trim() ?? "";
+  return line.length > 60 ? `${line.slice(0, 59)}…` : line;
+};
+
+const runPrompt = (input: {
+  readonly bot: ProjectBot;
+  readonly projectTitle: string;
+  readonly run: Repository.ProjectBotRunRecord;
+}) =>
+  [
+    `You are ${input.bot.name}, a bot of the R4Code project "${input.projectTitle}". ${input.run.invokedByName} mentioned you on the project board${input.run.postId === null ? "" : ` (post ${input.run.postId})`}:`,
+    "",
+    input.run.prompt,
+    "",
+    "Your instructions:",
+    input.bot.instructions.trim().length === 0 ? "(none)" : input.bot.instructions,
+    "",
+    "Your notes, kept across runs:",
+    input.bot.notes.trim().length === 0 ? "(empty)" : input.bot.notes,
+    "",
+    `Answer on the board with t3_board_post (projectId ${input.bot.projectId}). To remember something in later runs, rewrite your notes with t3_bot_notes.`,
+  ].join("\n");
+
+const endedStatus = (status: string): ProjectBotRunStatus =>
+  status === "completed" || status === "failed" || status === "interrupted" ? status : "cancelled";
+
+const statusEvent = (from: ProjectBotStatus, to: ProjectBotStatus): ProjectBotEventKind =>
+  to === "paused"
+    ? "paused"
+    : to === "archived"
+      ? "archived"
+      : from === "archived"
+        ? "restored"
+        : "resumed";
+
+/** @public */
+export const make = Effect.gen(function* () {
+  const registry = yield* ProjectBotRegistry;
+  const repository = yield* Repository.ProjectBotRepository;
+  const projects = yield* ProjectStore.ProjectStoreV2;
+  const launches = yield* ThreadLaunch.ThreadLaunchService;
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const grants = yield* Effect.serviceOption(ProjectMemberGrants);
+  const random = yield* SecureRandom.SecureRandom;
+  const scope = yield* Effect.scope;
+  /** One dispatcher at a time, so two pumps never fill the same free slot. */
+  const pumping = Semaphore.makeUnsafe(1);
+
+  const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
+  const changed = registry.publishChange;
+
+  const projectTitle = Effect.fnUntraced(function* (projectId: ProjectId) {
+    const shell = yield* projects.getShell(projectId).pipe(Effect.mapError(failed));
+    if (Option.isNone(shell)) return yield* new ProjectBotError({ reason: "unknown_project" });
+    return shell.value.title;
+  });
+
+  const projectBot = Effect.fnUntraced(function* (projectId: ProjectId, botId: ProjectBotId) {
+    const bot = yield* registry.bot(botId);
+    if (Option.isNone(bot) || bot.value.projectId !== projectId) {
+      return yield* new ProjectBotError({ reason: "unknown_bot" });
+    }
+    return bot.value;
+  });
+
+  const assertNameFree = Effect.fnUntraced(function* (
+    projectId: ProjectId,
+    name: string,
+    botId?: ProjectBotId,
+  ) {
+    const taken = (yield* registry.projectBots(projectId)).some(
+      (bot) =>
+        bot.botId !== botId &&
+        bot.status !== "archived" &&
+        bot.name.toLowerCase() === name.trim().toLowerCase(),
+    );
+    if (taken) return yield* new ProjectBotError({ reason: "name_taken" });
+  });
+
+  const event = (
+    bot: ProjectBot,
+    kind: ProjectBotEventKind,
+    actor: ProjectBotActor,
+    at: string,
+    extra?: { readonly runId?: ProjectBotRunId; readonly detail?: string | null },
+  ): Repository.NewProjectBotEvent => ({
+    botId: bot.botId,
+    botName: bot.name,
+    projectId: bot.projectId,
+    kind,
+    actor: actor.id,
+    actorName: actor.name,
+    runId: extra?.runId ?? null,
+    detail: extra?.detail ?? null,
+    at,
+  });
+
+  const runActor = (run: Repository.ProjectBotRunRecord): ProjectBotActor => ({
+    id: run.invokedBy,
+    name: run.invokedByName,
+  });
+
+  const snapshot: ProjectBots["Service"]["snapshot"] = Effect.fn("ProjectBots.snapshot")(
+    function* (projectId) {
+      yield* projectTitle(projectId);
+      const bots = yield* registry.projectBots(projectId);
+      const runs = yield* repository
+        .recentRuns(projectId, RECENT_RUNS)
+        .pipe(Effect.mapError(failed));
+      const events = yield* repository
+        .recentEvents(projectId, RECENT_EVENTS)
+        .pipe(Effect.mapError(failed));
+      return {
+        projectId,
+        bots,
+        runs: runs.map(toWireRun),
+        events: events.map((record) => ({ ...record, at: DateTime.makeUnsafe(record.at) })),
+      };
+    },
+  );
+
+  const subscribe: ProjectBots["Service"]["subscribe"] = (projectId) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        // Subscribed before the first snapshot, so a change in between still arrives.
+        const live = Stream.fromSubscription(yield* registry.subscribeChanges()).pipe(
+          Stream.filter((changedProject) => changedProject === projectId),
+          Stream.mapEffect(() => snapshot(projectId)),
+        );
+        return Stream.make(yield* snapshot(projectId)).pipe(Stream.concat(live));
+      }),
+    );
+
+  /** Ends a running run the way its thread's run ended, then fills the freed slot. */
+  const settleRun = Effect.fnUntraced(function* (
+    run: Repository.ProjectBotRunRecord,
+    to: ProjectBotRunStatus,
+    detail: string | null,
+  ) {
+    const bot = yield* registry.bot(run.botId);
+    if (Option.isNone(bot)) return;
+    const at = yield* now;
+    const moved = yield* repository.transitionRun({
+      runId: run.runId,
+      from: "running",
+      to,
+      detail,
+      endedAt: at,
+      event: event(bot.value, "run_ended", runActor(run), at, {
+        runId: run.runId,
+        detail: detail ?? to,
+      }),
+    });
+    if (moved) yield* changed(run.projectId);
+  });
+
+  /** Follows the run's thread until its turn ends; a restart or long turn just waits again. */
+  const watch = Effect.fn("ProjectBots.watch")(
+    function* (run: Repository.ProjectBotRunRecord, threadId: ThreadId) {
+      for (;;) {
+        const result = yield* threads.waitForThread({
+          projectId: run.projectId,
+          threadId,
+          timeoutMs: WAIT_SLICE_MS,
+        });
+        if (result.timedOut) continue;
+        const ended = result.run === null ? "cancelled" : endedStatus(result.run.status);
+        const bot = yield* registry.bot(run.botId);
+        const stoppedBy =
+          ended === "cancelled" && Option.isSome(bot) && bot.value.status !== "active"
+            ? `Stopped before it started: the bot was ${bot.value.status}.`
+            : null;
+        return yield* settleRun(run, ended, stoppedBy);
+      }
+    },
+    (effect, run) =>
+      effect.pipe(
+        Effect.catch((error) =>
+          settleRun(run, "failed", "The run's thread could not be followed.").pipe(
+            Effect.andThen(Effect.logWarning("Bot run watch failed", { runId: run.runId, error })),
+          ),
+        ),
+        Effect.ensuring(Effect.suspend(() => pump(run.botId))),
+      ),
+  );
+
+  const launchRun = Effect.fn("ProjectBots.launchRun")(
+    function* (bot: ProjectBot, run: Repository.ProjectBotRunRecord, threadId: ThreadId) {
+      const title = yield* projectTitle(bot.projectId);
+      yield* launches.launch({
+        commandId: CommandId.make(`bot-run:${run.runId}`),
+        threadId,
+        projectId: bot.projectId,
+        title: `${bot.name}: ${firstLine(run.prompt) || "mention"}`,
+        titleRenamed: true,
+        modelSelection: bot.modelSelection,
+        runtimeMode: bot.runtimeMode,
+        interactionMode: bot.interactionMode,
+        toolOverrides: bot.toolOverrides,
+        workspaceStrategy: { type: "root" },
+        initialMessage: {
+          // A board post's run keeps the board's wake id, so an answer continues the post's chain.
+          messageId: MessageId.make(
+            run.postId === null ? `bot-run:${run.runId}` : `board:${run.postId}:${threadId}`,
+          ),
+          text: runPrompt({ bot, projectTitle: title, run }),
+          attachments: [],
+          ...(run.requestedByMemberId === null
+            ? {}
+            : { requestedByMemberId: run.requestedByMemberId }),
+        },
+        createdBy: run.createdBy,
+        creationSource: "server",
+      });
+    },
+    (effect, _bot, run, threadId) =>
+      effect.pipe(
+        Effect.matchEffect({
+          onFailure: (error) =>
+            settleRun(run, "failed", "The bot's thread could not be started.").pipe(
+              Effect.andThen(
+                Effect.logWarning("Bot run launch failed", { runId: run.runId, error }),
+              ),
+              Effect.andThen(Effect.suspend(() => pump(run.botId))),
+            ),
+          onSuccess: () => watch(run, threadId),
+        }),
+      ),
+  );
+
+  /** Starts queued runs while the bot is active and has free slots. */
+  const pump = (botId: ProjectBotId): Effect.Effect<void> =>
+    pumping
+      .withPermits(1)(
+        Effect.gen(function* () {
+          const found = yield* registry.bot(botId);
+          if (Option.isNone(found) || found.value.status !== "active") return;
+          const bot = found.value;
+          const running = yield* repository.runsWithStatus("running", botId);
+          let free = bot.maxConcurrentRuns - running.length;
+          if (free <= 0) return;
+          const queued = yield* repository.runsWithStatus("queued", botId);
+          for (const run of queued) {
+            if (free <= 0) break;
+            const at = yield* now;
+            if (
+              !(yield* memberMayRunProject(
+                grants,
+                run.requestedByMemberId ?? undefined,
+                bot.projectId,
+              ))
+            ) {
+              const detail = "The member who mentioned the bot no longer has editor access.";
+              yield* repository.transitionRun({
+                runId: run.runId,
+                from: "queued",
+                to: "cancelled",
+                detail,
+                endedAt: at,
+                event: event(bot, "run_ended", runActor(run), at, { runId: run.runId, detail }),
+              });
+              yield* changed(bot.projectId);
+              continue;
+            }
+            const threadId = ThreadId.make(`bot-run-${run.runId.replace(/^bot-run:/, "")}`);
+            const moved = yield* repository.transitionRun({
+              runId: run.runId,
+              from: "queued",
+              to: "running",
+              threadId,
+              startedAt: at,
+              event: event(bot, "run_started", runActor(run), at, { runId: run.runId }),
+            });
+            if (!moved) continue;
+            free--;
+            // Bound before launch, so the start check and MCP credentials already see the bot.
+            yield* registry.bindThread(threadId, botId);
+            yield* changed(bot.projectId);
+            yield* launchRun(bot, { ...run, threadId }, threadId).pipe(
+              Effect.ignoreCause({ log: true }),
+              Effect.forkIn(scope),
+            );
+          }
+        }),
+      )
+      .pipe(Effect.ignoreCause({ log: true }));
+
+  const create: ProjectBots["Service"]["create"] = Effect.fn("ProjectBots.create")(
+    function* (actor, input) {
+      yield* projectTitle(input.projectId);
+      yield* assertNameFree(input.projectId, input.name);
+      const at = yield* DateTime.now;
+      const bot: ProjectBot = {
+        botId: (yield* random.uuidV4()).replaceAll("-", "") as ProjectBotId,
+        projectId: input.projectId,
+        name: input.name.trim(),
+        instructions: input.instructions,
+        modelSelection: input.modelSelection,
+        runtimeMode: input.runtimeMode,
+        interactionMode: input.interactionMode,
+        toolOverrides: input.toolOverrides,
+        credentialRefs: [...new Set(input.credentialRefs)],
+        maxConcurrentRuns: input.maxConcurrentRuns,
+        notes: "",
+        status: "active",
+        createdAt: at,
+        updatedAt: at,
+      };
+      yield* registry
+        .write(bot, event(bot, "created", actor, DateTime.formatIso(at)))
+        .pipe(Effect.mapError(failed));
+      return bot;
+    },
+  );
+
+  const update: ProjectBots["Service"]["update"] = Effect.fn("ProjectBots.update")(
+    function* (actor, input) {
+      const current = yield* projectBot(input.projectId, input.botId);
+      if (current.status === "archived") return yield* new ProjectBotError({ reason: "archived" });
+      yield* assertNameFree(input.projectId, input.name, input.botId);
+      const at = yield* DateTime.now;
+      const bot: ProjectBot = {
+        ...current,
+        name: input.name.trim(),
+        instructions: input.instructions,
+        modelSelection: input.modelSelection,
+        runtimeMode: input.runtimeMode,
+        interactionMode: input.interactionMode,
+        toolOverrides: input.toolOverrides,
+        credentialRefs: [...new Set(input.credentialRefs)],
+        maxConcurrentRuns: input.maxConcurrentRuns,
+        notes: input.notes,
+        updatedAt: at,
+      };
+      yield* registry
+        .write(bot, event(bot, "updated", actor, DateTime.formatIso(at)))
+        .pipe(Effect.mapError(failed));
+      // A higher limit frees slots for the queue.
+      yield* pump(bot.botId);
+      return bot;
+    },
+  );
+
+  const setStatus: ProjectBots["Service"]["setStatus"] = Effect.fn("ProjectBots.setStatus")(
+    function* (actor, input) {
+      const current = yield* projectBot(input.projectId, input.botId);
+      if (current.status === input.status) return current;
+      if (input.status === "active")
+        yield* assertNameFree(current.projectId, current.name, current.botId);
+      const at = yield* DateTime.now;
+      const iso = DateTime.formatIso(at);
+      const bot: ProjectBot = { ...current, status: input.status, updatedAt: at };
+      // The status flips first: from here no run of this bot starts, whatever path reaches it.
+      yield* registry
+        .write(bot, event(bot, statusEvent(current.status, input.status), actor, iso))
+        .pipe(Effect.mapError(failed));
+      if (input.status === "archived") {
+        const detail = "The bot was archived before this run started.";
+        const queued = yield* repository
+          .runsWithStatus("queued", bot.botId)
+          .pipe(Effect.mapError(failed));
+        for (const run of queued) {
+          yield* repository
+            .transitionRun({
+              runId: run.runId,
+              from: "queued",
+              to: "cancelled",
+              detail,
+              endedAt: iso,
+              event: event(bot, "run_ended", runActor(run), iso, { runId: run.runId, detail }),
+            })
+            .pipe(Effect.mapError(failed));
+        }
+        const running = yield* repository
+          .runsWithStatus("running", bot.botId)
+          .pipe(Effect.mapError(failed));
+        for (const run of running) {
+          if (run.threadId === null) continue;
+          yield* threads
+            .interruptThread({
+              projectId: run.projectId,
+              commandId: CommandId.make(`bot-archive:${run.runId}`),
+              threadId: run.threadId,
+              reason: "The bot was archived.",
+            })
+            .pipe(Effect.ignoreCause({ log: true }));
+        }
+        yield* changed(bot.projectId);
+      }
+      if (input.status === "active") yield* pump(bot.botId);
+      return bot;
+    },
+  );
+
+  const invoke: ProjectBots["Service"]["invoke"] = Effect.fn("ProjectBots.invoke")(
+    function* (invocation) {
+      const found = yield* registry.bot(invocation.botId);
+      if (
+        Option.isNone(found) ||
+        found.value.projectId !== invocation.projectId ||
+        found.value.status === "archived"
+      ) {
+        return "refused" as const;
+      }
+      const bot = found.value;
+      const at = yield* now;
+      const stored = yield* repository
+        .insertRun(
+          {
+            runId: `bot-run:${yield* random.uuidV4()}` as ProjectBotRunId,
+            botId: bot.botId,
+            projectId: bot.projectId,
+            postId: invocation.postId,
+            invokedBy: invocation.invokedBy.id,
+            invokedByName: invocation.invokedBy.name,
+            requestedByMemberId: invocation.requestedByMemberId,
+            hop: invocation.hop,
+            prompt: invocation.text,
+            createdBy: invocation.createdBy,
+            queuedAt: at,
+          },
+          event(bot, "invoked", invocation.invokedBy, at, {
+            detail: bot.status === "paused" ? "Queued while the bot is paused." : null,
+          }),
+        )
+        .pipe(Effect.mapError(failed));
+      if (stored.created) yield* changed(bot.projectId);
+      yield* pump(bot.botId);
+      return "woken" as const;
+    },
+  );
+
+  const updateNotes: ProjectBots["Service"]["updateNotes"] = Effect.fn("ProjectBots.updateNotes")(
+    function* (threadId, notes) {
+      const found = yield* registry.botForThread(threadId);
+      if (Option.isNone(found)) return yield* new ProjectBotError({ reason: "not_a_bot" });
+      const current = found.value;
+      if (current.status === "archived") return yield* new ProjectBotError({ reason: "archived" });
+      const shell = yield* threads.getThreadShell(threadId).pipe(Effect.mapError(failed));
+      if (shell === null || shell.projectId !== current.projectId) {
+        return yield* new ProjectBotError({ reason: "not_a_bot" });
+      }
+      const run = yield* repository.runForThread(threadId).pipe(Effect.mapError(failed));
+      const at = yield* DateTime.now;
+      const bot: ProjectBot = { ...current, notes, updatedAt: at };
+      yield* registry
+        .write(
+          bot,
+          event(
+            bot,
+            "notes_updated",
+            run === undefined
+              ? { id: boardBotParticipantId(bot.botId), name: bot.name }
+              : runActor(run),
+            DateTime.formatIso(at),
+            run === undefined ? undefined : { runId: run.runId },
+          ),
+        )
+        .pipe(Effect.mapError(failed));
+      return bot;
+    },
+  );
+
+  // After a restart: follow runs already started (or start them, if the crash came before the
+  // launch), then fill every active bot's free slots. The runs are read before the service exists,
+  // so a run a new mention starts meanwhile is never taken for one a restart cut short.
+  const restarted = yield* repository.runsWithStatus("running").pipe(Effect.orDie);
+  yield* Effect.gen(function* () {
+    for (const run of restarted) {
+      const found = yield* registry.bot(run.botId);
+      if (Option.isNone(found) || run.threadId === null) {
+        yield* settleRun(run, "failed", "The run was lost in a restart.");
+        continue;
+      }
+      const threadId = run.threadId;
+      yield* registry.bindThread(threadId, run.botId);
+      const shell = yield* threads.getThreadShell(threadId);
+      const resume =
+        shell === null && found.value.status === "active"
+          ? launchRun(found.value, run, threadId)
+          : shell === null
+            ? settleRun(
+                run,
+                "cancelled",
+                `Stopped before it started: the bot was ${found.value.status}.`,
+              )
+            : watch(run, threadId);
+      yield* resume.pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(scope));
+    }
+    const bots = yield* repository.listBots();
+    yield* Effect.forEach(bots, (bot) => pump(bot.botId), { discard: true });
+  }).pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(scope));
+
+  return ProjectBots.of({ snapshot, subscribe, create, update, setStatus, invoke, updateNotes });
+});
+
+export const layer = Layer.effect(ProjectBots, make);

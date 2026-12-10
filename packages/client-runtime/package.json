@@ -371,6 +371,10 @@
       "types": "./src/state/projectBoard.ts",
       "default": "./src/state/projectBoard.ts"
     },
+    "./state/projectBots": {
+      "types": "./src/state/projectBots.ts",
+      "default": "./src/state/projectBots.ts"
+    },
     "./state/environmentHttpAuth": {
       "types": "./src/state/environmentHttpAuth.ts",
       "default": "./src/state/environmentHttpAuth.ts"

@@ -4,6 +4,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 
 import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
+import { ProjectBotRegistry } from "../bots/ProjectBotRegistry.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ScheduledTasks from "../scheduledTasks/ScheduledTaskService.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -40,10 +41,14 @@ const namedTargets = (params: unknown) => {
   return { projectIds, threadIds, allProjects };
 };
 
-const outsideProject = (what: string) =>
+const SHARED_REASON =
+  "This thread's project is shared with other people, so its agent works only inside it.";
+const BOT_REASON = "This thread is a project bot's run, and a bot works only inside its project.";
+
+const outsideProject = (what: string, reason = SHARED_REASON) =>
   new OrchestratorMcpFailure({
     code: "capability_denied",
-    message: `This thread's project is shared with other people, so its agent works only inside it. ${what} is outside it.`,
+    message: `${reason} ${what} is outside it.`,
   });
 
 /**
@@ -61,9 +66,16 @@ export const confineSharedProjectAgent = Effect.fn("mcp.confineSharedProjectAgen
   if (scope.thread === undefined) return undefined;
   const grants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
   const threads = yield* Effect.serviceOption(ThreadManagement.ThreadManagementService);
-  if (Option.isNone(grants) || Option.isNone(threads)) return undefined;
-  const members = yield* grants.value.members();
-  if (members.size === 0) return undefined;
+  const bots = yield* Effect.serviceOption(ProjectBotRegistry);
+  if (Option.isNone(threads)) return undefined;
+  // A bot is a project principal: its runs stay in its project whether or not anyone shares it.
+  const botThread = Option.isSome(bots) && (yield* bots.value.isBotThread(scope.thread.threadId));
+  if (!botThread) {
+    if (Option.isNone(grants)) return undefined;
+    const members = yield* grants.value.members();
+    if (members.size === 0) return undefined;
+  }
+  const outside = (what: string) => outsideProject(what, botThread ? BOT_REASON : SHARED_REASON);
   const caller = yield* threads.value
     .getThreadLinkMetadata([scope.thread.threadId])
     .pipe(
@@ -72,12 +84,20 @@ export const confineSharedProjectAgent = Effect.fn("mcp.confineSharedProjectAgen
       ),
     );
   const ownProject = caller[scope.thread.threadId]?.projectId ?? null;
-  if (ownProject === null || !(yield* grants.value.isSharedProject(ownProject))) return undefined;
+  if (botThread) {
+    if (ownProject === null) return yield* outside("Every project");
+  } else if (
+    ownProject === null ||
+    Option.isNone(grants) ||
+    !(yield* grants.value.isSharedProject(ownProject))
+  ) {
+    return undefined;
+  }
   const targets = namedTargets(params);
-  if (targets.allProjects) return yield* outsideProject("Every project");
-  if (remote) return yield* outsideProject("A linked environment");
+  if (targets.allProjects) return yield* outside("Every project");
+  if (remote) return yield* outside("A linked environment");
   for (const projectId of targets.projectIds) {
-    if (projectId !== ownProject) return yield* outsideProject(`Project ${projectId}`);
+    if (projectId !== ownProject) return yield* outside(`Project ${projectId}`);
   }
   // This tool names its task only by id, so the task's own project decides.
   if (toolName === "run_scheduled_task_now" && Predicate.hasProperty(params, "taskId")) {
@@ -90,7 +110,7 @@ export const confineSharedProjectAgent = Effect.fn("mcp.confineSharedProjectAgen
         );
     const task = tasks?.find((candidate) => candidate.id === params.taskId);
     if (task === undefined || task.projectId !== ownProject) {
-      return yield* outsideProject("The scheduled task");
+      return yield* outside("The scheduled task");
     }
   }
   if (targets.threadIds.size > 0) {
@@ -105,7 +125,7 @@ export const confineSharedProjectAgent = Effect.fn("mcp.confineSharedProjectAgen
     );
     for (const metadata of Object.values(named)) {
       if (metadata.projectId !== ownProject) {
-        return yield* outsideProject("A named thread");
+        return yield* outside("A named thread");
       }
     }
   }

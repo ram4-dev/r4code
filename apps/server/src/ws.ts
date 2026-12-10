@@ -307,6 +307,7 @@ import * as ProjectMemberRpc from "./auth/ProjectMemberRpc.ts";
 import * as ProjectMemberGrants from "./auth/ProjectMemberGrants.ts";
 import * as ProjectMembers from "./auth/ProjectMembers.ts";
 import * as ProjectBoard from "./board/ProjectBoard.ts";
+import * as ProjectBots from "./bots/ProjectBots.ts";
 import { failEnvironmentAuthInvalid, failEnvironmentInternal } from "./auth/http.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import { isNetworkPath } from "@t3tools/shared/path";
@@ -1727,6 +1728,7 @@ export const layerWsRpc = (
       const peerLinks = yield* PeerLinks.PeerLinks;
       const projectMembers = yield* ProjectMembers.ProjectMembersAdmin;
       const projectBoard = yield* ProjectBoard.ProjectBoard;
+      const projectBots = yield* ProjectBots.ProjectBots;
       // Only the session decides who a post is from.
       const boardAuthor: ProjectBoard.BoardAuthor =
         memberAccess === undefined
@@ -2227,6 +2229,14 @@ export const layerWsRpc = (
           Effect.map(projectBoard.post(boardAuthor, input), (post) => ({ post })),
         [WS_METHODS.projectBoardParticipants]: (input) =>
           projectBoard.participants(boardAuthor, input),
+        [WS_METHODS.projectBotsSubscribe]: (input) => projectBots.subscribe(input.projectId),
+        // Members never reach these: the member rules leave bot management to the owner.
+        [WS_METHODS.projectBotsCreate]: (input) =>
+          Effect.map(projectBots.create(ProjectBots.OWNER_ACTOR, input), (bot) => ({ bot })),
+        [WS_METHODS.projectBotsUpdate]: (input) =>
+          Effect.map(projectBots.update(ProjectBots.OWNER_ACTOR, input), (bot) => ({ bot })),
+        [WS_METHODS.projectBotsSetStatus]: (input) =>
+          Effect.map(projectBots.setStatus(ProjectBots.OWNER_ACTOR, input), (bot) => ({ bot })),
         [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
           Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": command.commandId,
@@ -4297,6 +4307,7 @@ export const layer = Layer.unwrap(
     const peerLinks = yield* PeerLinks.PeerLinks;
     const projectMembers = yield* ProjectMembers.ProjectMembersAdmin;
     const projectBoard = yield* ProjectBoard.ProjectBoard;
+    const projectBots = yield* ProjectBots.ProjectBots;
     const memberGrants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
@@ -4430,9 +4441,10 @@ export const layer = Layer.unwrap(
               ),
               Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinks)),
               Layer.provide(
-                Layer.merge(
+                Layer.mergeAll(
                   Layer.succeed(ProjectMembers.ProjectMembersAdmin, projectMembers),
                   Layer.succeed(ProjectBoard.ProjectBoard, projectBoard),
+                  Layer.succeed(ProjectBots.ProjectBots, projectBots),
                 ),
               ),
               Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),

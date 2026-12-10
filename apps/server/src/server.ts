@@ -49,6 +49,8 @@ import { fixPath } from "./os-jank.ts";
 import * as ProjectMemberGrants from "./auth/ProjectMemberGrants.ts";
 import * as ProjectMembers from "./auth/ProjectMembers.ts";
 import * as ProjectBoard from "./board/ProjectBoard.ts";
+import * as ProjectBotRegistry from "./bots/ProjectBotRegistry.ts";
+import * as ProjectBots from "./bots/ProjectBots.ts";
 import * as Ws from "./ws.ts";
 import * as AgentScopeLive from "./process/agentScope.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -881,6 +883,8 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(layerServerEnvironment),
   // One copy of the member grants, read by every RPC check, /mcp and the queued-run start.
   Layer.provideMerge(ProjectMemberGrants.layerGrants),
+  // One copy of the bots, read by the provider start, MCP credentials and confinement, and the board.
+  Layer.provideMerge(ProjectBotRegistry.layer),
   Layer.provideMerge(layerAuth),
   Layer.provideMerge(
     Layer.mergeAll(AssetSigner.layer, EnvironmentKeys.layer, WorkspacePreviewRevisions.layer),
@@ -996,7 +1000,12 @@ const layerMakeRoutes = Layer.mergeAll(
     ).pipe(Layer.provideMerge(HandoffGit.layer)),
   ),
   // One board service for clients (WebSocket), agents and the CLI (/mcp).
-  Layer.provide(Layer.merge(ProjectMembers.layerAdmin, ProjectBoard.layer)),
+  Layer.provide(
+    Layer.merge(
+      ProjectMembers.layerAdmin,
+      ProjectBoard.layer.pipe(Layer.provideMerge(ProjectBots.layer)),
+    ),
+  ),
   // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
   Layer.provide(layerPullRequestService),
   Layer.provide(layerThreadIssueService),

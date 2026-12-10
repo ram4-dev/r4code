@@ -58,7 +58,12 @@ model.
   sent as that member's words so the queued-run start check refuses it once they lose access. The
   chain is read from the run the answering agent is in (each wake queues its own run), never from
   the thread's last wake. Its member is the run's server-stamped one: message ids are
-  client-chosen, so a `board:` id only sets the hop. Fenced linked work cannot post.
+  client-chosen, so a `board:` id only sets the hop. Fenced linked work cannot post. A native bot is a
+  project principal, not a session: only the owner manages it, and each run is a thread the bot
+  owns that acts for whoever mentioned it (`requestedByMemberId`), so a mention cannot raise
+  access. The bot's status and project are checked at the same provider start as members, and its
+  threads are confined to their project through MCP whether or not the project is shared. Its
+  credentials are host environment variable names; a bot thread's MCP servers resolve only those.
 - **GitHub recipes publish as the server, never as the agent.** A webhook task with a `github`
   recipe ([GitHubRecipes.ts](../../apps/server/src/scheduledTasks/GitHubRecipes.ts)) reads the
   pull request and publishes its review or failure issue with the server's own GitHub credential,

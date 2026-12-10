@@ -10492,23 +10492,11 @@
   "e71d995eff526aeb": "Agrega una clave de OpenAI en Configuración → Voz para llamar a este agente.",
   "81835583a2014b31": "El agente terminó la llamada.",
   "878bfea6119510fa": "No se pudo conectar la llamada.",
-  "874fde7243fa745e": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " está trabajando"
-  ],
-  "d885ab0c9e2ab6fa": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " necesita tu aprobación"
-  ],
+  "ff1728d6a7065373": "Trabajando",
+  "9c0a8129eb2c5961": "Necesita tu aprobación",
   "2c8214dc8de70f73": "Resultado confirmado",
-  "43a02f06a46f3b60": "La tarea falló",
-  "9f7b310ec981de49": "La tarea se detuvo",
+  "f50f0edce093026b": "La tarea falló",
+  "11e66104037836f2": "La tarea se detuvo",
   "4f0d04f9eef08d58": "Llamada terminada",
   "15faa4baa6e49919": "Sin acceso",
   "3723ff2473893ab3": "Volver a llamar",

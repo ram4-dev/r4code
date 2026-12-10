@@ -10569,23 +10569,11 @@
   "e71d995eff526aeb": "Ajoutez une clé OpenAI dans Réglages → Voix pour appeler cet agent.",
   "81835583a2014b31": "L'agent a mis fin à l'appel.",
   "878bfea6119510fa": "L'appel n'a pas pu être établi.",
-  "874fde7243fa745e": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " travaille"
-  ],
-  "d885ab0c9e2ab6fa": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " attend votre approbation"
-  ],
+  "ff1728d6a7065373": "En cours",
+  "9c0a8129eb2c5961": "Attend votre approbation",
   "2c8214dc8de70f73": "Résultat confirmé",
-  "43a02f06a46f3b60": "La tâche a échoué",
-  "9f7b310ec981de49": "La tâche s’est arrêtée",
+  "f50f0edce093026b": "Tâche échouée",
+  "11e66104037836f2": "Tâche arrêtée",
   "4f0d04f9eef08d58": "Appel terminé",
   "15faa4baa6e49919": "Aucun accès",
   "3723ff2473893ab3": "Rappeler",

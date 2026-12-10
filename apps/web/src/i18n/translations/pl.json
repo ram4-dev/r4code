@@ -11485,23 +11485,11 @@
   "e71d995eff526aeb": "Dodaj klucz OpenAI w Ustawienia → Głos, aby zadzwonić do tego agenta.",
   "81835583a2014b31": "Agent zakończył połączenie.",
   "878bfea6119510fa": "Nie udało się nawiązać połączenia.",
-  "874fde7243fa745e": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " pracuje"
-  ],
-  "d885ab0c9e2ab6fa": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " czeka na twoją zgodę"
-  ],
+  "ff1728d6a7065373": "Pracuje",
+  "9c0a8129eb2c5961": "Wymaga twojej zgody",
   "2c8214dc8de70f73": "Wynik potwierdzony",
-  "43a02f06a46f3b60": "Zadanie nie powiodło się",
-  "9f7b310ec981de49": "Zadanie zostało zatrzymane",
+  "f50f0edce093026b": "Zadanie nie powiodło się",
+  "11e66104037836f2": "Zadanie zatrzymane",
   "4f0d04f9eef08d58": "Połączenie zakończone",
   "15faa4baa6e49919": "Brak dostępu",
   "3723ff2473893ab3": "Zadzwoń ponownie",

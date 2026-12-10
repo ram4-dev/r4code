@@ -10604,23 +10604,11 @@
   "e71d995eff526aeb": "Füge unter Einstellungen → Sprache einen OpenAI-Schlüssel hinzu, um diesen Agenten anzurufen.",
   "81835583a2014b31": "Der Agent hat den Anruf beendet.",
   "878bfea6119510fa": "Der Anruf konnte nicht verbunden werden.",
-  "874fde7243fa745e": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " arbeitet"
-  ],
-  "d885ab0c9e2ab6fa": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " braucht deine Freigabe"
-  ],
+  "ff1728d6a7065373": "Arbeitet",
+  "9c0a8129eb2c5961": "Braucht deine Freigabe",
   "2c8214dc8de70f73": "Ergebnis bestätigt",
-  "43a02f06a46f3b60": "Die Aufgabe ist fehlgeschlagen",
-  "9f7b310ec981de49": "Die Aufgabe wurde gestoppt",
+  "f50f0edce093026b": "Aufgabe fehlgeschlagen",
+  "11e66104037836f2": "Aufgabe gestoppt",
   "4f0d04f9eef08d58": "Anruf beendet",
   "15faa4baa6e49919": "Kein Zugriff",
   "3723ff2473893ab3": "Erneut anrufen",

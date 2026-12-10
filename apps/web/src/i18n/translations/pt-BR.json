@@ -10533,23 +10533,11 @@
   "e71d995eff526aeb": "Adicione uma chave da OpenAI em Configurações → Voz para ligar para este agente.",
   "81835583a2014b31": "O agente encerrou a chamada.",
   "878bfea6119510fa": "Não foi possível conectar a chamada.",
-  "874fde7243fa745e": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " está trabalhando"
-  ],
-  "d885ab0c9e2ab6fa": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " precisa da sua aprovação"
-  ],
+  "ff1728d6a7065373": "Trabalhando",
+  "9c0a8129eb2c5961": "Precisa da sua aprovação",
   "2c8214dc8de70f73": "Resultado confirmado",
-  "43a02f06a46f3b60": "A tarefa falhou",
-  "9f7b310ec981de49": "A tarefa parou",
+  "f50f0edce093026b": "A tarefa falhou",
+  "11e66104037836f2": "A tarefa parou",
   "4f0d04f9eef08d58": "Chamada encerrada",
   "15faa4baa6e49919": "Sem acesso",
   "3723ff2473893ab3": "Ligar de novo",

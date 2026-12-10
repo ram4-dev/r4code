@@ -10335,23 +10335,11 @@
   "e71d995eff526aeb": "Add an OpenAI key in Settings → Voice to call this agent.",
   "81835583a2014b31": "The agent ended the call.",
   "878bfea6119510fa": "The call couldn't connect.",
-  "874fde7243fa745e": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " is working"
-  ],
-  "d885ab0c9e2ab6fa": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " needs your approval"
-  ],
+  "ff1728d6a7065373": "Working",
+  "9c0a8129eb2c5961": "Needs your approval",
   "2c8214dc8de70f73": "Result confirmed",
-  "43a02f06a46f3b60": "The task failed",
-  "9f7b310ec981de49": "The task stopped",
+  "f50f0edce093026b": "Task failed",
+  "11e66104037836f2": "Task stopped",
   "4f0d04f9eef08d58": "Call ended",
   "15faa4baa6e49919": "No access",
   "3723ff2473893ab3": "Call again",

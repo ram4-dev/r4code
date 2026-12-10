@@ -58,32 +58,18 @@ function useCallRoles(voice: ThreadCallVoice, agentName: string) {
     : gt`${{ agentName }} speaks and does the work. Audio is billed to its ${{ agentName }} account.`;
 }
 
-function TaskStatus({
-  task,
-  agentName,
-}: {
-  readonly task: ThreadCallTask;
-  readonly agentName: string;
-}) {
+function TaskStatus({ task }: { readonly task: ThreadCallTask }) {
   switch (task.status) {
     case "running":
-      return (
-        <T>
-          <Var>{agentName}</Var> is working
-        </T>
-      );
+      return <T>Working</T>;
     case "waiting":
-      return (
-        <T>
-          <Var>{agentName}</Var> needs your approval
-        </T>
-      );
+      return <T>Needs your approval</T>;
     case "completed":
       return <T>Result confirmed</T>;
     case "failed":
-      return <T>The task failed</T>;
+      return <T>Task failed</T>;
     case "stopped":
-      return <T>The task stopped</T>;
+      return <T>Task stopped</T>;
   }
 }
 
@@ -197,7 +183,8 @@ export function ThreadCallControls({
       </SharedTooltipTrigger>
       {latestTask === undefined ? null : (
         <span data-thread-call-task={latestTask.status} aria-live="polite">
-          <TaskStatus task={latestTask} agentName={agentName} />
+          <span aria-hidden>· </span>
+          <TaskStatus task={latestTask} />
         </span>
       )}
       <SharedTooltipTrigger

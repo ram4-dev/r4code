@@ -10457,23 +10457,11 @@
   "e71d995eff526aeb": "Lägg till en OpenAI-nyckel under Inställningar → Röst för att ringa den här agenten.",
   "81835583a2014b31": "Agenten avslutade samtalet.",
   "878bfea6119510fa": "Samtalet kunde inte kopplas upp.",
-  "874fde7243fa745e": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " arbetar"
-  ],
-  "d885ab0c9e2ab6fa": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " behöver ditt godkännande"
-  ],
+  "ff1728d6a7065373": "Arbetar",
+  "9c0a8129eb2c5961": "Behöver ditt godkännande",
   "2c8214dc8de70f73": "Resultatet bekräftat",
-  "43a02f06a46f3b60": "Uppgiften misslyckades",
-  "9f7b310ec981de49": "Uppgiften stoppades",
+  "f50f0edce093026b": "Uppgiften misslyckades",
+  "11e66104037836f2": "Uppgiften stoppades",
   "4f0d04f9eef08d58": "Samtalet avslutades",
   "15faa4baa6e49919": "Ingen åtkomst",
   "3723ff2473893ab3": "Ring igen",

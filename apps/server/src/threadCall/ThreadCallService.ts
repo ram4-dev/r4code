@@ -197,55 +197,65 @@ const make = Effect.gen(function* () {
     caller: ThreadCallCaller,
   ) {
     if (calls.has(input.threadId)) return yield* fail(input.threadId, "busy");
-    const entry: CallEntry = {
-      callId: yield* random.uuidV4(),
-      threadId: input.threadId,
-      memberId: callerMemberId(caller),
-      ended: Deferred.makeUnsafe<ThreadCallEndReason>(),
-      call: undefined,
-      watchers: 0,
-      grace: undefined,
-    };
-    // Held before the first yield, so a second start on the thread is refused while this negotiates.
-    calls.set(input.threadId, entry);
-    const negotiated = yield* Effect.gen(function* () {
-      const { providerThread, realtime } = yield* resolveRealtime(input.threadId);
-      return yield* realtime.start({
-        threadId: input.threadId,
-        providerThread,
-        offerSdp: input.offerSdp,
-      });
-    }).pipe(
-      Effect.mapError((cause) =>
-        cause._tag === "ThreadCallError" ? cause : fail(input.threadId, "negotiation-failed"),
-      ),
-      Effect.onError(() =>
-        Effect.sync(() => {
-          if (calls.get(input.threadId) === entry) calls.delete(input.threadId);
-        }),
-      ),
+    const callId = yield* random.uuidV4();
+    // Only the negotiation may be interrupted: once the provider answered, the call must get its
+    // watchers and grace timer, or an unreachable call would hold the thread forever.
+    return yield* Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        if (calls.has(input.threadId)) return yield* fail(input.threadId, "busy");
+        const entry: CallEntry = {
+          callId,
+          threadId: input.threadId,
+          memberId: callerMemberId(caller),
+          ended: Deferred.makeUnsafe<ThreadCallEndReason>(),
+          call: undefined,
+          watchers: 0,
+          grace: undefined,
+        };
+        // Held before the first yield, so a second start on the thread is refused while this negotiates.
+        calls.set(input.threadId, entry);
+        const negotiated = yield* restore(
+          Effect.gen(function* () {
+            const { providerThread, realtime } = yield* resolveRealtime(input.threadId);
+            return yield* realtime.start({
+              threadId: input.threadId,
+              providerThread,
+              offerSdp: input.offerSdp,
+            });
+          }),
+        ).pipe(
+          Effect.mapError((cause) =>
+            cause._tag === "ThreadCallError" ? cause : fail(input.threadId, "negotiation-failed"),
+          ),
+          Effect.onError(() =>
+            Effect.sync(() => {
+              if (calls.get(input.threadId) === entry) calls.delete(input.threadId);
+            }),
+          ),
+        );
+        entry.call = negotiated;
+        if (Deferred.isDoneUnsafe(entry.ended)) {
+          yield* negotiated.stop;
+          return yield* fail(input.threadId, "not-found");
+        }
+        yield* negotiated.closed.pipe(
+          Effect.flatMap((closed) =>
+            end(entry, closed === "error" ? "provider-error" : "provider-closed"),
+          ),
+          Effect.raceFirst(Deferred.await(entry.ended).pipe(Effect.asVoid)),
+          Effect.forkIn(scope),
+        );
+        if (entry.memberId !== undefined) {
+          yield* accessLost(entry.memberId, input.threadId).pipe(
+            Effect.andThen(end(entry, "access-revoked")),
+            Effect.raceFirst(Deferred.await(entry.ended).pipe(Effect.asVoid)),
+            Effect.forkIn(scope),
+          );
+        }
+        yield* startGrace(entry);
+        return { callId: entry.callId, answerSdp: negotiated.answerSdp };
+      }),
     );
-    entry.call = negotiated;
-    if (Deferred.isDoneUnsafe(entry.ended)) {
-      yield* negotiated.stop;
-      return yield* fail(input.threadId, "not-found");
-    }
-    yield* negotiated.closed.pipe(
-      Effect.flatMap((closed) =>
-        end(entry, closed === "error" ? "provider-error" : "provider-closed"),
-      ),
-      Effect.raceFirst(Deferred.await(entry.ended).pipe(Effect.asVoid)),
-      Effect.forkIn(scope),
-    );
-    if (entry.memberId !== undefined) {
-      yield* accessLost(entry.memberId, input.threadId).pipe(
-        Effect.andThen(end(entry, "access-revoked")),
-        Effect.raceFirst(Deferred.await(entry.ended).pipe(Effect.asVoid)),
-        Effect.forkIn(scope),
-      );
-    }
-    yield* startGrace(entry);
-    return { callId: entry.callId, answerSdp: negotiated.answerSdp };
   });
 
   /** A member reaches only calls it placed; the owner reaches every call. */

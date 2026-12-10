@@ -1233,18 +1233,63 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       return yield* signalWait(address, value, options);
     },
   );
+  /** A session's retry of the answer that won, after its reply was lost, is not a rival answer. */
+  const answeredBySession = Effect.fnUntraced(function* (
+    runId: string,
+    name: string,
+    sessionId: string | undefined,
+  ) {
+    if (sessionId === undefined) return false;
+    const claimed = (yield* store.waitsClaimed(runId)).find((wait) => wait.name === name);
+    const kept =
+      claimed?.woke_json == null
+        ? (yield* store.steps(runId)).find((step) => step.name === name)?.result_json
+        : WorkflowStore.jsonText(
+            (WorkflowStore.jsonValue(claimed.woke_json) as { readonly value?: Schema.Json })
+              .value ?? null,
+          );
+    if (kept == null) return false;
+    const answered = WorkflowStore.jsonValue(kept) as {
+      readonly answeredBySession?: unknown;
+    } | null;
+    return answered?.answeredBySession === sessionId;
+  });
   const answer: Workflows["Service"]["answer"] = Effect.fn("Workflows.answer")(
-    function* (runId, name, value, answeredBy) {
+    function* (runId, name, value, answeredBy, askedAt) {
       const wait = yield* store.waitAt({ runId, wait: name });
+      const open = wait !== undefined && wait.request_json !== null;
+      if (
+        !open &&
+        askedAt !== undefined &&
+        (yield* answeredBySession(runId, name, answeredBy?.sessionId))
+      ) {
+        return;
+      }
+      if (askedAt !== undefined && (!open || wait.opened_at !== askedAt)) {
+        return yield* new WorkflowInputError({
+          problem: open
+            ? "This question was asked again. Answer the current one."
+            : "This question is no longer open: it was answered, withdrawn or timed out.",
+        });
+      }
       // Answered already, or never asked: kept, it would answer whatever asks there next.
-      if (wait === undefined || wait.request_json === null) return;
+      if (!open) return;
       // Named by this asking of the question, so every answer to it is one signal.
-      yield* signal({ runId, wait: name }, value, {
+      const outcome = yield* signal({ runId, wait: name }, value, {
         id: `answer:${wait.token}`,
         ...(answeredBy === undefined
           ? {}
           : { answeredBy: answeredBy.label, answeredBySession: answeredBy.sessionId }),
       });
+      if (
+        askedAt !== undefined &&
+        outcome === "already_delivered" &&
+        !(yield* answeredBySession(runId, name, answeredBy?.sessionId))
+      ) {
+        return yield* new WorkflowInputError({
+          problem: "This question is no longer open: someone answered it first.",
+        });
+      }
     },
   );
   const withdraw: Workflows["Service"]["withdraw"] = Effect.fn("Workflows.withdraw")(

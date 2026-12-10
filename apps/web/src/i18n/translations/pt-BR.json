@@ -10983,6 +10983,12 @@
   "8ecb601325fea12b": ["Abrir ", ["title"]],
   "bbe34284050132a0": "Abrir a thread criada",
   "8fb2556815ae2a75": "Abrir a thread do subagente",
+  "dc805a651b3d23a7": "Continue",
+  "42b633fa314d2bfd": "Continue thread",
+  "eac51ac4baae31fe": "Answer received · not applied yet",
+  "3555f835bb240346": "Applied to the turn",
+  "a50abf6ff84c25b7": "Goes with the next turn",
+  "bad072e2767795b0": "Not confirmed: the agent may not have got this answer",
   "d75cf9ecf4f0be12": [
     {
       "t": "span",
@@ -22283,6 +22289,8 @@
   "2ec0d5108fd6cebe": "Nenhum workflow ainda. Crie o primeiro arquivo aqui ou peça a um agente para escrever um nessa pasta.",
   "5601350626e8cfe9": "Não carrega",
   "4ac409f8bf70ce6e": "Outras",
+  "2347a5614dd11baf": "Approval",
+  "99d1652dc32c0403": "Question",
   "7d6347e616f3d1dd": "Não foi possível carregar as execuções de workflow",
   "e9afc8b777d5ad22": "Esta execução não está aqui",
   "cfb5a6c51e948b3f": "Este link não diz de qual execução isto vem.",
@@ -22306,6 +22314,7 @@
   "9df234c85ea4dd13": "Execuções",
   "cf89c8609f7d9be1": "Perguntas",
   "ddb4eff81475fcdd": "Fechada em outro lugar",
+  "e0ecf1688819b2c0": "No longer waiting",
   "53df0600313b6fc3": [
     [
       "count",

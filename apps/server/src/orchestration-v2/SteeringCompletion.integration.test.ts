@@ -1432,6 +1432,136 @@ it.effect("restarts the turn for an image when native steering takes text only",
   }),
 );
 
+it.effect("records an answer that restarts the turn as going with the next turn", () =>
+  Effect.gen(function* () {
+    const { started, steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+      "steering-answer-restart",
+      true,
+      true,
+      Effect.void,
+      false,
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      const runId = started[0]!.runId;
+      const now = yield* DateTime.now;
+      const requestId = RuntimeRequestId.make("answer-restart:request");
+      const nodeId = NodeId.make("answer-restart:node");
+      yield* (yield* EventSink.EventSinkV2).write({
+        commandId: CommandId.make("answer-restart:seed"),
+        events: [
+          {
+            id: EventId.make("answer-restart:node"),
+            type: "node.updated",
+            threadId,
+            nodeId,
+            occurredAt: now,
+            payload: {
+              id: nodeId,
+              threadId,
+              runId,
+              parentNodeId: null,
+              rootNodeId: nodeId,
+              kind: "user_input_request",
+              status: "waiting",
+              countsForRun: false,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              runtimeRequestId: requestId,
+              checkpointScopeId: null,
+              startedAt: now,
+              completedAt: null,
+            },
+          },
+          {
+            id: EventId.make("answer-restart:request"),
+            type: "runtime-request.updated",
+            threadId,
+            nodeId,
+            occurredAt: now,
+            payload: {
+              id: requestId,
+              nodeId,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: { type: "message" },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          },
+          {
+            id: EventId.make("answer-restart:item"),
+            type: "turn-item.updated",
+            threadId,
+            nodeId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make("answer-restart:item"),
+              type: "user_input_request",
+              threadId,
+              runId,
+              nodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 0,
+              status: "waiting",
+              title: null,
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+              requestId,
+              questions: [
+                { id: "screen", header: "Screen", question: "Which screen?", options: [] },
+              ],
+            },
+          },
+        ],
+      });
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make("answer-restart:respond"),
+        threadId,
+        requestId,
+        answers: { screen: "this one" },
+        attachmentsByQuestionId: {
+          screen: [
+            {
+              type: "image",
+              id: ChatAttachmentId.make("answer-restart-image"),
+              name: "screen.png",
+              mimeType: "image/png",
+              sizeBytes: 4,
+            },
+          ],
+        },
+      });
+      yield* worker.drain();
+      assert.deepEqual(steered, []);
+      assert.deepEqual(
+        started.map((turn) => [turn.message.text, turn.message.attachments.length]),
+        [
+          ["first", 0],
+          ["Which screen?\nthis one", 1],
+        ],
+      );
+      // No steer effect will confirm it, so a restart cannot later call it unconfirmed.
+      assert.deepInclude(
+        (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests.find(
+          (request) => request.id === requestId,
+        ),
+        { status: "resolved", delivery: "next_turn" },
+      );
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
 it.effect.each(["complete", "stop-before-end"] as const)(
   "starts a steer that missed the turn in its place on the saved next-turn selection: %s",
   (timing) =>

@@ -7,7 +7,9 @@ import {
   workflowReferenceThreadId,
   type WorkflowQuestionView,
 } from "@t3tools/client-runtime/workflows";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
+  type ThreadId,
   workflowQuestionKey,
   type WorkflowQuestion,
   type WorkflowRun,
@@ -26,8 +28,20 @@ export interface WorkflowInboxAsk {
 }
 
 /**
+ * A thread waiting on a person, listed under Needs you beside the workflows' questions. A
+ * question only asks; an authorization holds back the action it would let the agent take.
+ */
+export interface WorkflowInboxThreadAsk {
+  readonly threadId: ThreadId;
+  readonly kind: "question" | "authorization";
+  readonly title: string;
+  readonly askedAt: string;
+}
+
+/**
  * A row of the list, in either scope: an open question with its run under Needs you, a whole run
- * under All runs. Either way the same row, decided where it stands when it has an ask.
+ * under All runs. Either way the same row, decided where it stands when it has an ask. A thread's
+ * question has no run: it is answered in its thread, shown beside the list.
  */
 export interface WorkflowInboxRow {
   readonly key: string;
@@ -36,6 +50,7 @@ export interface WorkflowInboxRow {
   readonly run: WorkflowRun | null;
   readonly ask: WorkflowInboxAsk | null;
   readonly item: "issue" | "pr" | "other";
+  readonly thread?: WorkflowInboxThreadAsk;
 }
 
 const workflowInboxAsk = (question: WorkflowQuestion): WorkflowInboxAsk => ({
@@ -74,6 +89,42 @@ export function workflowInboxRows(snapshot: WorkflowRunsSnapshot): ReadonlyArray
   });
 }
 
+/** The threads of one environment that wait on a person, as rows of Needs you. */
+export function workflowInboxThreadRows(
+  shells: ReadonlyArray<
+    Pick<
+      EnvironmentThreadShell,
+      "id" | "title" | "archivedAt" | "deletedAt" | "pendingUserInputAt" | "pendingApprovalAt"
+    >
+  >,
+): ReadonlyArray<WorkflowInboxRow> {
+  return shells.flatMap((shell) => {
+    if (shell.archivedAt !== null || shell.deletedAt !== null) return [];
+    const approvalAt = shell.pendingApprovalAt ?? null;
+    const questionAt = shell.pendingUserInputAt ?? null;
+    const askedAt = approvalAt ?? questionAt;
+    if (askedAt === null) return [];
+    return [
+      {
+        key: `thread:${shell.id}`,
+        runId: "",
+        run: null,
+        ask: null,
+        item: "other" as const,
+        thread: {
+          threadId: shell.id,
+          kind: approvalAt === null ? ("question" as const) : ("authorization" as const),
+          title: shell.title,
+          askedAt,
+        },
+      },
+    ];
+  });
+}
+
+/** When the row's question was asked, for ordering; a row without one sorts first. */
+const askedAtOf = (row: WorkflowInboxRow) => row.ask?.question.askedAt ?? row.thread?.askedAt ?? "";
+
 const firstQuestion = (node: WorkflowRunNode): WorkflowQuestion | undefined =>
   node.questions[0] ?? node.children.map(firstQuestion).find((question) => question !== undefined);
 
@@ -98,6 +149,7 @@ const matchesText = (row: WorkflowInboxRow, text: string) => {
   if (words.length === 0) return true;
   const haystack = [
     row.ask?.view.title ?? "",
+    row.thread?.title ?? "",
     row.run?.title ?? "",
     row.run?.workflow ?? "",
     ...(row.run?.tags ?? []),
@@ -133,8 +185,7 @@ export function workflowInboxQueue(
     .filter(matches)
     .toSorted(
       (left, right) =>
-        direction *
-          (left.ask?.question.askedAt ?? "").localeCompare(right.ask?.question.askedAt ?? "") ||
+        direction * askedAtOf(left).localeCompare(askedAtOf(right)) ||
         left.key.localeCompare(right.key),
     );
 }

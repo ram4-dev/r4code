@@ -10,7 +10,10 @@ import {
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type EnvironmentId,
+  type OrchestrationV2RuntimeRequestDelivery,
+  type OrchestrationV2TurnItem,
   type ThreadId,
+  type UserInputAttachmentAnswerPayload,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useSyncLayout } from "@legendapp/list/react";
@@ -736,6 +739,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       }
       trailing={
         <>
+          {item?.type === "user_input_request" || item?.type === "approval_request" ? (
+            <AnswerDeliveryNote item={item} />
+          ) : null}
           {/* Notices skip the timestamp so hovering never moves Sign in. */}
           {item?.type !== "system_notice" ? (
             <TimelineRowTimestamp
@@ -855,6 +861,83 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       ) : null}
     </WorkLogRow>
   );
+}
+
+/**
+ * Where a recorded answer got to: received, in the turn, held for the next turn, or lost with the
+ * process that would have taken it, which the composer can carry on from.
+ */
+function AnswerDeliveryNote({
+  item,
+}: {
+  readonly item: Extract<
+    OrchestrationV2TurnItem,
+    { readonly type: "user_input_request" | "approval_request" }
+  >;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const gt = useGT();
+  const delivery = ctx.answerDeliveries.get(item.requestId);
+  if (delivery === undefined) return null;
+  const continueText =
+    item.type === "user_input_request" && item.questionAnswer !== undefined
+      ? answeredQuestionsText(item.questionAnswer, userInputRequestQuestions(item))
+      : gt({ context: "a message asking the agent to carry on" })`Continue`;
+  const label = answerDeliveryLabel(delivery, gt);
+  return (
+    <span className="flex shrink-0 items-center gap-2" onClick={stopRowToggle}>
+      <span
+        role="status"
+        data-answer-delivery={delivery}
+        className={cn(
+          "text-xs",
+          delivery === "not_applied" ? "text-warning-foreground" : "text-muted-foreground",
+        )}
+      >
+        {label}
+      </span>
+      {delivery === "not_applied" && ctx.canOperateThread && ctx.onPrefillComposer ? (
+        <InlineButton
+          onClick={(event) => {
+            event.stopPropagation();
+            ctx.onPrefillComposer?.(continueText);
+          }}
+          onKeyDown={stopRowToggle}
+        >
+          {gt`Continue thread`}
+        </InlineButton>
+      ) : null}
+    </span>
+  );
+}
+
+export function answerDeliveryLabel(
+  delivery: OrchestrationV2RuntimeRequestDelivery,
+  gt: ReturnType<typeof useGT>,
+) {
+  return {
+    pending: gt`Answer received · not applied yet`,
+    applied: gt`Applied to the turn`,
+    next_turn: gt`Goes with the next turn`,
+    not_applied: gt`Not confirmed: the agent may not have got this answer`,
+  }[delivery];
+}
+
+function answeredQuestionsText(
+  answer: UserInputAttachmentAnswerPayload,
+  questions: ReturnType<typeof userInputRequestQuestions>,
+) {
+  return Object.keys(answer.answers)
+    .flatMap((questionId) => {
+      const text = getQuestionAnswerText(
+        answer.answers[questionId],
+        questions?.find((question) => question.id === questionId),
+      );
+      if (!text) return [];
+      const question = answer.questionTextById?.[questionId];
+      return [question ? `${question}\n${text}` : text];
+    })
+    .join("\n\n");
 }
 
 function QuestionAnswerHistory({

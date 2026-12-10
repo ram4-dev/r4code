@@ -414,6 +414,171 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "lets one of two concurrent answers win and records its delivery apart from the answer",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const threadId = ThreadId.make("thread:answer-race");
+      const sessionId = ProviderSessionId.make("session:answer-race");
+      const now = yield* DateTime.now;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-answer-race"),
+        threadId,
+        projectId: ProjectId.make("project:answer-race"),
+        title: "Protected action",
+        modelSelection,
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* projections.apply({
+        id: EventId.make("session:answer-race"),
+        type: "provider-session.attached",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: sessionId,
+          driver: adapter.driver,
+          providerInstanceId: instanceId,
+          status: "ready",
+          cwd: "/repo",
+          model: modelSelection.model,
+          capabilities: CodexProviderCapabilitiesV2,
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
+      });
+      for (const name of ["deploy", "migrate"]) {
+        yield* projections.apply({
+          id: EventId.make(`request:${name}`),
+          type: "runtime-request.updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: RuntimeRequestId.make(name),
+            nodeId: NodeId.make(`node:${name}`),
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "command",
+            status: "pending",
+            responseCapability: { type: "live", providerSessionId: sessionId },
+            createdAt: now,
+            resolvedAt: null,
+          },
+        });
+      }
+      const deploy = RuntimeRequestId.make("deploy");
+      const answers = [
+        { by: "ana", decision: "accept" as const },
+        { by: "beto", decision: "decline" as const },
+      ];
+      const results = yield* Effect.forEach(
+        answers,
+        ({ by, decision }) =>
+          orchestrator
+            .dispatch({
+              type: "runtime-request.respond",
+              commandId: CommandId.make(`answer-race:${by}`),
+              threadId,
+              requestId: deploy,
+              decision,
+              requestedByMemberId: by,
+            })
+            .pipe(Effect.result),
+        { concurrency: "unbounded" },
+      );
+      const winners = answers.filter((_, index) => Result.isSuccess(results[index]!));
+      assert.lengthOf(winners, 1);
+      const winner = winners[0]!;
+      const loser = answers.find((answer) => answer !== winner)!;
+      const resolved = (yield* projections.getThreadProjection(threadId)).runtimeRequests.find(
+        (request) => request.id === deploy,
+      );
+      assert.deepInclude(resolved, {
+        status: "resolved",
+        decision: winner.decision,
+        delivery: "pending",
+        requestedByMemberId: winner.by,
+      });
+      // The protected action reaches the provider once, with the winning decision only.
+      assert.deepEqual(
+        (yield* outbox.listByCommandId(CommandId.make(`answer-race:${winner.by}`))).map(
+          (effect) => effect.request,
+        ),
+        [
+          {
+            type: "runtime-request.respond",
+            providerSessionId: sessionId,
+            requestId: deploy,
+            decision: winner.decision,
+          },
+        ],
+      );
+      assert.deepEqual(
+        yield* outbox.listByCommandId(CommandId.make(`answer-race:${loser.by}`)),
+        [],
+      );
+      // A restart reads the answer still on its way so it can say where it got.
+      assert.deepEqual(
+        (yield* projections.getRuntimeRecoveryProjection(threadId)).runtimeRequests.map(
+          (request) => [request.id, request.status],
+        ),
+        [
+          ["deploy", "resolved"],
+          ["migrate", "pending"],
+        ],
+      );
+
+      const delivery = Effect.fnUntraced(function* (requestId: string) {
+        return (yield* projections.getThreadProjection(threadId)).runtimeRequests.find(
+          (request) => request.id === requestId,
+        )?.delivery;
+      });
+      yield* orchestrator.dispatch({
+        type: "runtime-request.delivery.confirm",
+        commandId: CommandId.make("answer-race:applied"),
+        threadId,
+        requestId: deploy,
+        delivery: "applied",
+      });
+      assert.equal(yield* delivery("deploy"), "applied");
+      // A settled delivery keeps its outcome.
+      yield* orchestrator.dispatch({
+        type: "runtime-request.delivery.confirm",
+        commandId: CommandId.make("answer-race:late-confirm"),
+        threadId,
+        requestId: deploy,
+        delivery: "next_turn",
+      });
+      assert.equal(yield* delivery("deploy"), "applied");
+
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make("answer-migrate"),
+        threadId,
+        requestId: RuntimeRequestId.make("migrate"),
+        decision: "accept",
+      });
+      assert.equal(yield* delivery("migrate"), "pending");
+      yield* orchestrator.dispatch({
+        type: "runtime-request.delivery.fail",
+        commandId: CommandId.make("answer-migrate:failed"),
+        threadId,
+        requestId: RuntimeRequestId.make("migrate"),
+      });
+      assert.equal(yield* delivery("migrate"), "not_applied");
+      assert.isEmpty((yield* projections.getRuntimeRecoveryProjection(threadId)).runtimeRequests);
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("a change to a thread's tool overrides waits for its work and replaces its session", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

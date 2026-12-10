@@ -10908,6 +10908,12 @@
   "8ecb601325fea12b": ["Öppna ", ["title"]],
   "bbe34284050132a0": "Öppna skapad tråd",
   "8fb2556815ae2a75": "Öppna subagenttråd",
+  "dc805a651b3d23a7": "Continue",
+  "42b633fa314d2bfd": "Continue thread",
+  "eac51ac4baae31fe": "Answer received · not applied yet",
+  "3555f835bb240346": "Applied to the turn",
+  "a50abf6ff84c25b7": "Goes with the next turn",
+  "bad072e2767795b0": "Not confirmed: the agent may not have got this answer",
   "d75cf9ecf4f0be12": [
     {
       "t": "span",
@@ -22123,6 +22129,8 @@
   "2ec0d5108fd6cebe": "Inga arbetsflöden än. Skapa den första filen här, eller be en agent skriva en i den mappen.",
   "5601350626e8cfe9": "Går inte att läsa in",
   "4ac409f8bf70ce6e": "Övrigt",
+  "2347a5614dd11baf": "Approval",
+  "99d1652dc32c0403": "Question",
   "7d6347e616f3d1dd": "Kunde inte läsa in arbetsflödeskörningarna",
   "e9afc8b777d5ad22": "Den här körningen finns inte här",
   "cfb5a6c51e948b3f": "Länken säger inte vilken körning det kommer från.",
@@ -22146,6 +22154,7 @@
   "9df234c85ea4dd13": "Körningar",
   "cf89c8609f7d9be1": "Frågor",
   "ddb4eff81475fcdd": "Stängd någon annanstans",
+  "e0ecf1688819b2c0": "No longer waiting",
   "53df0600313b6fc3": [
     [
       "count",

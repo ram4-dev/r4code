@@ -11944,6 +11944,12 @@
   "8ecb601325fea12b": ["Otwórz ", ["title"]],
   "bbe34284050132a0": "Otwórz utworzony wątek",
   "8fb2556815ae2a75": "Otwórz wątek subagenta",
+  "dc805a651b3d23a7": "Continue",
+  "42b633fa314d2bfd": "Continue thread",
+  "eac51ac4baae31fe": "Answer received · not applied yet",
+  "3555f835bb240346": "Applied to the turn",
+  "a50abf6ff84c25b7": "Goes with the next turn",
+  "bad072e2767795b0": "Not confirmed: the agent may not have got this answer",
   "d75cf9ecf4f0be12": [
     {
       "t": "span",
@@ -23893,6 +23899,8 @@
   "2ec0d5108fd6cebe": "Nie ma jeszcze workflowów. Utwórz tu pierwszy plik albo poproś agenta, żeby napisał jeden w tym folderze.",
   "5601350626e8cfe9": "Nie wczytuje się",
   "4ac409f8bf70ce6e": "Inne",
+  "2347a5614dd11baf": "Approval",
+  "99d1652dc32c0403": "Question",
   "7d6347e616f3d1dd": "Nie udało się wczytać uruchomień workflowów",
   "e9afc8b777d5ad22": "Tego uruchomienia tu nie ma",
   "cfb5a6c51e948b3f": "Ten link nie wskazuje, z którego uruchomienia to pochodzi.",
@@ -23916,6 +23924,7 @@
   "9df234c85ea4dd13": "Uruchomienia",
   "cf89c8609f7d9be1": "Pytania",
   "ddb4eff81475fcdd": "Zamknięte gdzie indziej",
+  "e0ecf1688819b2c0": "No longer waiting",
   "53df0600313b6fc3": [
     [
       "count",

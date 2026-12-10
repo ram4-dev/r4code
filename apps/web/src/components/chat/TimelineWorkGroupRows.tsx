@@ -57,6 +57,7 @@ import {
   ThreadReadLabel,
   ReasoningTraceContent,
   SimpleWorkEntryRow,
+  answerDeliveryLabel,
 } from "./TimelineWorkEntryRow";
 import {
   sliceThoughtPreviewSource,
@@ -717,9 +718,17 @@ export function WorkGroupToggleTimelineRow({
   row: Extract<TimelineRow, { kind: "work-toggle" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const gt = useGT();
   const serverIcon = useMcpServerIcon(row.toolSourceKey);
+  const delivery =
+    row.approvalRequestId === undefined
+      ? undefined
+      : ctx.answerDeliveries.get(row.approvalRequestId);
   return (
     <WorkGroupHeader
+      {...(delivery === undefined || delivery === "applied" || row.expanded
+        ? {}
+        : { note: answerDeliveryLabel(delivery, gt), noteWarns: delivery === "not_applied" })}
       label={row.summary}
       iconName={row.toolSurface ?? toolGroupSummaryIconName(row.summaryKind)}
       toolIcon={row.toolIcon ?? serverIcon}
@@ -741,6 +750,8 @@ function WorkGroupHeader(props: {
   createdAt: string;
   timestampFormat: TimestampFormat;
   onToggle: () => void;
+  note?: string;
+  noteWarns?: boolean;
 }) {
   const gt = useGT();
   return (
@@ -758,7 +769,23 @@ function WorkGroupHeader(props: {
       }
       label={<span className="block truncate">{props.label}</span>}
       trailing={
-        <TimelineRowTimestamp createdAt={props.createdAt} timestampFormat={props.timestampFormat} />
+        <>
+          {props.note ? (
+            <span
+              role="status"
+              className={cn(
+                "shrink-0 text-xs",
+                props.noteWarns ? "text-warning-foreground" : "text-muted-foreground",
+              )}
+            >
+              {props.note}
+            </span>
+          ) : null}
+          <TimelineRowTimestamp
+            createdAt={props.createdAt}
+            timestampFormat={props.timestampFormat}
+          />
+        </>
       }
     />
   );

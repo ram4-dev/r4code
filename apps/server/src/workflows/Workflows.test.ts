@@ -2995,6 +2995,57 @@ it.effect(
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect("an answer naming its asking wins once, and is refused when stale or second", () =>
+  Effect.gen(function* () {
+    const { boot } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("described", {}, { idempotencyKey: "v" });
+        yield* workflows.waitFor(runId, status("waiting"));
+        const [question] = yield* workflows.questions;
+        const askedAt = question!.askedAt;
+        const stale = yield* workflows
+          .answer(runId, "wanted", { choice: "Yes" }, undefined, "2000-01-01T00:00:00.000Z")
+          .pipe(Effect.flip);
+        assert.include(stale.message, "asked again");
+        const laptop = { label: "Laptop", sessionId: "session-laptop" };
+        const phone = { label: "Phone", sessionId: "session-phone" };
+        const [first, second] = yield* Effect.all(
+          [
+            workflows.answer(runId, "wanted", { choice: "Yes" }, laptop, askedAt).pipe(Effect.exit),
+            workflows
+              .answer(runId, "wanted", { choice: "Later" }, phone, askedAt)
+              .pipe(Effect.exit),
+          ],
+          { concurrency: "unbounded" },
+        );
+        const outcomes = [first!, second!].map(Exit.isSuccess);
+        assert.deepStrictEqual(outcomes.toSorted(), [false, true]);
+        const lost = [first!, second!].find(Exit.isFailure)!;
+        assert.include(String(lost.cause), "no longer open");
+        const done = yield* workflows.waitFor(runId, status("completed"));
+        const { choice, answeredBy } = done.result as {
+          readonly choice: string;
+          readonly answeredBy: string;
+        };
+        assert.deepStrictEqual(
+          [choice, answeredBy],
+          Exit.isSuccess(first!) ? ["Yes", "Laptop"] : ["Later", "Phone"],
+        );
+        // Once answered, the same asking is refused rather than quietly dropped, except as the
+        // winner's own retry after its reply was lost.
+        const [winner, loser] = Exit.isSuccess(first!) ? [laptop, phone] : [phone, laptop];
+        const late = yield* workflows
+          .answer(runId, "wanted", { choice: "Later" }, loser, askedAt)
+          .pipe(Effect.flip);
+        assert.include(late.message, "no longer open");
+        yield* workflows.answer(runId, "wanted", { choice: "Yes" }, winner, askedAt);
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 /** What the run's `merge` question was answered with. */
 const mergeAnswer = (steps: ReadonlyArray<{ readonly name: string; readonly result: unknown }>) =>
   steps.find((step) => step.name === "merge")!.result as { readonly answeredAt: string };

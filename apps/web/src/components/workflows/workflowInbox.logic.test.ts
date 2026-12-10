@@ -1,7 +1,12 @@
-import type { WorkflowRunsSnapshot } from "@t3tools/contracts";
+import { ThreadId, type WorkflowRunsSnapshot } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { workflowInboxNext, workflowInboxRows } from "./workflowInbox.logic";
+import {
+  workflowInboxNext,
+  workflowInboxQueue,
+  workflowInboxRows,
+  workflowInboxThreadRows,
+} from "./workflowInbox.logic";
 
 const run = (runId: string, title: string, url: string) => ({
   runId,
@@ -70,5 +75,53 @@ describe("workflow inbox queue", () => {
     // The last row resolved: the nearest open one before it.
     expect(workflowInboxNext(rows, c, (key) => key === a)).toBe(a);
     expect(workflowInboxNext(rows, c, () => false)).toBeNull();
+  });
+
+  it("lists waiting threads beside the questions, in the order they were asked", () => {
+    const shell = (id: string, at: { question?: string; approval?: string }, archived = false) => ({
+      id: ThreadId.make(id),
+      title: `Thread ${id}`,
+      archivedAt: archived ? "2026-12-01T09:00:00.000Z" : null,
+      deletedAt: null,
+      pendingUserInputAt: at.question ?? null,
+      pendingApprovalAt: at.approval ?? null,
+    });
+    const threads = workflowInboxThreadRows([
+      shell("asks", { question: "2026-12-01T10:30:00.000Z" }),
+      shell("deploys", { approval: "2026-12-01T11:30:00.000Z" }),
+      shell("idle", {}),
+      shell("archived", { question: "2026-12-01T09:30:00.000Z" }, true),
+    ]);
+    expect(threads.map((row) => [row.key, row.thread?.kind])).toEqual([
+      ["thread:asks", "question"],
+      ["thread:deploys", "authorization"],
+    ]);
+    const queue = workflowInboxQueue([...rows, ...threads], [], {
+      text: "",
+      kind: null,
+      sort: "oldest",
+    });
+    expect(keys(queue)).toEqual([
+      keys(rows)[0],
+      "thread:asks",
+      keys(rows)[1],
+      "thread:deploys",
+      keys(rows)[2],
+    ]);
+    // A workflow kind narrows to that kind's questions; words find a thread by its title.
+    expect(
+      keys(
+        workflowInboxQueue([...rows, ...threads], [], { text: "", kind: "bug", sort: "oldest" }),
+      ),
+    ).not.toContain("thread:asks");
+    expect(
+      keys(
+        workflowInboxQueue([...rows, ...threads], [], {
+          text: "deploys",
+          kind: null,
+          sort: "oldest",
+        }),
+      ),
+    ).toEqual(["thread:deploys"]);
   });
 });

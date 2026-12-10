@@ -1979,6 +1979,7 @@ function WorkflowQuestionCard({
       input: {
         runId: question.runId,
         name: question.name,
+        askedAt: question.askedAt,
         choice: choice.value,
         ...(given === "" ? {} : { reason: given }),
       },

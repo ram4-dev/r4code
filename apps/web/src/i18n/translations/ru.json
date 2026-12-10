@@ -11866,6 +11866,12 @@
   "8ecb601325fea12b": ["Открыть ", ["title"]],
   "bbe34284050132a0": "Открыть созданный тред",
   "8fb2556815ae2a75": "Открыть тред субагента",
+  "dc805a651b3d23a7": "Continue",
+  "42b633fa314d2bfd": "Continue thread",
+  "eac51ac4baae31fe": "Answer received · not applied yet",
+  "3555f835bb240346": "Applied to the turn",
+  "a50abf6ff84c25b7": "Goes with the next turn",
+  "bad072e2767795b0": "Not confirmed: the agent may not have got this answer",
   "d75cf9ecf4f0be12": [
     {
       "t": "span",
@@ -23727,6 +23733,8 @@
   "2ec0d5108fd6cebe": "Воркфлоу пока нет. Создайте первый файл здесь или попросите агента написать его в этой папке.",
   "5601350626e8cfe9": "Не загружается",
   "4ac409f8bf70ce6e": "Другое",
+  "2347a5614dd11baf": "Approval",
+  "99d1652dc32c0403": "Question",
   "7d6347e616f3d1dd": "Не удалось загрузить запуски воркфлоу",
   "e9afc8b777d5ad22": "Этого запуска здесь нет",
   "cfb5a6c51e948b3f": "В этой ссылке не указано, из какого запуска это.",
@@ -23750,6 +23758,7 @@
   "9df234c85ea4dd13": "Запуски",
   "cf89c8609f7d9be1": "Вопросы",
   "ddb4eff81475fcdd": "Закрыт в другом месте",
+  "e0ecf1688819b2c0": "No longer waiting",
   "53df0600313b6fc3": [
     [
       "count",

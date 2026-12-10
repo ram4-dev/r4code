@@ -10943,6 +10943,12 @@
   "8ecb601325fea12b": ["Abrir ", ["title"]],
   "bbe34284050132a0": "Abrir el hilo creado",
   "8fb2556815ae2a75": "Abrir el hilo del subagente",
+  "dc805a651b3d23a7": "Continuar",
+  "42b633fa314d2bfd": "Continuar el hilo",
+  "eac51ac4baae31fe": "Respuesta recibida · aún sin aplicar",
+  "3555f835bb240346": "Aplicada al turno",
+  "a50abf6ff84c25b7": "Va con el próximo turno",
+  "bad072e2767795b0": "Sin confirmar: puede que el agente no haya recibido esta respuesta",
   "d75cf9ecf4f0be12": [
     {
       "t": "span",
@@ -22263,6 +22269,8 @@
   "2ec0d5108fd6cebe": "Aún no hay flujos de trabajo. Crea aquí el primer archivo o pide a un agente que escriba uno en esa carpeta.",
   "5601350626e8cfe9": "No se carga",
   "4ac409f8bf70ce6e": "Otras",
+  "2347a5614dd11baf": "Aprobación",
+  "99d1652dc32c0403": "Pregunta",
   "7d6347e616f3d1dd": "No se pudieron cargar las ejecuciones de flujos de trabajo",
   "e9afc8b777d5ad22": "Esta ejecución no está aquí",
   "cfb5a6c51e948b3f": "Este enlace no indica de qué ejecución proviene.",
@@ -22286,6 +22294,7 @@
   "9df234c85ea4dd13": "Ejecuciones",
   "cf89c8609f7d9be1": "Preguntas",
   "ddb4eff81475fcdd": "Cerrada en otro lugar",
+  "e0ecf1688819b2c0": "Ya no espera",
   "53df0600313b6fc3": [
     [
       "count",

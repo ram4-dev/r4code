@@ -111,6 +111,8 @@ describe("V2 preview upgrade", () => {
         [130, "CleanMessageSearchIndex"],
         [131, "WorkflowRunResultPreviews"],
         [132, "ProjectMembers"],
+        [133, "ProjectBoard"],
+        [134, "ScheduledTaskGitHubRecipes"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

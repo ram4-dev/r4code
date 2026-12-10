@@ -9,16 +9,21 @@ on:
       title: { type: string, required: true, description: Name shown in the comment }
 env:
   PR: ${{ github.event.pull_request.number }}
+  BASE_REF: ${{ github.event.pull_request.base.ref }}
   BASE_SHA: ${{ github.event.pull_request.base.sha }}
   HEAD_SHA: ${{ github.event.pull_request.head.sha }}
   REVIEWER: ${{ inputs.reviewer }}
   TITLE: ${{ inputs.title }}
+  # A title or body edit leaves the diff alone: the job confirms the head already has a review instead of
+  # repeating it. It still runs and reports, so the newest run of the caller always publishes a real `review` check.
+  EDIT_ONLY: ${{ github.event.action == 'edited' && !github.event.changes.base }}
 jobs:
   review:
     name: review
     # A fork PR runs on a hosted runner and fails below: a skipped check would count as passed, and fork code never
     # runs on the self-hosted runner. The caller skips drafts, so no skipped review check reaches them either.
-    runs-on: ${{ github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || 'ai-review' }}
+    # An edit-only run reads comments with the job token and never touches PR code, so a hosted runner is enough.
+    runs-on: ${{ (github.event.pull_request.head.repo.full_name != github.repository || (github.event.action == 'edited' && !github.event.changes.base)) && 'ubuntu-24.04' || 'ai-review' }}
     timeout-minutes: 25
     permissions: { contents: read, pull-requests: write }
     steps:
@@ -27,9 +32,35 @@ jobs:
         run: |
           echo "::error::Las PRs desde forks no reciben review de agentes. Un admin puede mergearla con bypass."
           exit 1
+      - name: Confirm the head was already reviewed
+        if: env.EDIT_ONLY == 'true' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        # Only the header lines this workflow writes count, by exact match: the rest of the comment is agent output.
+        # A review of an older base ref does not count; a comment from before the base marker existed is trusted only
+        # for the default branch, where the base cannot have been moved by an edit. A review still running for this head
+        # is awaited, because this run is the newest and would otherwise decide the check before that review
+        # publishes. The wait stays well under the job timeout so the failure explains itself.
+        run: |
+          marker="<!-- ai-review:$REVIEWER -->"
+          legacy=false; [ "$BASE_REF" = "$DEFAULT_BRANCH" ] && legacy=true
+          for _ in $(seq 54); do
+            id=$(gh api "repos/$GH_REPO/issues/$PR/comments" --paginate --jq '.[]' | jq -r --arg m "$marker" \
+              --arg h "<!-- ai-review-sha:$HEAD_SHA -->" --arg b "<!-- ai-review-base:$BASE_REF -->" --argjson legacy "$legacy" '
+              (.body | gsub("\r"; "") | split("\n")) as $l
+              | select(.user.login == "github-actions[bot]" and $l[0] == $m and $l[1] == $h
+                and (if ($l[2] // "") | startswith("<!-- ai-review-base:") then $l[2] == $b else $legacy end)) | .id' | head -n1)
+            if [ -n "$id" ]; then echo "$TITLE already reviewed ${HEAD_SHA:0:7} against $BASE_REF (comment $id)."; exit 0; fi
+            sleep 20
+          done
+          echo "::error::No $TITLE review of ${HEAD_SHA:0:7} against $BASE_REF was published. Re-run the review workflow."
+          exit 1
       # actions/checkout fails on this repo with the runner's git: it runs `git submodule foreach`, and .repos/ has
       # submodule entries without .gitmodules. The repo is public, so a plain fetch needs no credentials.
       - name: Check out the PR head
+        if: env.EDIT_ONLY != 'true'
         run: |
           # The workspace persists between runs; a failure here must not show the previous run's agent log.
           rm -rf .review
@@ -43,6 +74,7 @@ jobs:
           git checkout -q --force --detach "$HEAD_SHA"
           git clean -qffdx
       - name: Prepare the review
+        if: env.EDIT_ONLY != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -119,7 +151,7 @@ jobs:
           sys.exit(1 if windows & text_windows else 0)
           CHECK_EOF
       - name: Review with Claude Code
-        if: inputs.reviewer == 'claude'
+        if: env.EDIT_ONLY != 'true' && inputs.reviewer == 'claude'
         env:
           MODEL: ${{ vars.CLAUDE_REVIEW_MODEL || 'opus' }}
         run: |
@@ -143,7 +175,7 @@ jobs:
             < /dev/null) > .review/out.md 2> .review/agent.log
           [ -s .review/out.md ] || { echo "::error::Claude Code returned no output."; exit 1; }
       - name: Review with Gemini (Antigravity CLI)
-        if: inputs.reviewer == 'gemini'
+        if: env.EDIT_ONLY != 'true' && inputs.reviewer == 'gemini'
         env:
           MODEL: ${{ vars.GEMINI_REVIEW_MODEL || 'gemini-4-neon-high' }}
         run: |
@@ -166,12 +198,13 @@ jobs:
             --print="$prompt" < /dev/null) > .review/out.md 2> .review/agent.log
           [ -s .review/out.md ] || { echo "::error::agy returned no output."; exit 1; }
       - name: Show the agent log
-        if: failure()
+        if: failure() && env.EDIT_ONLY != 'true'
         run: |
           [ -f .review/agent.log ] || exit 0
           if python3 .review/check-secrets.py .review/agent.log; then tail -n 40 .review/agent.log
           else echo "::error::The agent log quotes a credential stored on the runner; it is not shown."; fi
       - name: Post the review
+        if: env.EDIT_ONLY != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -181,9 +214,11 @@ jobs:
           python3 .review/check-secrets.py .review/out.md \
             || { echo "::error::The review quotes a credential stored on the runner; it was not published."; exit 1; }
           marker="<!-- ai-review:$REVIEWER -->"
-          { echo "$marker"; echo "<!-- ai-review-sha:$HEAD_SHA -->"; echo "## Review de $TITLE${model:+ ($model)}"; echo
+          { echo "$marker"; echo "<!-- ai-review-sha:$HEAD_SHA -->"
+            echo "<!-- ai-review-base:$BASE_REF -->"; echo "## Review de $TITLE${model:+ ($model)}"; echo
             echo "_Sobre ${HEAD_SHA:0:7}._"; echo
-            cat .review/out.md; } > .review/comment.md
+            # The agent's text must not be able to forge the header lines the edit check trusts.
+            sed 's/<!--[[:space:]]*ai-review/\&lt;!-- ai-review/Ig' .review/out.md; } > .review/comment.md
           cat .review/comment.md >> "$GITHUB_STEP_SUMMARY"
           id=$(gh api "repos/$GH_REPO/issues/$PR/comments" --paginate \
             --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | head -n1)

@@ -1,0 +1,70 @@
+{
+  "headers": {
+    "content-type": "application/json",
+    "user-agent": "GitHub-Hookshot/7f4b9a2",
+    "x-github-event": "pull_request",
+    "x-github-delivery": "5b0a5a40-d6a0-11ef-8a1c-6f3a6c1c2e10",
+    "x-github-hook-id": "523456789",
+    "x-github-hook-installation-target-type": "repository",
+    "x-github-hook-installation-target-id": "876543210"
+  },
+  "body": {
+    "action": "opened",
+    "number": 12,
+    "pull_request": {
+      "url": "https://api.github.com/repos/acme/widgets/pulls/12",
+      "id": 2210000012,
+      "html_url": "https://github.com/acme/widgets/pull/12",
+      "number": 12,
+      "state": "open",
+      "draft": false,
+      "title": "Cache widget lookups",
+      "body": "Avoids a second query per render.",
+      "user": {
+        "login": "octocat",
+        "id": 583231,
+        "type": "User"
+      },
+      "head": {
+        "label": "octocat:cache-lookups",
+        "ref": "cache-lookups",
+        "sha": "6dcb09b5b57875f334f61aebed695e2e4193db5e",
+        "repo": {
+          "id": 876543210,
+          "name": "widgets",
+          "full_name": "acme/widgets",
+          "fork": false
+        }
+      },
+      "base": {
+        "label": "acme:main",
+        "ref": "main",
+        "sha": "9049f1265b7d61be4a8904a9a27120d2064dab3b",
+        "repo": {
+          "id": 876543210,
+          "name": "widgets",
+          "full_name": "acme/widgets",
+          "fork": false
+        }
+      },
+      "author_association": "MEMBER"
+    },
+    "repository": {
+      "id": 876543210,
+      "name": "widgets",
+      "full_name": "acme/widgets",
+      "private": false,
+      "owner": {
+        "login": "acme",
+        "id": 9919,
+        "type": "Organization"
+      },
+      "html_url": "https://github.com/acme/widgets"
+    },
+    "sender": {
+      "login": "octocat",
+      "id": 583231,
+      "type": "User"
+    }
+  }
+}

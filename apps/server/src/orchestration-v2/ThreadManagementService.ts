@@ -172,6 +172,8 @@ export interface ThreadManagementSendInput {
   readonly outputSchema?: Readonly<Record<string, Schema.Json>>;
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
+  /** The project member these words act for; the run starts only while that member may run it. */
+  readonly requestedByMemberId?: string;
 }
 
 export interface ThreadManagementSendResult {
@@ -983,6 +985,9 @@ const make = Effect.gen(function* () {
       ...(mode === "queue" ? { explicitQueue: true as const } : {}),
       createdBy: input.createdBy,
       creationSource: input.creationSource,
+      ...(input.requestedByMemberId === undefined
+        ? {}
+        : { requestedByMemberId: input.requestedByMemberId }),
     });
     const projection = yield* getProjectThreadRecords(input, ["runs", "messages", "turnItems"], {
       messageIds: [input.messageId],

@@ -1552,8 +1552,8 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
   answers: Schema.optional(ProviderUserInputAnswers),
   /** Absent until answered, and on answers older servers recorded. */
   delivery: Schema.optional(OrchestrationV2RuntimeRequestDelivery),
-  /** The project member whose session answered; absent when the owner did. */
-  answeredByMemberId: Schema.optional(TrimmedNonEmptyString),
+  /** The project member who answered, stamped by the server. */
+  requestedByMemberId: Schema.optional(TrimmedNonEmptyString),
 });
 export type OrchestrationV2RuntimeRequest = typeof OrchestrationV2RuntimeRequest.Type;
 

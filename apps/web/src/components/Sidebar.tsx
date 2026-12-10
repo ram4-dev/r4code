@@ -1362,6 +1362,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       : { id: "pin", label: gt`Pin project`, icon: "pin" },
                   ]
                 : []),
+              { id: "board", label: gt`Open board` },
               { id: "project-settings", label: gt`Project settings`, icon: "settings" },
             ],
             position,
@@ -1379,6 +1380,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           case "pin":
           case "unpin":
             setProjectGroupPinned(group, clicked.value === "pin");
+            return;
+          case "board":
+            if (isMobile) setOpenMobile(false);
+            void router.navigate({
+              to: "/board",
+              search: { env: group.environmentId, project: group.id },
+            });
             return;
           case "project-settings":
             openProjectSettings(group);

@@ -8,6 +8,8 @@ import {
   type ProjectId,
   ScheduledTaskId,
   type ScheduledTask,
+  type ScheduledTaskGitHubEvent,
+  type ScheduledTaskGitHubRecipe,
   type ScheduledTaskSchedule,
   type ScheduledTaskThreadMode,
   type ScheduledTaskUpsertSchedule,
@@ -163,12 +165,87 @@ export interface DraftState {
   readonly filters: ReadonlyArray<WebhookFilterDraft>;
   /** The filter rows the form opened with. */
   readonly savedFilters: ReadonlyArray<WebhookFilterDraft>;
+  readonly githubEnabled: boolean;
+  /** Whether the task had a recipe when the form opened, so turning it off removes it. */
+  readonly savedGithub: boolean;
+  readonly githubRepository: string;
+  readonly githubInstallationId: string;
+  readonly githubEvents: ReadonlySet<ScheduledTaskGitHubEvent>;
+  readonly githubReadPullRequest: boolean;
+  readonly githubPublishReview: boolean;
+  readonly githubCreateIssue: boolean;
+}
+
+export const GITHUB_EVENTS: ReadonlyArray<ScheduledTaskGitHubEvent> = [
+  "opened",
+  "reopened",
+  "ready_for_review",
+  "synchronize",
+];
+
+export const GITHUB_DRAFT_DEFAULTS = {
+  githubEnabled: false,
+  savedGithub: false,
+  githubRepository: "",
+  githubInstallationId: "",
+  githubEvents: new Set<ScheduledTaskGitHubEvent>(["opened", "synchronize"]),
+  githubReadPullRequest: true,
+  githubPublishReview: false,
+  githubCreateIssue: false,
+} as const;
+
+/**
+ * The recipe a save sends: undefined keeps what is stored, null removes it. The publishing
+ * permissions start off, so a new recipe only reads until the user grants more.
+ */
+export function githubRecipeFromDraft(
+  draft: DraftState,
+  resolve: MessageResolver = m,
+): { readonly recipe: ScheduledTaskGitHubRecipe | null | undefined } | { readonly error: string } {
+  if (draft.scheduleMode !== "webhook" || !draft.githubEnabled) {
+    return { recipe: draft.savedGithub ? null : undefined };
+  }
+  const repository = draft.githubRepository
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, "")
+    .replace(/\.git$/i, "")
+    .replace(/\/+$/, "");
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) {
+    return { error: resolve(msg("Enter the repository as owner/name.")) };
+  }
+  const installationId = draft.githubInstallationId.trim();
+  if (installationId !== "" && !/^\d{1,20}$/.test(installationId)) {
+    return {
+      error: resolve(msg("The installation ID is a number, or empty for a repository webhook.")),
+    };
+  }
+  if (draft.githubEvents.size === 0) {
+    return { error: resolve(msg("Pick at least one pull request event.")) };
+  }
+  return {
+    recipe: {
+      repository,
+      ...(installationId === "" ? {} : { installationId }),
+      events: GITHUB_EVENTS.filter((event) => draft.githubEvents.has(event)),
+      permissions: {
+        readPullRequest: draft.githubReadPullRequest,
+        publishReview: draft.githubPublishReview,
+        createIssue: draft.githubCreateIssue,
+      },
+    },
+  };
 }
 
 export const WEBHOOK_SIGNATURE_DEFAULTS = {
   signatureHeader: "x-hub-signature-256",
   signatureEncoding: "hex",
   signaturePrefix: "sha256=",
+} as const;
+
+const GITHUB_SIGNATURE = {
+  header: WEBHOOK_SIGNATURE_DEFAULTS.signatureHeader,
+  encoding: WEBHOOK_SIGNATURE_DEFAULTS.signatureEncoding,
+  prefix: WEBHOOK_SIGNATURE_DEFAULTS.signaturePrefix,
 } as const;
 
 /** Formats a date as a `datetime-local` input value in the browser's time zone. */
@@ -279,16 +356,20 @@ export function scheduleFromDraft(draft: DraftState): ScheduledTaskUpsertSchedul
     const parsedFilters = parseWebhookFilterDrafts(draft.filters);
     if (!("filters" in parsedFilters)) return null;
     const secret = draft.signatureSecret.trim();
+    // A GitHub recipe always checks GitHub's own signature.
+    const github = draft.githubEnabled;
     return {
       type: "webhook",
-      signature: draft.signatureEnabled
-        ? {
-            header: draft.signatureHeader.trim(),
-            encoding: draft.signatureEncoding,
-            prefix: draft.signaturePrefix,
-            ...(secret ? { secret } : {}),
-          }
-        : null,
+      signature: github
+        ? { ...GITHUB_SIGNATURE, ...(secret ? { secret } : {}) }
+        : draft.signatureEnabled
+          ? {
+              header: draft.signatureHeader.trim(),
+              encoding: draft.signatureEncoding,
+              prefix: draft.signaturePrefix,
+              ...(secret ? { secret } : {}),
+            }
+          : null,
       maxDeliveryAgeMinutes,
       ...(replayKey || coalesceKey || coalesceWindowSeconds !== undefined
         ? {
@@ -375,6 +456,18 @@ export function taskToDraft(task: ScheduledTask): DraftState {
         : "",
     filters,
     savedFilters: filters,
+    ...(task.github === undefined
+      ? GITHUB_DRAFT_DEFAULTS
+      : {
+          githubEnabled: true,
+          savedGithub: true,
+          githubRepository: task.github.repository,
+          githubInstallationId: task.github.installationId ?? "",
+          githubEvents: new Set(task.github.events),
+          githubReadPullRequest: task.github.permissions.readPullRequest,
+          githubPublishReview: task.github.permissions.publishReview,
+          githubCreateIssue: task.github.permissions.createIssue,
+        }),
   };
 }
 

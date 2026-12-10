@@ -9,6 +9,8 @@ Los admins del repo pueden saltear el ruleset.
 
 Los dos workflows llaman a `.github/workflows/agent-review.yml`, que tiene el prompt, el control de credenciales y la publicación. Esas piezas viven en `.github/workflows/` para que solo un cambio ahí pueda modificarlas. Cada review deja su comentario en la PR, que dice el modelo usado y se actualiza en cada push. Los hallazgos son orientativos.
 
+Editar el título o el cuerpo de una PR no la bloquea ni gasta una review: el run de `edited` sin cambio de base solo confirma, con un job en un runner hosted, que el comentario de review del head ya existe (y lo espera si la review sigue corriendo), y publica `Claude / review` como cualquier otro run. No se saltea el job: un run salteado que fuera el más nuevo dejaba el check requerido sin estado y la PR en BLOCKED. Cambiar la base sí vuelve a correr la review completa.
+
 Si una review falló, volvé a correr su workflow desde la PR. Una PR abierta antes de que un workflow llegara a `main` no tiene un run para volver a correr: cerrala y reabrila. El evento `reopened` corre los workflows del merge ref de la PR, que ya incluye `main`, sin mergear `main` en su rama.
 
 Las PRs desde forks no reciben review y el check falla: solo se mergean con bypass de un admin.

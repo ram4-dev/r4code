@@ -108,6 +108,9 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.toolsAgentMcpServers]: AuthProvidersManageScope,
   [WS_METHODS.peerLinksList]: AuthAccessReadScope,
   [WS_METHODS.projectMembersList]: AuthAccessReadScope,
+  [WS_METHODS.projectBoardSubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectBoardRead]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectBoardParticipants]: AuthOrchestrationReadScope,
   // Names only, so a client that reads threads can open a linked environment's.
   [WS_METHODS.peerLinksNames]: AuthOrchestrationReadScope,
   // A linked environment's thread is read as this one's own are.

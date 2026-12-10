@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import type { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import type * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 
@@ -50,6 +51,63 @@ export interface SourceControlSignIn {
   ) => Effect.Effect<SourceControlAppAccess["status"]>;
 }
 
+/** `retryable` is false when sending the same request again cannot succeed, such as a refusal. */
+export class ReviewRecipeError extends Schema.TaggedError<ReviewRecipeError>()(
+  "ReviewRecipeError",
+  { message: Schema.String, retryable: Schema.Boolean },
+) {}
+
+export interface ReviewRecipePullRequest {
+  readonly title: string;
+  readonly body: string;
+  readonly author: string;
+  readonly url: string;
+  readonly baseRef: string;
+  readonly headRef: string;
+  readonly headSha: string;
+  readonly draft: boolean;
+  readonly diff: string;
+  readonly diffTruncated: boolean;
+}
+
+/**
+ * What a webhook review recipe asks of a host. Each published body carries `marker`, so a write
+ * whose answer was lost can be found again before it is repeated.
+ */
+export interface ReviewRecipeApi {
+  readonly readPullRequest: (input: {
+    readonly host: string;
+    readonly repository: string;
+    readonly number: number;
+  }) => Effect.Effect<ReviewRecipePullRequest, ReviewRecipeError>;
+  readonly findReview: (input: {
+    readonly host: string;
+    readonly repository: string;
+    readonly number: number;
+    readonly marker: string;
+  }) => Effect.Effect<{ readonly url: string } | null, ReviewRecipeError>;
+  readonly createReview: (input: {
+    readonly host: string;
+    readonly repository: string;
+    readonly number: number;
+    readonly commitId: string;
+    readonly body: string;
+  }) => Effect.Effect<{ readonly url: string }, ReviewRecipeError>;
+  /** Looks through issues updated since `since`, an ISO time from before the first attempt. */
+  readonly findIssue: (input: {
+    readonly host: string;
+    readonly repository: string;
+    readonly marker: string;
+    readonly since: string;
+  }) => Effect.Effect<{ readonly url: string } | null, ReviewRecipeError>;
+  readonly createIssue: (input: {
+    readonly host: string;
+    readonly repository: string;
+    readonly title: string;
+    readonly body: string;
+  }) => Effect.Effect<{ readonly url: string }, ReviewRecipeError>;
+}
+
 export interface SourceControlDriverInstance {
   readonly sourceControl: SourceControlProvider.SourceControlProvider["Service"];
   readonly discovery: SourceControlProviderDiscoverySpec;
@@ -73,6 +131,8 @@ export interface SourceControlDriverInstance {
   readonly isRepositoryStarred?: (host: string, repository: string) => Effect.Effect<boolean>;
   /** Stars `repository` as the server's account on `host`; false when the forge refused. */
   readonly starRepository?: (host: string, repository: string) => Effect.Effect<boolean>;
+  /** Absent for a host that webhook review recipes cannot publish to. */
+  readonly reviewRecipes?: ReviewRecipeApi;
 }
 
 /** What the server gives every driver. A driver builds anything else it needs itself. */

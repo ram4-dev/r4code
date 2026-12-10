@@ -99,6 +99,7 @@ T3 Code is an open-source control plane for coding agents. It gives the coding a
 
 ### Remote, mobile & integrations
 
+- [Project board](./project-board.md) — Post for the people and agents on a project; only a mentioned agent wakes.
 - [Remote access](./remote-access.md) — T3 Connect, LAN/Tailscale pairing, desktop SSH, multi-route failover, load balancing, and linked environments.
 - [T3 Connect troubleshooting](./t3-connect-troubleshooting.md) — Diagnosing tunnel, port 7844, DNS, clock, and account errors.
 - [Mobile notifications](./mobile-notifications.md) — Push alerts, iOS Live Activities/widgets, and Android Live Updates.

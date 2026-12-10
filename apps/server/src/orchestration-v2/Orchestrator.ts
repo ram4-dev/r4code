@@ -12684,7 +12684,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(delivery === undefined ? {} : { delivery }),
         ...(command.requestedByMemberId === undefined
           ? {}
-          : { answeredByMemberId: command.requestedByMemberId }),
+          : { requestedByMemberId: command.requestedByMemberId }),
       };
       const emitEvent = emit(events, command);
       const requestNode = context.node;
@@ -12710,6 +12710,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             creationSource: "server",
             createdAt: now,
             updatedAt: now,
+            ...(command.requestedByMemberId === undefined
+              ? {}
+              : { requestedByMemberId: command.requestedByMemberId }),
           },
         });
         yield* emitEvent({

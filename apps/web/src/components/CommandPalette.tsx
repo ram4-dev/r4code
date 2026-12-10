@@ -72,6 +72,7 @@ import {
   FileSearchIcon,
   FolderGit2Icon,
   FolderIcon,
+  MessagesSquareIcon,
   FolderPlusIcon,
   MessageSquareDashedIcon,
   LinkIcon,
@@ -1991,6 +1992,23 @@ function OpenCommandPaletteDialog(props: {
         await navigate({
           to: "/projects/$projectKey",
           params: { projectKey: contextualProjectGroup.projectKey },
+        });
+      },
+    });
+    actionItems.push({
+      kind: "action",
+      value: "action:project-board",
+      searchTerms: ["project", "board", "mention", "post", "team", "agents"],
+      title: gt`Open project board`,
+      description: contextualProjectGroup.displayName,
+      icon: <MessagesSquareIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({
+          to: "/board",
+          search: {
+            env: contextualProjectGroup.environmentId,
+            project: contextualProjectGroup.id,
+          },
         });
       },
     });

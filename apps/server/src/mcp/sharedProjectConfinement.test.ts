@@ -5,6 +5,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
 import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
+import { ProjectBotRegistry } from "../bots/ProjectBotRegistry.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ScheduledTasks from "../scheduledTasks/ScheduledTaskService.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -14,9 +15,11 @@ const shared = ProjectId.make("project:shared");
 const ownerOnly = ProjectId.make("project:owner-only");
 const sharedThread = ThreadId.make("thread:shared");
 const ownerThread = ThreadId.make("thread:owner-only");
+const botThread = ThreadId.make("thread:bot-run");
 const projects = new Map([
   [sharedThread, shared],
   [ownerThread, ownerOnly],
+  [botThread, ownerOnly],
 ]);
 
 const agentIn = (threadId: ThreadId): McpInvocationContext.McpInvocationScope => ({
@@ -52,6 +55,9 @@ const call = (caller: ThreadId, toolName: string, params: unknown, remote = fals
           members: () => Effect.succeed(members),
           member: (memberId) => Effect.succeed(Option.fromNullishOr(members.get(memberId))),
           isSharedProject: (projectId) => Effect.succeed(projectId === shared),
+        }),
+        Layer.mock(ProjectBotRegistry)({
+          isBotThread: (threadId) => Effect.succeed(threadId === botThread),
         }),
         Layer.mock(ScheduledTasks.ScheduledTaskService)({
           list: () =>
@@ -112,5 +118,19 @@ it.effect("lets the agent work in its own project and lists only that project", 
 it.effect("leaves an agent in the owner's own project unconfined", () =>
   Effect.gen(function* () {
     expect(yield* call(ownerThread, "t3_thread_read", { threadId: sharedThread })).toBeUndefined();
+  }),
+);
+
+it.effect.each([
+  { tool: "t3_thread_launch", params: {} },
+  { tool: "delegate_task", params: {} },
+  { tool: "schedule_task", params: {} },
+  { tool: "t3_thread_configure", params: {} },
+  { tool: "t3_board_read", params: { projectId: shared } },
+])("keeps a bot's run from $tool even in an unshared project", ({ tool, params }) =>
+  Effect.gen(function* () {
+    const failure = yield* call(botThread, tool, params).pipe(Effect.flip);
+    expect(failure.code).toBe("capability_denied");
+    yield* call(botThread, "t3_board_read", { projectId: ownerOnly });
   }),
 );

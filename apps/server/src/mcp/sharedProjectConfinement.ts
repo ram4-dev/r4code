@@ -45,6 +45,35 @@ const SHARED_REASON =
   "This thread's project is shared with other people, so its agent works only inside it.";
 const BOT_REASON = "This thread is a project bot's run, and a bot works only inside its project.";
 
+/**
+ * Work these tools start or change would run outside the bot's own runs, so its credential,
+ * project and archive limits would not follow it.
+ */
+const BOT_REFUSED_TOOLS = new Set([
+  "create_threads",
+  "delegate_task",
+  "schedule_task",
+  "delete_scheduled_task",
+  "run_scheduled_task_now",
+  "request_secret",
+  "t3_thread_launch",
+  "t3_thread_import",
+  "t3_thread_handoff",
+  "t3_thread_transfer",
+  "t3_thread_configure",
+  "t3_worktree_handoff",
+  "t3_workflow",
+  "t3_project_create",
+  "t3_project_clone",
+  "t3_project_update",
+  "t3_project_delete",
+  "t3_environment_link",
+  "t3_environment_unlink",
+  "t3_environment_preferences_update",
+  "t3_mcp_server_update",
+  "t3_theme_set",
+]);
+
 const outsideProject = (what: string, reason = SHARED_REASON) =>
   new OrchestratorMcpFailure({
     code: "capability_denied",
@@ -70,6 +99,13 @@ export const confineSharedProjectAgent = Effect.fn("mcp.confineSharedProjectAgen
   if (Option.isNone(threads)) return undefined;
   // A bot is a project principal: its runs stay in its project whether or not anyone shares it.
   const botThread = Option.isSome(bots) && (yield* bots.value.isBotThread(scope.thread.threadId));
+  if (botThread && BOT_REFUSED_TOOLS.has(toolName)) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message:
+        "This thread is a project bot's run. A bot works only through its own runs, so it cannot start other threads, tasks or workflows, change its harness, or change the environment.",
+    });
+  }
   if (!botThread) {
     if (Option.isNone(grants)) return undefined;
     const members = yield* grants.value.members();

@@ -64,6 +64,9 @@ model.
   access. The bot's status and project are checked at the same provider start as members, and its
   threads are confined to their project through MCP whether or not the project is shared. Its
   credentials are host environment variable names; a bot thread's MCP servers resolve only those.
+  These limits follow the bot's own threads only, so its runs may not start other threads, tasks
+  or workflows, change their harness, or change the environment
+  ([sharedProjectConfinement.ts](../../apps/server/src/mcp/sharedProjectConfinement.ts)).
 - **GitHub recipes publish as the server, never as the agent.** A webhook task with a `github`
   recipe ([GitHubRecipes.ts](../../apps/server/src/scheduledTasks/GitHubRecipes.ts)) reads the
   pull request and publishes its review or failure issue with the server's own GitHub credential,

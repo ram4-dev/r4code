@@ -167,6 +167,8 @@ export const make = Effect.gen(function* () {
   const scope = yield* Effect.scope;
   /** One dispatcher at a time, so two pumps never fill the same free slot. */
   const pumping = Semaphore.makeUnsafe(1);
+  /** Every bot write reads the bot it changes under this lock, so none undoes another. */
+  const writing = Semaphore.makeUnsafe(1).withPermits(1);
 
   const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
   const changed = registry.publishChange;
@@ -410,53 +412,63 @@ export const make = Effect.gen(function* () {
   const create: ProjectBots["Service"]["create"] = Effect.fn("ProjectBots.create")(
     function* (actor, input) {
       yield* projectTitle(input.projectId);
-      yield* assertNameFree(input.projectId, input.name);
-      const at = yield* DateTime.now;
-      const bot: ProjectBot = {
-        botId: (yield* random.uuidV4()).replaceAll("-", "") as ProjectBotId,
-        projectId: input.projectId,
-        name: input.name.trim(),
-        instructions: input.instructions,
-        modelSelection: input.modelSelection,
-        runtimeMode: input.runtimeMode,
-        interactionMode: input.interactionMode,
-        toolOverrides: input.toolOverrides,
-        credentialRefs: [...new Set(input.credentialRefs)],
-        maxConcurrentRuns: input.maxConcurrentRuns,
-        notes: "",
-        status: "active",
-        createdAt: at,
-        updatedAt: at,
-      };
-      yield* registry
-        .write(bot, event(bot, "created", actor, DateTime.formatIso(at)))
-        .pipe(Effect.mapError(failed));
-      return bot;
+      return yield* writing(
+        Effect.gen(function* () {
+          yield* assertNameFree(input.projectId, input.name);
+          const at = yield* DateTime.now;
+          const bot: ProjectBot = {
+            botId: (yield* random.uuidV4()).replaceAll("-", "") as ProjectBotId,
+            projectId: input.projectId,
+            name: input.name.trim(),
+            instructions: input.instructions,
+            modelSelection: input.modelSelection,
+            runtimeMode: input.runtimeMode,
+            interactionMode: input.interactionMode,
+            toolOverrides: input.toolOverrides,
+            credentialRefs: [...new Set(input.credentialRefs)],
+            maxConcurrentRuns: input.maxConcurrentRuns,
+            notes: "",
+            status: "active",
+            createdAt: at,
+            updatedAt: at,
+          };
+          yield* registry
+            .write(bot, event(bot, "created", actor, DateTime.formatIso(at)))
+            .pipe(Effect.mapError(failed));
+          return bot;
+        }),
+      );
     },
   );
 
   const update: ProjectBots["Service"]["update"] = Effect.fn("ProjectBots.update")(
     function* (actor, input) {
-      const current = yield* projectBot(input.projectId, input.botId);
-      if (current.status === "archived") return yield* new ProjectBotError({ reason: "archived" });
-      yield* assertNameFree(input.projectId, input.name, input.botId);
-      const at = yield* DateTime.now;
-      const bot: ProjectBot = {
-        ...current,
-        name: input.name.trim(),
-        instructions: input.instructions,
-        modelSelection: input.modelSelection,
-        runtimeMode: input.runtimeMode,
-        interactionMode: input.interactionMode,
-        toolOverrides: input.toolOverrides,
-        credentialRefs: [...new Set(input.credentialRefs)],
-        maxConcurrentRuns: input.maxConcurrentRuns,
-        notes: input.notes,
-        updatedAt: at,
-      };
-      yield* registry
-        .write(bot, event(bot, "updated", actor, DateTime.formatIso(at)))
-        .pipe(Effect.mapError(failed));
+      const bot = yield* writing(
+        Effect.gen(function* () {
+          const current = yield* projectBot(input.projectId, input.botId);
+          if (current.status === "archived")
+            return yield* new ProjectBotError({ reason: "archived" });
+          yield* assertNameFree(input.projectId, input.name, input.botId);
+          const at = yield* DateTime.now;
+          const bot: ProjectBot = {
+            ...current,
+            name: input.name.trim(),
+            instructions: input.instructions,
+            modelSelection: input.modelSelection,
+            runtimeMode: input.runtimeMode,
+            interactionMode: input.interactionMode,
+            toolOverrides: input.toolOverrides,
+            credentialRefs: [...new Set(input.credentialRefs)],
+            maxConcurrentRuns: input.maxConcurrentRuns,
+            notes: input.notes,
+            updatedAt: at,
+          };
+          yield* registry
+            .write(bot, event(bot, "updated", actor, DateTime.formatIso(at)))
+            .pipe(Effect.mapError(failed));
+          return bot;
+        }),
+      );
       // A higher limit frees slots for the queue.
       yield* pump(bot.botId);
       return bot;
@@ -465,17 +477,24 @@ export const make = Effect.gen(function* () {
 
   const setStatus: ProjectBots["Service"]["setStatus"] = Effect.fn("ProjectBots.setStatus")(
     function* (actor, input) {
-      const current = yield* projectBot(input.projectId, input.botId);
-      if (current.status === input.status) return current;
-      if (input.status === "active")
-        yield* assertNameFree(current.projectId, current.name, current.botId);
-      const at = yield* DateTime.now;
-      const iso = DateTime.formatIso(at);
-      const bot: ProjectBot = { ...current, status: input.status, updatedAt: at };
-      // The status flips first: from here no run of this bot starts, whatever path reaches it.
-      yield* registry
-        .write(bot, event(bot, statusEvent(current.status, input.status), actor, iso))
-        .pipe(Effect.mapError(failed));
+      const flipped = yield* writing(
+        Effect.gen(function* () {
+          const current = yield* projectBot(input.projectId, input.botId);
+          if (current.status === input.status) return { bot: current, iso: undefined };
+          if (input.status === "active")
+            yield* assertNameFree(current.projectId, current.name, current.botId);
+          const at = yield* DateTime.now;
+          const iso = DateTime.formatIso(at);
+          const bot: ProjectBot = { ...current, status: input.status, updatedAt: at };
+          // The status flips first: from here no run of this bot starts, whatever path reaches it.
+          yield* registry
+            .write(bot, event(bot, statusEvent(current.status, input.status), actor, iso))
+            .pipe(Effect.mapError(failed));
+          return { bot, iso };
+        }),
+      );
+      const { bot, iso } = flipped;
+      if (iso === undefined) return bot;
       if (input.status === "archived") {
         const detail = "The bot was archived before this run started.";
         const queued = yield* repository
@@ -563,23 +582,31 @@ export const make = Effect.gen(function* () {
         return yield* new ProjectBotError({ reason: "not_a_bot" });
       }
       const run = yield* repository.runForThread(threadId).pipe(Effect.mapError(failed));
-      const at = yield* DateTime.now;
-      const bot: ProjectBot = { ...current, notes, updatedAt: at };
-      yield* registry
-        .write(
-          bot,
-          event(
-            bot,
-            "notes_updated",
-            run === undefined
-              ? { id: boardBotParticipantId(bot.botId), name: bot.name }
-              : runActor(run),
-            DateTime.formatIso(at),
-            run === undefined ? undefined : { runId: run.runId },
-          ),
-        )
-        .pipe(Effect.mapError(failed));
-      return bot;
+      return yield* writing(
+        Effect.gen(function* () {
+          const latest = yield* registry.bot(current.botId);
+          if (Option.isNone(latest) || latest.value.status === "archived") {
+            return yield* new ProjectBotError({ reason: "archived" });
+          }
+          const at = yield* DateTime.now;
+          const bot: ProjectBot = { ...latest.value, notes, updatedAt: at };
+          yield* registry
+            .write(
+              bot,
+              event(
+                bot,
+                "notes_updated",
+                run === undefined
+                  ? { id: boardBotParticipantId(bot.botId), name: bot.name }
+                  : runActor(run),
+                DateTime.formatIso(at),
+                run === undefined ? undefined : { runId: run.runId },
+              ),
+            )
+            .pipe(Effect.mapError(failed));
+          return bot;
+        }),
+      );
     },
   );
 

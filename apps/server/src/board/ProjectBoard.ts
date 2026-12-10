@@ -291,6 +291,8 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.mapError(failed));
     }
     if (ref?.kind !== "agent") return "refused" as const;
+    // A bot's limits hold only in its own runs, so it cannot hand work to another agent's thread.
+    if (parseBoardParticipantId(post.author)?.kind === "bot") return "refused" as const;
     const shell = yield* threads.getThreadShell(ref.threadId);
     if (
       shell === null ||

@@ -52,12 +52,15 @@ const BOT_REASON = "This thread is a project bot's run, and a bot works only ins
 const BOT_REFUSED_TOOLS = new Set([
   "create_threads",
   "delegate_task",
+  "task_cancel",
   "schedule_task",
   "delete_scheduled_task",
   "run_scheduled_task_now",
   "request_secret",
   "t3_thread_launch",
   "t3_thread_import",
+  "t3_thread_send",
+  "t3_thread_send_attachments",
   "t3_thread_handoff",
   "t3_thread_transfer",
   "t3_thread_configure",
@@ -72,6 +75,15 @@ const BOT_REFUSED_TOOLS = new Set([
   "t3_environment_preferences_update",
   "t3_mcp_server_update",
   "t3_theme_set",
+]);
+
+/** Tools a bot's run may point only at its own thread: elsewhere they would drive another agent. */
+const BOT_OWN_THREAD_TOOLS = new Set([
+  "t3_queue",
+  "t3_pending_request",
+  "t3_thread_interrupt",
+  "t3_thread_update",
+  "t3_workflow_stop",
 ]);
 
 const outsideProject = (what: string, reason = SHARED_REASON) =>
@@ -103,7 +115,17 @@ export const confineSharedProjectAgent = Effect.fn("mcp.confineSharedProjectAgen
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
       message:
-        "This thread is a project bot's run. A bot works only through its own runs, so it cannot start other threads, tasks or workflows, change its harness, or change the environment.",
+        "This thread is a project bot's run. A bot works only through its own runs, so it cannot start or message other threads, tasks or workflows, change its harness, or change the environment.",
+    });
+  }
+  if (
+    botThread &&
+    BOT_OWN_THREAD_TOOLS.has(toolName) &&
+    [...namedTargets(params).threadIds].some((threadId) => threadId !== scope.thread?.threadId)
+  ) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "This thread is a project bot's run, so it can change only its own thread.",
     });
   }
   if (!botThread) {

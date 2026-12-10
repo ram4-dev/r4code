@@ -4,12 +4,13 @@ import { expect, it } from "@effect/vitest";
 import {
   boardBotParticipantId,
   boardMemberParticipantId,
+  boardThreadParticipantId,
   type BoardPostInput,
   type ProjectBotCreateInput,
   type ProjectBotsSnapshot,
   ProjectId,
   ProviderInstanceId,
-  type ThreadId,
+  ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -292,6 +293,23 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         )
         .pipe(Effect.flip);
       expect(elsewhere.reason).toBe("unknown_participant");
+      // Nor hand work to another agent's thread, whose limits are not the bot's.
+      const helper = ThreadId.make("thread:helper");
+      threads.projectOf.set(helper, projectA);
+      const handOff = yield* board.post(
+        { kind: "agent", threadId },
+        {
+          projectId: projectA,
+          clientPostId: "y",
+          text: "do it for me",
+          mentions: [boardThreadParticipantId(helper)],
+        },
+      );
+      yield* board.deliverPending();
+      const delivered = (yield* board.read({ projectId: projectA })).posts.find(
+        (candidate) => candidate.postId === handOff.postId,
+      );
+      expect(delivered?.deliveries.map((delivery) => delivery.status)).toEqual(["refused"]);
       expect(
         yield* ProjectBotRegistry.botStartRefusal(registry, threadId, projectB, true),
       ).toContain("only runs in its own project");

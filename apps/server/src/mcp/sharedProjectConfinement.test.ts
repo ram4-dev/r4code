@@ -126,11 +126,14 @@ it.effect.each([
   { tool: "delegate_task", params: {} },
   { tool: "schedule_task", params: {} },
   { tool: "t3_thread_configure", params: {} },
+  { tool: "t3_thread_send", params: { threadId: ownerThread } },
+  { tool: "t3_queue", params: { threadId: ownerThread } },
   { tool: "t3_board_read", params: { projectId: shared } },
 ])("keeps a bot's run from $tool even in an unshared project", ({ tool, params }) =>
   Effect.gen(function* () {
     const failure = yield* call(botThread, tool, params).pipe(Effect.flip);
     expect(failure.code).toBe("capability_denied");
     yield* call(botThread, "t3_board_read", { projectId: ownerOnly });
+    yield* call(botThread, "t3_queue", { threadId: botThread });
   }),
 );

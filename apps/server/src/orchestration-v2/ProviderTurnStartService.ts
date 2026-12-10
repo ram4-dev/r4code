@@ -885,9 +885,13 @@ export const layer: Layer.Layer<
           memberId,
           projection.thread.projectId,
         );
-      // A bot's thread starts only while its bot is active and in the thread's project.
       const botRefusal = () =>
-        botStartRefusal(botRegistry, projection.thread.id, projection.thread.projectId);
+        botStartRefusal(
+          botRegistry,
+          projection.thread.id,
+          projection.thread.projectId,
+          projection.runs.every((other) => other.ordinal >= run.ordinal),
+        );
       const startRefusal = Effect.fn("ProviderTurnStartService.startRefusal")(function* () {
         if (
           !(yield* mayRun(message.requestedByMemberId)) ||

@@ -2824,7 +2824,7 @@ it.effect("does not start a turn whose member lost access", () =>
   }),
 );
 
-it.effect("does not start a turn in a bot's thread while its bot is paused", () =>
+it.effect("a paused bot finishes the run it started but starts no later turn in its thread", () =>
   Effect.gen(function* () {
     const { started, layer } = yield* nextTurnSelectionHarness("bot-start-paused");
     const threadId = ThreadId.make("thread:bot-start-paused");
@@ -2859,10 +2859,34 @@ it.effect("does not start a turn in a bot's thread while its bot is paused", () 
         creationSource: "server",
       });
       yield* worker.drain();
+      assert.equal(started.length, 1);
+      yield* orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("bot-stop"),
+        threadId,
+        runId: started[0]!.runId,
+      });
+      yield* worker.drain();
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("bot-follow-up"),
+        threadId,
+        messageId: MessageId.make("message:bot-follow-up"),
+        text: "And the tests?",
+        attachments: [],
+        modelSelection: runSelection,
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain();
 
       const after = yield* orchestrator.getThreadProjection(threadId);
-      assert.deepEqual(started, []);
-      assert.equal(after.runs[0]?.status, "cancelled");
+      assert.equal(started.length, 1);
+      assert.equal(
+        after.runs.find((run) => run.ordinal !== started[0]!.runOrdinal)?.status,
+        "cancelled",
+      );
       const refusal = after.turnItems.find((item) => item.type === "error");
       assert.equal(refusal?.title, "Turn not started");
       assert.equal(

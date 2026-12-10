@@ -292,11 +292,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         )
         .pipe(Effect.flip);
       expect(elsewhere.reason).toBe("unknown_participant");
-      expect(yield* ProjectBotRegistry.botStartRefusal(registry, threadId, projectB)).toContain(
-        "only runs in its own project",
-      );
       expect(
-        yield* ProjectBotRegistry.botStartRefusal(registry, threadId, projectA),
+        yield* ProjectBotRegistry.botStartRefusal(registry, threadId, projectB, true),
+      ).toContain("only runs in its own project");
+      expect(
+        yield* ProjectBotRegistry.botStartRefusal(registry, threadId, projectA, true),
       ).toBeUndefined();
     }).pipe(Effect.provide(layer)),
   );
@@ -314,8 +314,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         const first = (yield* Queue.take(threads.launched)).threadId!;
 
         yield* bots.setStatus(owner, { projectId: projectA, botId: bot.botId, status: "paused" });
-        // A turn of this bot that has not reached its provider yet is refused at the start.
-        expect(yield* ProjectBotRegistry.botStartRefusal(registry, first, projectA)).toBe(
+        // The run's own first turn may still start; a later turn in its thread may not.
+        expect(
+          yield* ProjectBotRegistry.botStartRefusal(registry, first, projectA, true),
+        ).toBeUndefined();
+        expect(yield* ProjectBotRegistry.botStartRefusal(registry, first, projectA, false)).toBe(
           "The bot Review Bot is paused.",
         );
         yield* Deferred.succeed(endOf(threads, first), "completed");

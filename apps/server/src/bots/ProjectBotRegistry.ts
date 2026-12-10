@@ -97,12 +97,14 @@ export class ProjectBotRegistry extends Context.Service<
 
 /**
  * Why a turn in a bot's thread may not start now, or undefined when it may. A thread no bot owns
- * is never refused here.
+ * is never refused here. The bot started its run's first turn while active, so a pause lets that
+ * turn finish and refuses only later ones.
  */
 export const botStartRefusal = Effect.fnUntraced(function* (
   registry: Option.Option<ProjectBotRegistry["Service"]>,
   threadId: ThreadId,
   projectId: ProjectId,
+  isRunsFirstTurn: boolean,
 ) {
   if (Option.isNone(registry)) return undefined;
   const bot = yield* registry.value.botForThread(threadId);
@@ -114,7 +116,9 @@ export const botStartRefusal = Effect.fnUntraced(function* (
   if (bot.value.projectId !== projectId) {
     return `The bot ${bot.value.name} only runs in its own project.`;
   }
-  if (bot.value.status === "paused") return `The bot ${bot.value.name} is paused.`;
+  if (bot.value.status === "paused" && !isRunsFirstTurn) {
+    return `The bot ${bot.value.name} is paused.`;
+  }
   if (bot.value.status === "archived") return `The bot ${bot.value.name} is archived.`;
   return undefined;
 });

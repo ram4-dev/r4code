@@ -2868,7 +2868,63 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         };
         const viaMessage = RuntimeRequestId.make(`${threadId}:via-message`);
         const applied = RuntimeRequestId.make(`${threadId}:applied`);
-        const answerMessageId = MessageId.make(`async-answer:${viaMessage}`);
+        // A message-mode answer that went in as a steer the provider never read.
+        const unreadAnswerSteer = (request: RuntimeRequestId, ordinal: number) => {
+          const messageId = MessageId.make(`async-answer:${request}`);
+          return [
+            {
+              id: EventId.make(`${request}:answer-message`),
+              type: "message.updated" as const,
+              threadId,
+              ...(runId === null ? {} : { runId }),
+              occurredAt: now,
+              payload: {
+                id: messageId,
+                threadId,
+                runId,
+                nodeId: null,
+                role: "user" as const,
+                text: "Which color?\nBlue",
+                attachments: [],
+                streaming: false,
+                createdBy: "user" as const,
+                creationSource: "server" as const,
+                createdAt: now,
+                updatedAt: now,
+              },
+            },
+            {
+              id: EventId.make(`${request}:answer-steer`),
+              type: "turn-item.updated" as const,
+              threadId,
+              ...(runId === null ? {} : { runId }),
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make(`${request}:answer-steer`),
+                threadId,
+                runId,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal,
+                status: "pending" as const,
+                title: null,
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
+                type: "user_message" as const,
+                createdBy: "user" as const,
+                creationSource: "server" as const,
+                messageId,
+                inputIntent: "steer" as const,
+                text: "Which color?\nBlue",
+                attachments: [],
+              },
+            },
+          ];
+        };
         // Persisted answers whose delivery the lost process never confirmed, beside one it did.
         yield* eventSink.write({
           events: [
@@ -2891,60 +2947,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
               type: "runtime-request.updated",
               threadId,
               occurredAt: now,
-              payload: { ...answered, id: applied, delivery: "applied" },
-            },
-            // The message-mode answer went in as a steer the provider never read.
-            {
-              id: EventId.make(`${threadId}:answer-message`),
-              type: "message.updated",
-              threadId,
-              ...(runId === null ? {} : { runId }),
-              occurredAt: now,
               payload: {
-                id: answerMessageId,
-                threadId,
-                runId,
-                nodeId: null,
-                role: "user",
-                text: "Which color?\nBlue",
-                attachments: [],
-                streaming: false,
-                createdBy: "user",
-                creationSource: "server",
-                createdAt: now,
-                updatedAt: now,
+                ...answered,
+                id: applied,
+                responseCapability: { type: "message" },
+                delivery: "applied",
               },
             },
-            {
-              id: EventId.make(`${threadId}:answer-steer`),
-              type: "turn-item.updated",
-              threadId,
-              ...(runId === null ? {} : { runId }),
-              occurredAt: now,
-              payload: {
-                id: TurnItemId.make(`${threadId}:answer-steer`),
-                threadId,
-                runId,
-                nodeId: null,
-                providerThreadId: null,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
-                ordinal: 1,
-                status: "pending",
-                title: null,
-                startedAt: now,
-                completedAt: null,
-                updatedAt: now,
-                type: "user_message",
-                createdBy: "user",
-                creationSource: "server",
-                messageId: answerMessageId,
-                inputIntent: "steer",
-                text: "Which color?\nBlue",
-                attachments: [],
-              },
-            },
+            ...unreadAnswerSteer(viaMessage, 1),
+            // The provider took this steer, so it was confirmed applied, but never read it.
+            ...unreadAnswerSteer(applied, 2),
           ],
         });
         yield* recovery.reconcile(trigger);
@@ -2970,7 +2982,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           ),
           deliveries,
         );
-        // Requeued as a new turn, the unread answer steer goes with the next turn after all.
+        // Requeued as new turns, the unread answer steers go with the next turn after all.
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           commandId: CommandId.make(`${threadId}:after-restart`),
@@ -2982,11 +2994,14 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           creationSource: "web",
           dispatchMode: { type: "queue_after_active" },
         });
-        assert.equal(
-          (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests.find(
-            (request) => request.id === viaMessage,
-          )?.delivery,
-          "next_turn",
+        assert.deepInclude(
+          Object.fromEntries(
+            (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests.map((request) => [
+              request.id,
+              request.delivery,
+            ]),
+          ),
+          { [viaMessage]: "next_turn", [applied]: "next_turn" },
         );
       }),
   );

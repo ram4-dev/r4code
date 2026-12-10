@@ -3905,7 +3905,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             },
           },
         ]);
-        yield* settleUnreadAnswer(threadId, message.id, "not_applied", ["pending"]);
+        yield* settleUnreadAnswer(threadId, message.id, "not_applied", ["pending", "applied"]);
         continue;
       }
       // The message's first steer effect recorded which runs were queued before it was sent; a
@@ -3961,9 +3961,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? {}
           : { requestedByMemberId: message.requestedByMemberId }),
       }).pipe(
-        // Restart recovery could not confirm the answer, but it goes again now as a new turn.
+        // A steer the provider took but never read goes again now as a new turn, whatever its
+        // delivery said before.
         Effect.andThen(
-          settleUnreadAnswer(threadId, message.id, "next_turn", ["pending", "not_applied"]),
+          settleUnreadAnswer(threadId, message.id, "next_turn", [
+            "pending",
+            "applied",
+            "not_applied",
+          ]),
         ),
         Effect.catchCause((cause) =>
           Effect.logWarning("Failed to requeue an unread steer", {

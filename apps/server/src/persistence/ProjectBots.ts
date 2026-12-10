@@ -1,0 +1,396 @@
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import type {
+  BoardParticipantId,
+  BoardPostId,
+  OrchestrationV2Actor,
+  ProjectBotEventKind,
+  ProjectBotId,
+  ProjectBotRunId,
+  ProjectBotRunStatus,
+  ProjectBotStatus,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts";
+
+import { PersistenceSqlError } from "./Errors.ts";
+
+export interface ProjectBotRecord {
+  readonly botId: ProjectBotId;
+  readonly projectId: ProjectId;
+  readonly name: string;
+  /** The encoded settings: harness, runtime, tools, credential names and concurrency. */
+  readonly settingsJson: string;
+  readonly notes: string;
+  readonly status: ProjectBotStatus;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface ProjectBotRunRecord {
+  readonly sequence: number;
+  readonly runId: ProjectBotRunId;
+  readonly botId: ProjectBotId;
+  readonly projectId: ProjectId;
+  readonly threadId: ThreadId | null;
+  readonly postId: BoardPostId | null;
+  readonly invokedBy: BoardParticipantId;
+  readonly invokedByName: string;
+  /** The member the run acts for; its thread starts only while they may run the project. */
+  readonly requestedByMemberId: string | null;
+  readonly hop: number;
+  readonly prompt: string;
+  readonly createdBy: OrchestrationV2Actor;
+  readonly status: ProjectBotRunStatus;
+  readonly detail: string | null;
+  readonly queuedAt: string;
+  readonly startedAt: string | null;
+  readonly endedAt: string | null;
+}
+
+export type NewProjectBotRun = Omit<
+  ProjectBotRunRecord,
+  "sequence" | "threadId" | "status" | "detail" | "startedAt" | "endedAt"
+>;
+
+export interface ProjectBotEventRecord {
+  readonly sequence: number;
+  readonly botId: ProjectBotId;
+  readonly botName: string;
+  readonly projectId: ProjectId;
+  readonly kind: ProjectBotEventKind;
+  readonly actor: BoardParticipantId;
+  readonly actorName: string;
+  readonly runId: ProjectBotRunId | null;
+  readonly detail: string | null;
+  readonly at: string;
+}
+
+export type NewProjectBotEvent = Omit<ProjectBotEventRecord, "sequence">;
+
+/** Bots, the runs their mentions queue, and what happened to each bot. */
+export class ProjectBotRepository extends Context.Service<
+  ProjectBotRepository,
+  {
+    readonly listBots: () => Effect.Effect<ReadonlyArray<ProjectBotRecord>, PersistenceSqlError>;
+    /** Writes the bot and its event together. */
+    readonly upsertBot: (
+      bot: ProjectBotRecord,
+      event: NewProjectBotEvent,
+    ) => Effect.Effect<void, PersistenceSqlError>;
+    /**
+     * Queues a run and its `invoked` event together. A post that already queued a run of this bot
+     * returns that run with `created: false`.
+     */
+    readonly insertRun: (
+      run: NewProjectBotRun,
+      event: NewProjectBotEvent,
+    ) => Effect.Effect<
+      { readonly run: ProjectBotRunRecord; readonly created: boolean },
+      PersistenceSqlError
+    >;
+    readonly getRun: (
+      runId: ProjectBotRunId,
+    ) => Effect.Effect<ProjectBotRunRecord | undefined, PersistenceSqlError>;
+    /** The run that started this thread. */
+    readonly runForThread: (
+      threadId: ThreadId,
+    ) => Effect.Effect<ProjectBotRunRecord | undefined, PersistenceSqlError>;
+    /** Oldest first. */
+    readonly runsWithStatus: (
+      status: ProjectBotRunStatus,
+      botId?: ProjectBotId,
+    ) => Effect.Effect<ReadonlyArray<ProjectBotRunRecord>, PersistenceSqlError>;
+    /** Every thread a bot's run started, with its bot. */
+    readonly runThreads: () => Effect.Effect<
+      ReadonlyArray<{ readonly threadId: ThreadId; readonly botId: ProjectBotId }>,
+      PersistenceSqlError
+    >;
+    /**
+     * Moves a run on only from the status it is expected in, with its event, and reports whether
+     * it moved; a run another path already settled stays as it is.
+     */
+    readonly transitionRun: (input: {
+      readonly runId: ProjectBotRunId;
+      readonly from: ProjectBotRunStatus;
+      readonly to: ProjectBotRunStatus;
+      readonly threadId?: ThreadId;
+      readonly detail?: string | null;
+      readonly startedAt?: string;
+      readonly endedAt?: string;
+      readonly event: NewProjectBotEvent;
+    }) => Effect.Effect<boolean, PersistenceSqlError>;
+    readonly appendEvent: (event: NewProjectBotEvent) => Effect.Effect<void, PersistenceSqlError>;
+    /** Newest first. */
+    readonly recentRuns: (
+      projectId: ProjectId,
+      limit: number,
+    ) => Effect.Effect<ReadonlyArray<ProjectBotRunRecord>, PersistenceSqlError>;
+    /** Newest first. */
+    readonly recentEvents: (
+      projectId: ProjectId,
+      limit: number,
+    ) => Effect.Effect<ReadonlyArray<ProjectBotEventRecord>, PersistenceSqlError>;
+  }
+>()("t3/persistence/ProjectBots/ProjectBotRepository") {}
+
+interface BotRow {
+  readonly bot_id: string;
+  readonly project_id: string;
+  readonly name: string;
+  readonly settings_json: string;
+  readonly notes: string;
+  readonly status: ProjectBotStatus;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+interface RunRow {
+  readonly sequence: number;
+  readonly run_id: string;
+  readonly bot_id: string;
+  readonly project_id: string;
+  readonly thread_id: string | null;
+  readonly post_id: string | null;
+  readonly invoked_by: string;
+  readonly invoked_by_name: string;
+  readonly requested_by_member_id: string | null;
+  readonly hop: number;
+  readonly prompt: string;
+  readonly created_by: OrchestrationV2Actor;
+  readonly status: ProjectBotRunStatus;
+  readonly detail: string | null;
+  readonly queued_at: string;
+  readonly started_at: string | null;
+  readonly ended_at: string | null;
+}
+
+interface EventRow {
+  readonly sequence: number;
+  readonly bot_id: string;
+  readonly bot_name: string;
+  readonly project_id: string;
+  readonly kind: ProjectBotEventKind;
+  readonly actor: string;
+  readonly actor_name: string;
+  readonly run_id: string | null;
+  readonly detail: string | null;
+  readonly at: string;
+}
+
+const toBot = (row: BotRow): ProjectBotRecord => ({
+  botId: row.bot_id as ProjectBotId,
+  projectId: row.project_id as ProjectId,
+  name: row.name,
+  settingsJson: row.settings_json,
+  notes: row.notes,
+  status: row.status,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+});
+
+const toRun = (row: RunRow): ProjectBotRunRecord => ({
+  sequence: Number(row.sequence),
+  runId: row.run_id as ProjectBotRunId,
+  botId: row.bot_id as ProjectBotId,
+  projectId: row.project_id as ProjectId,
+  threadId: row.thread_id as ThreadId | null,
+  postId: row.post_id as BoardPostId | null,
+  invokedBy: row.invoked_by as BoardParticipantId,
+  invokedByName: row.invoked_by_name,
+  requestedByMemberId: row.requested_by_member_id,
+  hop: Number(row.hop),
+  prompt: row.prompt,
+  createdBy: row.created_by,
+  status: row.status,
+  detail: row.detail,
+  queuedAt: row.queued_at,
+  startedAt: row.started_at,
+  endedAt: row.ended_at,
+});
+
+const toEvent = (row: EventRow): ProjectBotEventRecord => ({
+  sequence: Number(row.sequence),
+  botId: row.bot_id as ProjectBotId,
+  botName: row.bot_name,
+  projectId: row.project_id as ProjectId,
+  kind: row.kind,
+  actor: row.actor as BoardParticipantId,
+  actorName: row.actor_name,
+  runId: row.run_id as ProjectBotRunId | null,
+  detail: row.detail,
+  at: row.at,
+});
+
+/** @public */
+export const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const failed = (operation: string) => (cause: unknown) =>
+    new PersistenceSqlError({ operation: `ProjectBots.${operation}`, cause });
+
+  const insertEvent = (event: NewProjectBotEvent) => sql`
+    INSERT INTO project_bot_events (
+      bot_id, bot_name, project_id, kind, actor, actor_name, run_id, detail, at
+    ) VALUES (
+      ${event.botId}, ${event.botName}, ${event.projectId}, ${event.kind}, ${event.actor},
+      ${event.actorName}, ${event.runId}, ${event.detail}, ${event.at}
+    )
+  `;
+
+  const listBots: ProjectBotRepository["Service"]["listBots"] = () =>
+    sql<BotRow>`SELECT * FROM project_bots ORDER BY created_at, bot_id`.pipe(
+      Effect.map((rows) => rows.map(toBot)),
+      Effect.mapError(failed("listBots")),
+    );
+
+  const upsertBot: ProjectBotRepository["Service"]["upsertBot"] = (bot, event) =>
+    sql
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* sql`
+            INSERT INTO project_bots (
+              bot_id, project_id, name, settings_json, notes, status, created_at, updated_at
+            ) VALUES (
+              ${bot.botId}, ${bot.projectId}, ${bot.name}, ${bot.settingsJson}, ${bot.notes},
+              ${bot.status}, ${bot.createdAt}, ${bot.updatedAt}
+            )
+            ON CONFLICT (bot_id) DO UPDATE SET
+              name = excluded.name,
+              settings_json = excluded.settings_json,
+              notes = excluded.notes,
+              status = excluded.status,
+              updated_at = excluded.updated_at
+          `;
+          yield* insertEvent(event);
+        }),
+      )
+      .pipe(Effect.mapError(failed("upsertBot")));
+
+  const getRun: ProjectBotRepository["Service"]["getRun"] = (runId) =>
+    sql<RunRow>`SELECT * FROM project_bot_runs WHERE run_id = ${runId}`.pipe(
+      Effect.map((rows) => (rows[0] === undefined ? undefined : toRun(rows[0]))),
+      Effect.mapError(failed("getRun")),
+    );
+
+  const runForThread: ProjectBotRepository["Service"]["runForThread"] = (threadId) =>
+    sql<RunRow>`SELECT * FROM project_bot_runs WHERE thread_id = ${threadId} LIMIT 1`.pipe(
+      Effect.map((rows) => (rows[0] === undefined ? undefined : toRun(rows[0]))),
+      Effect.mapError(failed("runForThread")),
+    );
+
+  const insertRun: ProjectBotRepository["Service"]["insertRun"] = (run, event) =>
+    sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const inserted = yield* sql<{ readonly sequence: number }>`
+            INSERT INTO project_bot_runs (
+              run_id, bot_id, project_id, post_id, invoked_by, invoked_by_name,
+              requested_by_member_id, hop, prompt, created_by, status, queued_at
+            ) VALUES (
+              ${run.runId}, ${run.botId}, ${run.projectId}, ${run.postId}, ${run.invokedBy},
+              ${run.invokedByName}, ${run.requestedByMemberId}, ${run.hop}, ${run.prompt},
+              ${run.createdBy}, 'queued', ${run.queuedAt}
+            )
+            ON CONFLICT (bot_id, post_id) DO NOTHING
+            RETURNING sequence
+          `;
+          const created = inserted.length > 0;
+          if (created) yield* insertEvent(event);
+          const rows =
+            run.postId === null
+              ? yield* sql<RunRow>`SELECT * FROM project_bot_runs WHERE run_id = ${run.runId}`
+              : yield* sql<RunRow>`
+                  SELECT * FROM project_bot_runs
+                  WHERE bot_id = ${run.botId} AND post_id = ${run.postId}
+                `;
+          return { run: toRun(rows[0]!), created };
+        }),
+      )
+      .pipe(Effect.mapError(failed("insertRun")));
+
+  const runsWithStatus: ProjectBotRepository["Service"]["runsWithStatus"] = (status, botId) =>
+    (botId === undefined
+      ? sql<RunRow>`SELECT * FROM project_bot_runs WHERE status = ${status} ORDER BY sequence`
+      : sql<RunRow>`
+          SELECT * FROM project_bot_runs WHERE bot_id = ${botId} AND status = ${status}
+          ORDER BY sequence
+        `
+    ).pipe(
+      Effect.map((rows) => rows.map(toRun)),
+      Effect.mapError(failed("runsWithStatus")),
+    );
+
+  const runThreads: ProjectBotRepository["Service"]["runThreads"] = () =>
+    sql<{ readonly thread_id: string; readonly bot_id: string }>`
+      SELECT thread_id, bot_id FROM project_bot_runs WHERE thread_id IS NOT NULL
+    `.pipe(
+      Effect.map((rows) =>
+        rows.map((row) => ({
+          threadId: row.thread_id as ThreadId,
+          botId: row.bot_id as ProjectBotId,
+        })),
+      ),
+      Effect.mapError(failed("runThreads")),
+    );
+
+  const transitionRun: ProjectBotRepository["Service"]["transitionRun"] = (input) =>
+    sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const updated = yield* sql<{ readonly run_id: string }>`
+            UPDATE project_bot_runs SET
+              status = ${input.to},
+              thread_id = COALESCE(${input.threadId ?? null}, thread_id),
+              detail = ${input.detail ?? null},
+              started_at = COALESCE(${input.startedAt ?? null}, started_at),
+              ended_at = COALESCE(${input.endedAt ?? null}, ended_at)
+            WHERE run_id = ${input.runId} AND status = ${input.from}
+            RETURNING run_id
+          `;
+          if (updated.length === 0) return false;
+          yield* insertEvent(input.event);
+          return true;
+        }),
+      )
+      .pipe(Effect.mapError(failed("transitionRun")));
+
+  const appendEvent: ProjectBotRepository["Service"]["appendEvent"] = (event) =>
+    insertEvent(event).pipe(Effect.asVoid, Effect.mapError(failed("appendEvent")));
+
+  const recentRuns: ProjectBotRepository["Service"]["recentRuns"] = (projectId, limit) =>
+    sql<RunRow>`
+      SELECT * FROM project_bot_runs WHERE project_id = ${projectId}
+      ORDER BY sequence DESC LIMIT ${limit}
+    `.pipe(
+      Effect.map((rows) => rows.map(toRun)),
+      Effect.mapError(failed("recentRuns")),
+    );
+
+  const recentEvents: ProjectBotRepository["Service"]["recentEvents"] = (projectId, limit) =>
+    sql<EventRow>`
+      SELECT * FROM project_bot_events WHERE project_id = ${projectId}
+      ORDER BY sequence DESC LIMIT ${limit}
+    `.pipe(
+      Effect.map((rows) => rows.map(toEvent)),
+      Effect.mapError(failed("recentEvents")),
+    );
+
+  return {
+    listBots,
+    upsertBot,
+    insertRun,
+    getRun,
+    runForThread,
+    runsWithStatus,
+    runThreads,
+    transitionRun,
+    appendEvent,
+    recentRuns,
+    recentEvents,
+  } satisfies ProjectBotRepository["Service"];
+});
+
+export const layer = Layer.effect(ProjectBotRepository, make);

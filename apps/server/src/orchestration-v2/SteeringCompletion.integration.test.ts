@@ -21,6 +21,7 @@ import {
   TurnItemId,
   type ModelSelection,
   type OrchestrationV2DomainEvent,
+  type ProjectBot,
 } from "@t3tools/contracts";
 import {
   expandAssistantCitationsForProvider,
@@ -32,6 +33,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -48,6 +50,7 @@ import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { revocableEditor } from "./testkit/memberGrants.ts";
+import { ProjectBotRegistry } from "../bots/ProjectBotRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
@@ -2818,6 +2821,98 @@ it.effect("does not start a turn whose member lost access", () =>
         "Turn not started",
       );
     }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("a paused bot finishes the run it started but starts no later turn in its thread", () =>
+  Effect.gen(function* () {
+    const { started, layer } = yield* nextTurnSelectionHarness("bot-start-paused");
+    const threadId = ThreadId.make("thread:bot-start-paused");
+    const pausedBot = { botId: "bot1", name: "Review Bot", status: "paused" } as ProjectBot;
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create"),
+        threadId,
+        projectId: ProjectId.make("project:bot-start-paused"),
+        title: "Bot run",
+        modelSelection: runSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "server",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("bot-start"),
+        threadId,
+        messageId: MessageId.make("message:bot-start"),
+        text: "Review the diff.",
+        attachments: [],
+        modelSelection: runSelection,
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "server",
+      });
+      yield* worker.drain();
+      assert.equal(started.length, 1);
+      yield* orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("bot-stop"),
+        threadId,
+        runId: started[0]!.runId,
+      });
+      yield* worker.drain();
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("bot-follow-up"),
+        threadId,
+        messageId: MessageId.make("message:bot-follow-up"),
+        text: "And the tests?",
+        attachments: [],
+        modelSelection: runSelection,
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain();
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(started.length, 1);
+      assert.equal(
+        after.runs.find((run) => run.ordinal !== started[0]!.runOrdinal)?.status,
+        "cancelled",
+      );
+      const refusal = after.turnItems.find((item) => item.type === "error");
+      assert.equal(refusal?.title, "Turn not started");
+      assert.equal(
+        refusal?.type === "error" ? refusal.failure.message : undefined,
+        "The bot Review Bot is paused.",
+      );
+    }).pipe(
+      Effect.provide(
+        layer.pipe(
+          Layer.provide(
+            Layer.mock(ProjectBotRegistry)({
+              botForThread: (id) =>
+                Effect.succeed(
+                  id === threadId
+                    ? Option.some({
+                        ...pausedBot,
+                        projectId: ProjectId.make("project:bot-start-paused"),
+                      })
+                    : Option.none(),
+                ),
+              isBotThread: (id) => Effect.succeed(id === threadId),
+            }),
+          ),
+        ),
+      ),
+    );
   }),
 );
 

@@ -113,6 +113,7 @@ import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as ProjectMembers from "./auth/ProjectMembers.ts";
 import * as ProjectBoard from "./board/ProjectBoard.ts";
+import * as ProjectBots from "./bots/ProjectBots.ts";
 import * as ThreadCallService from "./threadCall/ThreadCallService.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as PreviewManager from "./preview/Manager.ts";
@@ -849,6 +850,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(PeerLinks.PeerLinks)({}),
   Layer.mock(ProjectMembers.ProjectMembersAdmin)({}),
   Layer.mock(ProjectBoard.ProjectBoard)({}),
+  Layer.mock(ProjectBots.ProjectBots)({}),
   Layer.mock(ThreadCallService.ThreadCallService)({}),
   Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
   Layer.mock(PeerThreadRelay.PeerThreadRelay)({}),

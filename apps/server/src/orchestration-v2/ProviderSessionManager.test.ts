@@ -21,6 +21,7 @@ import {
   type ProviderSessionId,
   ThreadId,
   ServerSettingsError,
+  type ProjectBot,
   type ThreadToolOverrides,
   type McpServerProjectOverrides,
   missingWorkspaceMessage,
@@ -66,6 +67,7 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { ProjectBotRegistry } from "../bots/ProjectBotRegistry.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
@@ -2622,6 +2624,56 @@ it.effect(
         },
       ]);
     }),
+);
+
+it.effect("ProviderSessionManagerV2 resolves only the credentials a bot's thread names", () =>
+  Effect.gen(function* () {
+    const botThread = ThreadId.make("thread-provider-session-manager-browser-access");
+    const captured = yield* runBrowserAccessScenario({
+      enableAgentBrowserAccess: true,
+      projectOverride: true,
+      mcpServers: {
+        linear: {
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "https://mcp.linear.app/mcp",
+            headers: [{ name: "Authorization", value: "Bearer ${LINEAR_TOKEN}", sensitive: false }],
+          },
+        },
+        tracker: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "tracker-mcp",
+            args: [],
+            env: [{ name: "TOKEN", value: "${env:TRACKER_TOKEN}", sensitive: false }],
+          },
+        },
+      },
+    }).pipe(
+      Effect.provideService(HostProcess.Environment, {
+        LINEAR_TOKEN: "lin-123",
+        TRACKER_TOKEN: "trk-456",
+      }),
+      Effect.provideService(HostProcess.Platform, "win32"),
+      Effect.provide(
+        Layer.mock(ProjectBotRegistry)({
+          botForThread: (threadId) =>
+            Effect.succeed(
+              threadId === botThread
+                ? Option.some({ credentialRefs: ["TRACKER_TOKEN"] } as unknown as ProjectBot)
+                : Option.none(),
+            ),
+          isBotThread: (threadId) => Effect.succeed(threadId === botThread),
+        }),
+      ),
+    );
+    assert.deepEqual(
+      captured?.tools?.servers.map((server) => server.name),
+      ["tracker"],
+    );
+  }),
 );
 
 it.effect("ProviderSessionManagerV2 revokes MCP credentials when release persistence fails", () =>

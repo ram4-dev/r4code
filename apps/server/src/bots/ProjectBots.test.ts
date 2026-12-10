@@ -1,0 +1,415 @@
+import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import {
+  boardBotParticipantId,
+  boardMemberParticipantId,
+  boardThreadParticipantId,
+  type BoardPostInput,
+  type ProjectBotCreateInput,
+  type ProjectBotsSnapshot,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+
+import * as ServerConfig from "../config.ts";
+import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
+import * as ProjectBoard from "../board/ProjectBoard.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as BoardRepository from "../persistence/ProjectBoard.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProjectBotRegistry from "./ProjectBotRegistry.ts";
+import * as ProjectBots from "./ProjectBots.ts";
+
+const projectA = ProjectId.make("project:a");
+const projectB = ProjectId.make("project:b");
+
+/** What the bots' threads did: launches in order, how each turn ends, and interrupts. */
+class Threads extends Context.Service<
+  Threads,
+  {
+    readonly launched: Queue.Queue<ThreadLaunch.ThreadLaunchInput>;
+    readonly projectOf: Map<ThreadId, ProjectId>;
+    readonly ends: Map<ThreadId, Deferred.Deferred<string>>;
+    readonly interrupted: Array<ThreadId>;
+  }
+>()("t3/bots/ProjectBots.test/Threads") {}
+
+const endOf = (threads: Threads["Service"], threadId: ThreadId) => {
+  let end = threads.ends.get(threadId);
+  if (end === undefined) {
+    end = Deferred.makeUnsafe<string>();
+    threads.ends.set(threadId, end);
+  }
+  return end;
+};
+
+const layerThreads = Layer.effect(
+  Threads,
+  Effect.gen(function* () {
+    return Threads.of({
+      launched: yield* Queue.unbounded<ThreadLaunch.ThreadLaunchInput>(),
+      projectOf: new Map(),
+      ends: new Map(),
+      interrupted: [],
+    });
+  }),
+);
+
+const layerThreadServices = Layer.unwrap(
+  Effect.gen(function* () {
+    const threads = yield* Threads;
+    const shell = (threadId: ThreadId) => {
+      const projectId = threads.projectOf.get(threadId);
+      return projectId === undefined
+        ? null
+        : ({
+            id: threadId,
+            projectId,
+            title: "bot run",
+            archivedAt: null,
+            deletedAt: null,
+            activeRunId: null,
+          } as never);
+    };
+    return Layer.mergeAll(
+      Layer.mock(ThreadLaunch.ThreadLaunchService)({
+        launch: (input) =>
+          Effect.gen(function* () {
+            threads.projectOf.set(input.threadId!, input.projectId);
+            yield* Queue.offer(threads.launched, input);
+            return { threadId: input.threadId! } as never;
+          }),
+      }),
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        listProjectThreads: (input) =>
+          Effect.succeed(
+            [...threads.projectOf]
+              .filter(([, projectId]) => projectId === input.projectId)
+              .map(([id]) => ({ id, projectId: input.projectId, title: "bot run" }) as never),
+          ),
+        getThreadShell: (threadId) => Effect.succeed(shell(threadId)),
+        getProjectThreadRecords: () => Effect.succeed({ runs: [] } as never),
+        waitForThread: (input) =>
+          Deferred.await(endOf(threads, input.threadId)).pipe(
+            Effect.map(
+              (status) => ({ threadId: input.threadId, run: { status }, timedOut: false }) as never,
+            ),
+          ),
+        interruptThread: (input) =>
+          Effect.sync(() => {
+            threads.interrupted.push(input.threadId);
+          }).pipe(
+            Effect.andThen(Deferred.succeed(endOf(threads, input.threadId), "interrupted")),
+            Effect.as({ type: "no_active_run" } as const),
+          ),
+      }),
+    );
+  }),
+);
+
+const layer = Layer.effect(ProjectBoard.ProjectBoard, ProjectBoard.make).pipe(
+  Layer.provideMerge(BoardRepository.layer),
+  Layer.provideMerge(ProjectBots.layer),
+  Layer.provideMerge(ProjectBotRegistry.layer),
+  Layer.provideMerge(ProjectMemberGrants.layerGrants),
+  Layer.provide(
+    Layer.mock(ProjectStore.ProjectStoreV2)({
+      getShell: (projectId) =>
+        Effect.succeed(
+          projectId === projectA || projectId === projectB
+            ? Option.some({ id: projectId, title: `Project ${projectId}` } as never)
+            : Option.none(),
+        ),
+    }),
+  ),
+  Layer.provide(layerThreadServices),
+  Layer.provideMerge(layerThreads),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
+  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-project-bots-test-" })),
+);
+
+const botInput = (overrides: Partial<ProjectBotCreateInput> = {}): ProjectBotCreateInput => ({
+  projectId: projectA,
+  name: "Review Bot",
+  instructions: "Review diffs and answer on the board.",
+  modelSelection: { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-haiku" },
+  runtimeMode: "approval-required",
+  interactionMode: "default",
+  toolOverrides: { mcpServers: { github: true } },
+  credentialRefs: ["GITHUB_TOKEN"],
+  maxConcurrentRuns: 1,
+  ...overrides,
+});
+
+const post = (clientPostId: string, botId: string, projectId = projectA): BoardPostInput => ({
+  projectId,
+  clientPostId,
+  text: `@review-bot look at ${clientPostId}`,
+  mentions: [boardBotParticipantId(botId)],
+});
+
+const editor = (memberId: string, projectId = projectA) =>
+  Effect.flatMap(ProjectMemberGrants.ProjectMemberGrants, (grants) =>
+    grants.write(memberId, {
+      name: memberId === "bea" ? "Bea" : memberId,
+      createdAt: "2026-12-09T00:00:00.000Z",
+      roles: new Map([[projectId, "editor"]]),
+    }),
+  );
+
+/** Posts and waits until the board has handed every wake to its bot. */
+const mention = (author: ProjectBoard.BoardAuthor, input: BoardPostInput) =>
+  Effect.gen(function* () {
+    const board = yield* ProjectBoard.ProjectBoard;
+    yield* board.post(author, input);
+    yield* board.deliverPending();
+  });
+
+/** The project's bots once they match, as the live subscription delivers them. */
+const once = (projectId: ProjectId, done: (snapshot: ProjectBotsSnapshot) => boolean) =>
+  Effect.flatMap(ProjectBots.ProjectBots, (bots) =>
+    bots
+      .subscribe(projectId)
+      .pipe(Stream.filter(done), Stream.runHead, Effect.map(Option.getOrThrow)),
+  );
+
+const owner = ProjectBots.OWNER_ACTOR;
+
+it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectBots", (it) => {
+  it.effect("a mention starts the bot's own run, acting for whoever mentioned it", () =>
+    Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const board = yield* ProjectBoard.ProjectBoard;
+      const threads = yield* Threads;
+      const registry = yield* ProjectBotRegistry.ProjectBotRegistry;
+      yield* editor("bea");
+      const bot = yield* bots.create(owner, botInput());
+
+      const inA = yield* board.participants({ kind: "owner" }, { projectId: projectA });
+      expect(inA.participants.find((entry) => entry.kind === "bot")).toMatchObject({
+        id: boardBotParticipantId(bot.botId),
+        handle: "review-bot",
+      });
+      yield* mention({ kind: "member", memberId: "bea" }, post("p1", bot.botId));
+      const launch = yield* Queue.take(threads.launched);
+
+      expect(launch.projectId).toBe(projectA);
+      expect(launch.modelSelection).toEqual(bot.modelSelection);
+      expect(launch.runtimeMode).toBe("approval-required");
+      expect(launch.toolOverrides).toEqual({ mcpServers: { github: true } });
+      expect(launch.initialMessage?.requestedByMemberId).toBe("bea");
+      expect(launch.initialMessage?.text).toContain("Review diffs and answer on the board.");
+      expect(launch.initialMessage?.text).toContain("look at p1");
+      const threadId = launch.threadId!;
+
+      // The run speaks on the board as the bot, never as its thread.
+      const answer = yield* board.post(
+        { kind: "agent", threadId },
+        { projectId: projectA, clientPostId: "a1", text: "done", mentions: [] },
+      );
+      expect([answer.author, answer.authorName]).toEqual([
+        boardBotParticipantId(bot.botId),
+        "Review Bot",
+      ]);
+      const listed = yield* board.participants({ kind: "owner" }, { projectId: projectA });
+      expect(listed.participants.some((entry) => entry.id === `thread:${threadId}`)).toBe(false);
+
+      // Only the credentials the bot names resolve in its thread; other threads keep them all.
+      const someRegistry = Option.some(registry);
+      expect([...(yield* ProjectBotRegistry.botCredentialGrant(someRegistry, threadId))!]).toEqual([
+        "GITHUB_TOKEN",
+      ]);
+      expect(
+        yield* ProjectBotRegistry.botCredentialGrant(someRegistry, "thread:other" as ThreadId),
+      ).toBeUndefined();
+
+      const notes = yield* bots.updateNotes(threadId, "Bea prefers small diffs.");
+      expect(notes.notes).toBe("Bea prefers small diffs.");
+      yield* Deferred.succeed(endOf(threads, threadId), "completed");
+
+      const ended = yield* once(projectA, (snapshot) => snapshot.runs[0]?.status === "completed");
+      expect(ended.runs[0]).toMatchObject({
+        threadId,
+        invokedBy: boardMemberParticipantId("bea"),
+        invokedByName: "Bea",
+      });
+      // Every event names the bot and the participant who caused it.
+      expect(
+        ended.events.toReversed().map((event) => [event.kind, event.botName, event.actorName]),
+      ).toEqual([
+        ["created", "Review Bot", "Owner"],
+        ["invoked", "Review Bot", "Bea"],
+        ["run_started", "Review Bot", "Bea"],
+        ["notes_updated", "Review Bot", "Bea"],
+        ["run_ended", "Review Bot", "Bea"],
+      ]);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("a bot stays in its project", () =>
+    Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const board = yield* ProjectBoard.ProjectBoard;
+      const threads = yield* Threads;
+      const registry = Option.some(yield* ProjectBotRegistry.ProjectBotRegistry);
+      const bot = yield* bots.create(owner, botInput());
+
+      const inB = yield* board.participants({ kind: "owner" }, { projectId: projectB });
+      expect(inB.participants.some((entry) => entry.kind === "bot")).toBe(false);
+      const fromB = yield* board
+        .post({ kind: "owner" }, post("b1", bot.botId, projectB))
+        .pipe(Effect.flip);
+      expect(fromB.reason).toBe("unknown_participant");
+      const direct = yield* bots.invoke({
+        botId: bot.botId,
+        projectId: projectB,
+        postId: "board-post:forged" as never,
+        invokedBy: { id: "owner" as never, name: "Owner" },
+        requestedByMemberId: null,
+        createdBy: "user",
+        hop: 0,
+        text: "forged",
+      });
+      expect(direct).toBe("refused");
+
+      yield* mention({ kind: "owner" }, post("a1", bot.botId));
+      const threadId = (yield* Queue.take(threads.launched)).threadId!;
+      // The run cannot post on another project's board, nor start once moved out of its own.
+      const elsewhere = yield* board
+        .post(
+          { kind: "agent", threadId },
+          { projectId: projectB, clientPostId: "x", text: "hi", mentions: [] },
+        )
+        .pipe(Effect.flip);
+      expect(elsewhere.reason).toBe("unknown_participant");
+      // Nor hand work to another agent's thread, whose limits are not the bot's.
+      const helper = ThreadId.make("thread:helper");
+      threads.projectOf.set(helper, projectA);
+      const handOff = yield* board.post(
+        { kind: "agent", threadId },
+        {
+          projectId: projectA,
+          clientPostId: "y",
+          text: "do it for me",
+          mentions: [boardThreadParticipantId(helper)],
+        },
+      );
+      yield* board.deliverPending();
+      const delivered = (yield* board.read({ projectId: projectA })).posts.find(
+        (candidate) => candidate.postId === handOff.postId,
+      );
+      expect(delivered?.deliveries.map((delivery) => delivery.status)).toEqual(["refused"]);
+      expect(
+        yield* ProjectBotRegistry.botStartRefusal(registry, threadId, projectB, true),
+      ).toContain("only runs in its own project");
+      expect(
+        yield* ProjectBotRegistry.botStartRefusal(registry, threadId, projectA, true),
+      ).toBeUndefined();
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect(
+    "pausing keeps the queue, lets a started run finish, and resuming starts the next",
+    () =>
+      Effect.gen(function* () {
+        const bots = yield* ProjectBots.ProjectBots;
+        const threads = yield* Threads;
+        const registry = Option.some(yield* ProjectBotRegistry.ProjectBotRegistry);
+        const bot = yield* bots.create(owner, botInput());
+        yield* mention({ kind: "owner" }, post("q1", bot.botId));
+        yield* mention({ kind: "owner" }, post("q2", bot.botId));
+        const first = (yield* Queue.take(threads.launched)).threadId!;
+
+        yield* bots.setStatus(owner, { projectId: projectA, botId: bot.botId, status: "paused" });
+        // The run's own first turn may still start; a later turn in its thread may not.
+        expect(
+          yield* ProjectBotRegistry.botStartRefusal(registry, first, projectA, true),
+        ).toBeUndefined();
+        expect(yield* ProjectBotRegistry.botStartRefusal(registry, first, projectA, false)).toBe(
+          "The bot Review Bot is paused.",
+        );
+        yield* Deferred.succeed(endOf(threads, first), "completed");
+        const paused = yield* once(projectA, (snapshot) =>
+          snapshot.runs.some((run) => run.status === "completed"),
+        );
+        expect(paused.runs.map((run) => run.status)).toEqual(["queued", "completed"]);
+        expect(yield* Queue.size(threads.launched)).toBe(0);
+
+        yield* bots.setStatus(owner, { projectId: projectA, botId: bot.botId, status: "active" });
+        const second = yield* Queue.take(threads.launched);
+        expect(second.initialMessage?.text).toContain("look at q2");
+      }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("archiving drops the queue and interrupts runs; a mention then reaches nobody", () =>
+    Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const board = yield* ProjectBoard.ProjectBoard;
+      const threads = yield* Threads;
+      const bot = yield* bots.create(owner, botInput({ maxConcurrentRuns: 2 }));
+      for (const id of ["r1", "r2", "r3"]) yield* mention({ kind: "owner" }, post(id, bot.botId));
+      const started = [
+        (yield* Queue.take(threads.launched)).threadId!,
+        (yield* Queue.take(threads.launched)).threadId!,
+      ];
+
+      yield* bots.setStatus(owner, { projectId: projectA, botId: bot.botId, status: "archived" });
+      expect(threads.interrupted.toSorted()).toEqual(started.toSorted());
+      const settled = yield* once(projectA, (snapshot) =>
+        snapshot.runs.every((run) => run.status !== "running" && run.status !== "queued"),
+      );
+      expect(settled.runs.map((run) => run.status)).toEqual([
+        "cancelled",
+        "interrupted",
+        "interrupted",
+      ]);
+      expect(settled.runs[0]!.detail).toBe("The bot was archived before this run started.");
+
+      const gone = yield* board.post({ kind: "owner" }, post("r4", bot.botId)).pipe(Effect.flip);
+      expect(gone.reason).toBe("unknown_participant");
+      const edit = yield* bots
+        .update(owner, { ...botInput(), botId: bot.botId, notes: "" })
+        .pipe(Effect.flip);
+      expect(edit.reason).toBe("archived");
+      // Archiving is a way back too: a restored bot can be mentioned again.
+      yield* bots.setStatus(owner, { projectId: projectA, botId: bot.botId, status: "active" });
+      yield* mention({ kind: "owner" }, post("r5", bot.botId));
+      expect((yield* Queue.take(threads.launched)).initialMessage?.text).toContain("look at r5");
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("a queued mention of a member who lost access never starts", () =>
+    Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const threads = yield* Threads;
+      const grants = yield* ProjectMemberGrants.ProjectMemberGrants;
+      yield* editor("bea");
+      const bot = yield* bots.create(owner, botInput());
+      yield* mention({ kind: "owner" }, post("m1", bot.botId));
+      yield* mention({ kind: "member", memberId: "bea" }, post("m2", bot.botId));
+      const first = (yield* Queue.take(threads.launched)).threadId!;
+
+      yield* grants.write("bea", undefined);
+      yield* Deferred.succeed(endOf(threads, first), "completed");
+      const settled = yield* once(projectA, (snapshot) =>
+        snapshot.runs.every((run) => run.status !== "running" && run.status !== "queued"),
+      );
+      expect(settled.runs.map((run) => [run.status, run.invokedByName])).toEqual([
+        ["cancelled", "Bea"],
+        ["completed", "Owner"],
+      ]);
+      expect(yield* Queue.size(threads.launched)).toBe(0);
+    }).pipe(Effect.provide(layer)),
+  );
+});

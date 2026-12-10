@@ -375,6 +375,10 @@
       "types": "./src/state/projectBoard.ts",
       "default": "./src/state/projectBoard.ts"
     },
+    "./state/projectBots": {
+      "types": "./src/state/projectBots.ts",
+      "default": "./src/state/projectBots.ts"
+    },
     "./state/threadCall": {
       "types": "./src/state/threadCall.ts",
       "default": "./src/state/threadCall.ts"

@@ -1,6 +1,7 @@
 import {
   OrchestratorMcpFailure,
   type ProjectBoardError,
+  type ProjectBotError,
   type ProjectId,
   parseBoardParticipantId,
 } from "@t3tools/contracts";
@@ -8,12 +9,13 @@ import * as Effect from "effect/Effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import * as ProjectBoard from "../../../board/ProjectBoard.ts";
+import * as ProjectBots from "../../../bots/ProjectBots.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { BoardToolkit } from "./tools.ts";
 
-const boardFailure = (error: ProjectBoardError) =>
+const boardFailure = (error: ProjectBoardError | ProjectBotError) =>
   new OrchestratorMcpFailure({
     code: error.reason === "failed" ? "orchestration_error" : "invalid_request",
     message: error.message,
@@ -94,6 +96,26 @@ const handlers = {
         return { post };
       }),
     "post on this environment's project boards",
+  ),
+  // Only the bot's own run thread may write its notes; the service checks the caller's bot.
+  t3_bot_notes: McpToolAccess.writesThreads(
+    () => [],
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        if (scope.thread === undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Only a project bot's run can rewrite its notes.",
+          });
+        }
+        const bots = yield* ProjectBots.ProjectBots;
+        const bot = yield* bots
+          .updateNotes(scope.thread.threadId, input.notes)
+          .pipe(Effect.mapError(boardFailure));
+        return { bot };
+      }),
+    "rewrite this environment's bot notes",
   ),
 } satisfies McpToolAccess.Handlers<typeof BoardToolkit.tools>;
 

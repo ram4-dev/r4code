@@ -49,6 +49,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
+import { botStartRefusal, ProjectBotRegistry } from "../bots/ProjectBotRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   makeRestoreMissingWorktree,
@@ -436,6 +437,7 @@ export const layer: Layer.Layer<
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
     const memberGrants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
+    const botRegistry = yield* Effect.serviceOption(ProjectBotRegistry);
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
@@ -883,16 +885,34 @@ export const layer: Layer.Layer<
           memberId,
           projection.thread.projectId,
         );
-      if (
-        !(yield* mayRun(message.requestedByMemberId)) ||
-        !(yield* mayRun(providerMessage.requestedByMemberId))
-      ) {
+      const botRefusal = () =>
+        botStartRefusal(
+          botRegistry,
+          projection.thread.id,
+          projection.thread.projectId,
+          projection.runs.every((other) => other.ordinal >= run.ordinal),
+        );
+      const startRefusal = Effect.fn("ProviderTurnStartService.startRefusal")(function* () {
+        if (
+          !(yield* mayRun(message.requestedByMemberId)) ||
+          !(yield* mayRun(providerMessage.requestedByMemberId))
+        ) {
+          return {
+            signal: "member-access-revoked",
+            message: "The project member who started this no longer has editor access.",
+          };
+        }
+        const bot = yield* botRefusal();
+        return bot === undefined ? undefined : { signal: "bot-unavailable", message: bot };
+      });
+      const refusal = yield* startRefusal();
+      if (refusal !== undefined) {
         yield* settleRunBeforeStart({
           run,
           rootNode,
           attempt,
           turnItems: projection.turnItems,
-          signal: "member-access-revoked",
+          signal: refusal.signal,
           status: "cancelled",
           now: yield* DateTime.now,
           providerInstanceId: run.providerInstanceId,
@@ -902,7 +922,7 @@ export const layer: Layer.Layer<
             title: "Turn not started",
             failure: makeProviderFailure({
               class: "permission_error",
-              message: "The project member who started this no longer has editor access.",
+              message: refusal.message,
             }),
           },
         });
@@ -2568,18 +2588,14 @@ export const layer: Layer.Layer<
       // Opening the session and delivering history can take seconds, so a removal in that time
       // still refuses the start, even for an owner's run that sends a member's words.
       const refusedMember = Effect.fn("ProviderTurnStartService.refusedMember")(function* () {
-        if (
-          (yield* mayRun(message.requestedByMemberId)) &&
-          (yield* mayRun(providerMessage.requestedByMemberId))
-        ) {
-          return false;
-        }
+        const refused = yield* startRefusal();
+        if (refused === undefined) return false;
         yield* settleRunBeforeStart({
           run: runningRun,
           rootNode: runningRootNode,
           attempt: runningAttempt,
           turnItems: projection.turnItems,
-          signal: "member-access-revoked",
+          signal: refused.signal,
           status: "cancelled",
           fromStatus: "running",
           now: yield* DateTime.now,
@@ -2590,7 +2606,7 @@ export const layer: Layer.Layer<
             title: "Turn not started",
             failure: makeProviderFailure({
               class: "permission_error",
-              message: "The project member who started this no longer has editor access.",
+              message: refused.message,
             }),
           },
         });

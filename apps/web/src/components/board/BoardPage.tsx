@@ -44,6 +44,7 @@ import {
   WorkspaceBreadcrumbText,
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import { BoardBots } from "./BoardBots";
 
 export interface BoardSearch {
   readonly env?: string | undefined;
@@ -235,6 +236,7 @@ function BoardFeedView(props: {
 
   return (
     <>
+      <BoardBots environmentId={props.environmentId} projectId={props.projectId} />
       {/* Reversed so the feed opens at the newest post and stays there as posts arrive. */}
       <div className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto overscroll-contain scrollbar-gutter-both">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 p-5" aria-live="polite">
@@ -444,7 +446,9 @@ function BoardComposer(props: {
                 <span className="ms-auto text-xs text-muted-foreground">
                   {participant.kind === "agent"
                     ? gt({ context: "board participant kind" })`agent`
-                    : gt({ context: "board participant kind" })`person`}
+                    : participant.kind === "bot"
+                      ? gt({ context: "board participant kind" })`bot`
+                      : gt({ context: "board participant kind" })`person`}
                 </span>
               </li>
             ))}
@@ -463,7 +467,7 @@ function BoardComposer(props: {
             placeholder={
               props.disabled
                 ? gt`You can read this board but not post on it.`
-                : gt`Write a post. @ mentions a person or wakes an agent.`
+                : gt`Write a post. @ mentions a person or wakes an agent or bot.`
             }
             onChange={(event) => {
               setText(event.target.value);

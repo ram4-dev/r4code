@@ -4,6 +4,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 
 import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
+import { ProjectBotRegistry } from "../bots/ProjectBotRegistry.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ScheduledTasks from "../scheduledTasks/ScheduledTaskService.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -40,10 +41,55 @@ const namedTargets = (params: unknown) => {
   return { projectIds, threadIds, allProjects };
 };
 
-const outsideProject = (what: string) =>
+const SHARED_REASON =
+  "This thread's project is shared with other people, so its agent works only inside it.";
+const BOT_REASON = "This thread is a project bot's run, and a bot works only inside its project.";
+
+/**
+ * Work these tools start or change would run outside the bot's own runs, so its credential,
+ * project and archive limits would not follow it.
+ */
+const BOT_REFUSED_TOOLS = new Set([
+  "create_threads",
+  "delegate_task",
+  "task_cancel",
+  "schedule_task",
+  "delete_scheduled_task",
+  "run_scheduled_task_now",
+  "request_secret",
+  "t3_thread_launch",
+  "t3_thread_import",
+  "t3_thread_send",
+  "t3_thread_send_attachments",
+  "t3_thread_handoff",
+  "t3_thread_transfer",
+  "t3_thread_configure",
+  "t3_worktree_handoff",
+  "t3_workflow",
+  "t3_project_create",
+  "t3_project_clone",
+  "t3_project_update",
+  "t3_project_delete",
+  "t3_environment_link",
+  "t3_environment_unlink",
+  "t3_environment_preferences_update",
+  "t3_mcp_server_update",
+  "t3_theme_set",
+]);
+
+/** Tools a bot's run may point only at its own thread: elsewhere they would drive another agent. */
+const BOT_OWN_THREAD_TOOLS = new Set([
+  "t3_queue",
+  "t3_pending_request",
+  "t3_thread_interrupt",
+  "t3_thread_update",
+  "t3_workflow_stop",
+]);
+
+const outsideProject = (what: string, reason = SHARED_REASON) =>
   new OrchestratorMcpFailure({
     code: "capability_denied",
-    message: `This thread's project is shared with other people, so its agent works only inside it. ${what} is outside it.`,
+    message: `${reason} ${what} is outside it.`,
   });
 
 /**
@@ -61,9 +107,33 @@ export const confineSharedProjectAgent = Effect.fn("mcp.confineSharedProjectAgen
   if (scope.thread === undefined) return undefined;
   const grants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
   const threads = yield* Effect.serviceOption(ThreadManagement.ThreadManagementService);
-  if (Option.isNone(grants) || Option.isNone(threads)) return undefined;
-  const members = yield* grants.value.members();
-  if (members.size === 0) return undefined;
+  const bots = yield* Effect.serviceOption(ProjectBotRegistry);
+  if (Option.isNone(threads)) return undefined;
+  // A bot is a project principal: its runs stay in its project whether or not anyone shares it.
+  const botThread = Option.isSome(bots) && (yield* bots.value.isBotThread(scope.thread.threadId));
+  if (botThread && BOT_REFUSED_TOOLS.has(toolName)) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message:
+        "This thread is a project bot's run. A bot works only through its own runs, so it cannot start or message other threads, tasks or workflows, change its harness, or change the environment.",
+    });
+  }
+  if (
+    botThread &&
+    BOT_OWN_THREAD_TOOLS.has(toolName) &&
+    [...namedTargets(params).threadIds].some((threadId) => threadId !== scope.thread?.threadId)
+  ) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "This thread is a project bot's run, so it can change only its own thread.",
+    });
+  }
+  if (!botThread) {
+    if (Option.isNone(grants)) return undefined;
+    const members = yield* grants.value.members();
+    if (members.size === 0) return undefined;
+  }
+  const outside = (what: string) => outsideProject(what, botThread ? BOT_REASON : SHARED_REASON);
   const caller = yield* threads.value
     .getThreadLinkMetadata([scope.thread.threadId])
     .pipe(
@@ -72,12 +142,20 @@ export const confineSharedProjectAgent = Effect.fn("mcp.confineSharedProjectAgen
       ),
     );
   const ownProject = caller[scope.thread.threadId]?.projectId ?? null;
-  if (ownProject === null || !(yield* grants.value.isSharedProject(ownProject))) return undefined;
+  if (botThread) {
+    if (ownProject === null) return yield* outside("Every project");
+  } else if (
+    ownProject === null ||
+    Option.isNone(grants) ||
+    !(yield* grants.value.isSharedProject(ownProject))
+  ) {
+    return undefined;
+  }
   const targets = namedTargets(params);
-  if (targets.allProjects) return yield* outsideProject("Every project");
-  if (remote) return yield* outsideProject("A linked environment");
+  if (targets.allProjects) return yield* outside("Every project");
+  if (remote) return yield* outside("A linked environment");
   for (const projectId of targets.projectIds) {
-    if (projectId !== ownProject) return yield* outsideProject(`Project ${projectId}`);
+    if (projectId !== ownProject) return yield* outside(`Project ${projectId}`);
   }
   // This tool names its task only by id, so the task's own project decides.
   if (toolName === "run_scheduled_task_now" && Predicate.hasProperty(params, "taskId")) {
@@ -90,7 +168,7 @@ export const confineSharedProjectAgent = Effect.fn("mcp.confineSharedProjectAgen
         );
     const task = tasks?.find((candidate) => candidate.id === params.taskId);
     if (task === undefined || task.projectId !== ownProject) {
-      return yield* outsideProject("The scheduled task");
+      return yield* outside("The scheduled task");
     }
   }
   if (targets.threadIds.size > 0) {
@@ -105,7 +183,7 @@ export const confineSharedProjectAgent = Effect.fn("mcp.confineSharedProjectAgen
     );
     for (const metadata of Object.values(named)) {
       if (metadata.projectId !== ownProject) {
-        return yield* outsideProject("A named thread");
+        return yield* outside("A named thread");
       }
     }
   }

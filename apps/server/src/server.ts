@@ -49,6 +49,8 @@ import { fixPath } from "./os-jank.ts";
 import * as ProjectMemberGrants from "./auth/ProjectMemberGrants.ts";
 import * as ProjectMembers from "./auth/ProjectMembers.ts";
 import * as ProjectBoard from "./board/ProjectBoard.ts";
+import * as ProjectBotRegistry from "./bots/ProjectBotRegistry.ts";
+import * as ProjectBots from "./bots/ProjectBots.ts";
 import * as ThreadCallService from "./threadCall/ThreadCallService.ts";
 import * as Ws from "./ws.ts";
 import * as AgentScopeLive from "./process/agentScope.ts";
@@ -882,6 +884,8 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(layerServerEnvironment),
   // One copy of the member grants, read by every RPC check, /mcp and the queued-run start.
   Layer.provideMerge(ProjectMemberGrants.layerGrants),
+  // One copy of the bots, read by the provider start, MCP credentials and confinement, and the board.
+  Layer.provideMerge(ProjectBotRegistry.layer),
   Layer.provideMerge(layerAuth),
   Layer.provideMerge(
     Layer.mergeAll(AssetSigner.layer, EnvironmentKeys.layer, WorkspacePreviewRevisions.layer),
@@ -1001,7 +1005,7 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(
     Layer.mergeAll(
       ProjectMembers.layerAdmin,
-      ProjectBoard.layer,
+      ProjectBoard.layer.pipe(Layer.provideMerge(ProjectBots.layer)),
       ThreadCallService.layer.pipe(Layer.provide(RuntimeLayer.layerRuntimePolicyProvided)),
     ),
   ),

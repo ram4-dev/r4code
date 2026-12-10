@@ -9,6 +9,8 @@ import {
   NonNegativeInt,
   OrchestratorMcpClientRequestId,
   OrchestratorMcpFailure,
+  PROJECT_BOT_TEXT_MAX_LENGTH,
+  ProjectBot,
   ProjectId,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -16,6 +18,7 @@ import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/ai";
 
 import * as ProjectBoard from "../../../board/ProjectBoard.ts";
+import * as ProjectBots from "../../../bots/ProjectBots.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
@@ -23,6 +26,7 @@ const dependencies = [
   McpInvocationContext.McpInvocationContext,
   ThreadManagementService.ThreadManagementService,
   ProjectBoard.ProjectBoard,
+  ProjectBots.ProjectBots,
   SecureRandom.SecureRandom,
 ];
 
@@ -88,4 +92,25 @@ const BoardPostTool = Tool.make("t3_board_post", {
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false);
 
-export const BoardToolkit = Toolkit.make(BoardReadTool, BoardParticipantsTool, BoardPostTool);
+const BotNotesTool = Tool.make("t3_bot_notes", {
+  description:
+    "For a project bot's run only: replace the bot's notes, which every later run of the bot is given. Keep what is worth remembering.",
+  parameters: Schema.Struct({
+    notes: Schema.String.check(Schema.isMaxLength(PROJECT_BOT_TEXT_MAX_LENGTH)),
+  }),
+  success: Schema.Struct({ bot: ProjectBot }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Rewrite a bot's notes")
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false);
+
+export const BoardToolkit = Toolkit.make(
+  BoardReadTool,
+  BoardParticipantsTool,
+  BoardPostTool,
+  BotNotesTool,
+);

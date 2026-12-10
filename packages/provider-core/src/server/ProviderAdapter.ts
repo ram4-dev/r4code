@@ -947,6 +947,11 @@ export class ProviderAdapterV2 extends Context.Service<
      * disable, removal). Sessions it opened are dead from then on and must not be reused.
      */
     readonly retired?: Effect.Effect<void>;
+    /**
+     * Set when its sessions carry `realtime`: a call talks to this agent directly. Without it, a
+     * call gets a separate voice that hands work to the agent as messages.
+     */
+    readonly nativeVoice?: boolean;
     readonly getCapabilities: () => Effect.Effect<
       OrchestrationV2ProviderCapabilities,
       ProviderAdapterV2Error

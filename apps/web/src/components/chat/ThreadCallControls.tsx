@@ -1,6 +1,6 @@
 import { isThreadCallActive, type ThreadCallState } from "@t3tools/client-runtime/thread-call";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { T, useGT } from "gt-react";
+import type { EnvironmentId, ThreadCallTask, ThreadCallVoice, ThreadId } from "@t3tools/contracts";
+import { T, useGT, Var } from "gt-react";
 import { MicIcon, MicOffIcon, PhoneIcon, PhoneOffIcon, SquareIcon, XIcon } from "lucide-react";
 
 import { browserSupportsThreadCalls } from "../../threadCall/browserThreadCallMedia";
@@ -36,6 +36,10 @@ function SettledDetail({ state }: { readonly state: Settled }) {
       return <T>The call ended while you were offline.</T>;
     case "access-revoked":
       return <T>You lost access to this thread.</T>;
+    case "thread-deleted":
+      return <T>The thread was deleted.</T>;
+    case "voice-unconfigured":
+      return <T>Add an OpenAI key in Settings → Voice to call this agent.</T>;
     case "provider-closed":
     case "provider-error":
       return <T>The agent ended the call.</T>;
@@ -46,6 +50,43 @@ function SettledDetail({ state }: { readonly state: Settled }) {
   }
 }
 
+/** Who speaks, who does the work and who pays for the audio, in one sentence. */
+function useCallRoles(voice: ThreadCallVoice, agentName: string) {
+  const gt = useGT();
+  return voice === "openai"
+    ? gt`OpenAI speaks and ${{ agentName }} does the work. Audio is billed to this environment's OpenAI key.`
+    : gt`${{ agentName }} speaks and does the work. Audio is billed to its ${{ agentName }} account.`;
+}
+
+function TaskStatus({
+  task,
+  agentName,
+}: {
+  readonly task: ThreadCallTask;
+  readonly agentName: string;
+}) {
+  switch (task.status) {
+    case "running":
+      return (
+        <T>
+          <Var>{agentName}</Var> is working
+        </T>
+      );
+    case "waiting":
+      return (
+        <T>
+          <Var>{agentName}</Var> needs your approval
+        </T>
+      );
+    case "completed":
+      return <T>Result confirmed</T>;
+    case "failed":
+      return <T>The task failed</T>;
+    case "stopped":
+      return <T>The task stopped</T>;
+  }
+}
+
 /**
  * Call controls in a thread's header, for agents that take voice calls. Muting and interrupting
  * stay in the call; stopping the agent's work is the composer's Stop, not anything here.
@@ -53,12 +94,19 @@ function SettledDetail({ state }: { readonly state: Settled }) {
 export function ThreadCallControls({
   environmentId,
   threadId,
+  voice,
+  agentName,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  /** Who would speak if a call started now; a live call shows who the server chose. */
+  readonly voice: ThreadCallVoice;
+  readonly agentName: string;
 }) {
   const gt = useGT();
   const state = useThreadCall();
+  const liveVoice = isThreadCallActive(state) && state.voice !== null ? state.voice : voice;
+  const roles = useCallRoles(liveVoice, agentName);
   if (!browserSupportsThreadCalls()) return null;
   const here =
     state.phase !== "idle" &&
@@ -79,9 +127,7 @@ export function ThreadCallControls({
             onClick={start}
           />
         }
-        label={
-          elsewhere ? gt`A call is already in progress in another thread.` : gt`Call the agent`
-        }
+        label={elsewhere ? gt`A call is already in progress in another thread.` : roles}
       >
         <PhoneIcon aria-hidden />
       </SharedTooltipTrigger>
@@ -117,6 +163,7 @@ export function ThreadCallControls({
     );
   }
 
+  const latestTask = state.tasks.at(-1);
   return (
     <div
       role="status"
@@ -136,6 +183,23 @@ export function ThreadCallControls({
           <T>Reconnecting…</T>
         )}
       </span>
+      <SharedTooltipTrigger
+        render={<span tabIndex={0} aria-label={roles} data-thread-call-voice={liveVoice} />}
+        label={roles}
+      >
+        {liveVoice === "openai" ? (
+          <T>
+            OpenAI → <Var>{agentName}</Var>
+          </T>
+        ) : (
+          <Var>{agentName}</Var>
+        )}
+      </SharedTooltipTrigger>
+      {latestTask === undefined ? null : (
+        <span data-thread-call-task={latestTask.status} aria-live="polite">
+          <TaskStatus task={latestTask} agentName={agentName} />
+        </span>
+      )}
       <SharedTooltipTrigger
         render={
           <Button

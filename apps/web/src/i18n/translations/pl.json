@@ -11454,6 +11454,17 @@
       "v": "v"
     }
   ],
+  "7dce180dba4a112a": [
+    "OpenAI mówi, a ",
+    ["agentName"],
+    " wykonuje pracę. Za dźwięk płaci klucz OpenAI tego środowiska."
+  ],
+  "61161b96667ac337": [
+    ["agentName"],
+    " mówi i wykonuje pracę. Za dźwięk płaci konto ",
+    ["agentName"],
+    "."
+  ],
   "439b403e3850c061": "Zadzwoń do agenta",
   "2ec7e17a777c5a9a": "W innym wątku trwa już połączenie.",
   "fa081cfca6657e83": "Włącz mikrofon",
@@ -11470,14 +11481,40 @@
   "b94a6e65c38e98b7": "Połączenie zostało przerwane.",
   "d91895c830d03011": "Połączenie zakończyło się, gdy byłeś offline.",
   "a3f4867d43d26af2": "Utraciłeś dostęp do tego wątku.",
+  "891b3ab097c5296e": "Wątek został usunięty.",
+  "e71d995eff526aeb": "Dodaj klucz OpenAI w Ustawienia → Głos, aby zadzwonić do tego agenta.",
   "81835583a2014b31": "Agent zakończył połączenie.",
   "878bfea6119510fa": "Nie udało się nawiązać połączenia.",
+  "874fde7243fa745e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " pracuje"
+  ],
+  "d885ab0c9e2ab6fa": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " czeka na twoją zgodę"
+  ],
+  "2c8214dc8de70f73": "Wynik potwierdzony",
+  "43a02f06a46f3b60": "Zadanie nie powiodło się",
+  "9f7b310ec981de49": "Zadanie zostało zatrzymane",
   "4f0d04f9eef08d58": "Połączenie zakończone",
   "15faa4baa6e49919": "Brak dostępu",
   "3723ff2473893ab3": "Zadzwoń ponownie",
   "c404674ac931b4cd": "Łączenie…",
   "b4c83e29c727f3a2": "W trakcie połączenia",
   "43b6273a36bbbd78": "Ponowne łączenie…",
+  "e87356e765682ca4": [
+    "OpenAI → ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "6cfcdea92cfd773f": "Kontrola wersji",
   "913eaa8bec3d6292": "Aby podnieść blok, naciśnij Spację lub Enter. Przesuwaj go strzałkami, upuść Spacją lub Enterem, a anuluj Escape.",
   "aef65e1ba59f67a4": ["Podniesiono: ", ["item"], "."],

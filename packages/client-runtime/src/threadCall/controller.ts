@@ -3,6 +3,8 @@ import type {
   ThreadCallEndReason,
   ThreadCallErrorReason,
   ThreadCallEvent,
+  ThreadCallTask,
+  ThreadCallVoice,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -29,6 +31,10 @@ export type ThreadCallState =
       readonly muted: boolean;
       /** When the call first went live, so every view shows the same elapsed time. */
       readonly connectedAt: number | null;
+      /** Who speaks, known once the server answers. */
+      readonly voice: ThreadCallVoice | null;
+      /** What the voice sent to the thread's agent during this call. */
+      readonly tasks: ReadonlyArray<ThreadCallTask>;
     }
   | {
       readonly phase: "ended";
@@ -66,7 +72,12 @@ export interface ThreadCallMedia {
 }
 
 export type ThreadCallStartOutcome =
-  | { readonly ok: true; readonly callId: string; readonly answerSdp: string }
+  | {
+      readonly ok: true;
+      readonly callId: string;
+      readonly answerSdp: string;
+      readonly voice?: ThreadCallVoice | undefined;
+    }
   | { readonly ok: false; readonly reason: ThreadCallErrorReason | "no-access" | "failed" };
 
 export interface ThreadCallFollower {
@@ -125,7 +136,14 @@ export class ThreadCallController {
   async start(target: ThreadCallTarget): Promise<void> {
     if (isThreadCallActive(this.state)) return;
     const operation = this.begin();
-    this.setState({ phase: "connecting", target, muted: false, connectedAt: null });
+    this.setState({
+      phase: "connecting",
+      target,
+      muted: false,
+      connectedAt: null,
+      voice: null,
+      tasks: [],
+    });
     const { media, transport } = this.dependencies;
     let session: ThreadCallMediaSession;
     try {
@@ -169,6 +187,10 @@ export class ThreadCallController {
       return;
     }
     this.callId = outcome.callId;
+    const negotiating = this.state;
+    if (isThreadCallActive(negotiating)) {
+      this.setState({ ...negotiating, voice: outcome.voice ?? "agent" });
+    }
     try {
       await session.accept(outcome.answerSdp);
     } catch {
@@ -187,6 +209,10 @@ export class ThreadCallController {
           return;
         }
         this.serverLive = true;
+        const state = this.state;
+        if (isThreadCallActive(state) && event.tasks !== undefined && event.tasks !== state.tasks) {
+          this.setState({ ...state, tasks: event.tasks });
+        }
         this.refresh();
       },
       online: (online) => {

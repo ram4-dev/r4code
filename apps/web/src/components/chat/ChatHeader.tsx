@@ -2,6 +2,7 @@ import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
   type ScopedThreadRef,
+  type ThreadCallVoice,
   type ThreadId,
 } from "@t3tools/contracts";
 import { contextMenuSourceOf } from "~/contextMenuSource";
@@ -66,8 +67,10 @@ interface ChatHeaderProps {
   onNewThreadInProject: () => void;
   onOpenProjectSettings?: (() => void) | undefined;
   onFindInThread?: ((threadRef: ScopedThreadRef) => void) | undefined;
-  /** The thread's agent takes voice calls. */
-  callable?: boolean;
+  /** Who would speak on a call, or null when the thread takes no calls here. */
+  callVoice?: ThreadCallVoice | null;
+  /** The name of the agent doing the thread's work. */
+  callAgentName?: string;
 }
 
 function resolveRenameCommit(input: {
@@ -93,7 +96,8 @@ export const ChatHeader = memo(function ChatHeader({
   onNewThreadInProject,
   onOpenProjectSettings,
   onFindInThread,
-  callable = false,
+  callVoice = null,
+  callAgentName = "",
 }: ChatHeaderProps) {
   const gt = useGT();
   const projects = useProjects();
@@ -431,8 +435,13 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
-      {isServerThread && callable && canOperateThread ? (
-        <ThreadCallControls environmentId={activeThreadEnvironmentId} threadId={activeThreadId} />
+      {isServerThread && callVoice !== null && canOperateThread ? (
+        <ThreadCallControls
+          environmentId={activeThreadEnvironmentId}
+          threadId={activeThreadId}
+          voice={callVoice}
+          agentName={callAgentName}
+        />
       ) : null}
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
     </div>

@@ -70,6 +70,7 @@ T3 Code is an open-source control plane for coding agents. It gives the coding a
 - [Visual replies and MCP apps](./html-renders.md) — Inline HTML charts/diagrams/mockups and interactive MCP Apps.
 - [SnapShots](./snap-shot.md) — Desktop window capture with accessibility text attached to drafts.
 - [Voice input](./voice-input.md) — On-device, environment, and cloud speech-to-text dictation and transcript cleanup.
+- [Voice calls](./voice-calls.md) — Talk to a Codex thread's agent; mute, interrupt the reply, hang up.
 - [Prompt links](./prompt-links.md) — Shareable prefilled draft links and thread links.
 
 ### Projects, automation & customization

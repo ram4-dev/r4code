@@ -28,6 +28,7 @@ import {
   ProviderTurnId,
   RunAttemptId,
   RunId,
+  ThreadCallError,
   ThreadId,
   TurnItemId,
   type ServerProviderModel,
@@ -3647,6 +3648,149 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         ...input,
         callbackUrl: "127.0.0.1:50123/callback/abc?code=c1&state=s1",
       });
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("negotiates a WebRTC call on the thread and ends it without a second instruction", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "realtime-thread";
+      const start = (id: number, sdp: string): Array<CodexReplay.CodexAppServerReplayEntry> => [
+        {
+          type: "expect_outbound",
+          label: "thread/realtime/start",
+          frame: {
+            id,
+            method: "thread/realtime/start",
+            params: {
+              threadId: nativeThreadId,
+              outputModality: "audio",
+              transport: { type: "webrtc", sdp },
+              flushTranscriptTailOnSessionEnd: false,
+            },
+          },
+        },
+        // 0.174 answers `{}` even when the call then fails.
+        { type: "emit_inbound", label: "thread/realtime/start", frame: { id, result: {} } },
+      ];
+      const stop = (id: number): Array<CodexReplay.CodexAppServerReplayEntry> => [
+        {
+          type: "expect_outbound",
+          label: "thread/realtime/stop",
+          frame: { id, method: "thread/realtime/stop", params: { threadId: nativeThreadId } },
+        },
+        { type: "emit_inbound", label: "thread/realtime/stop", frame: { id, result: {} } },
+      ];
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "codex-realtime-call",
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId,
+              nativeTurnId: "unused",
+              prompt: "work",
+            }).slice(0, 5),
+            ...start(3, "offer-1"),
+            {
+              type: "emit_inbound",
+              label: "thread/realtime/sdp",
+              frame: {
+                method: "thread/realtime/sdp",
+                params: { threadId: nativeThreadId, sdp: "answer-1" },
+              },
+            },
+            ...stop(4),
+            ...start(5, "offer-2"),
+            {
+              type: "emit_inbound",
+              label: "thread/realtime/error",
+              frame: {
+                method: "thread/realtime/error",
+                params: {
+                  threadId: nativeThreadId,
+                  message: "403 plan_required req_abc123 owner@example.com",
+                },
+              },
+            },
+            ...stop(6),
+            ...start(7, "offer-3"),
+            {
+              type: "emit_inbound",
+              label: "thread/realtime/sdp",
+              frame: {
+                method: "thread/realtime/sdp",
+                params: { threadId: nativeThreadId, sdp: "answer-3" },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "thread/realtime/error",
+              frame: {
+                method: "thread/realtime/error",
+                params: { threadId: nativeThreadId, message: "upstream dropped" },
+              },
+            },
+            ...stop(8),
+            ...start(9, "offer-4"),
+            {
+              type: "emit_inbound",
+              label: "thread/realtime/sdp",
+              frame: {
+                method: "thread/realtime/sdp",
+                params: { threadId: nativeThreadId, sdp: "answer-4" },
+              },
+            },
+          ],
+        }),
+      );
+      const realtime = harness.runtime.realtime;
+      assert.isDefined(realtime);
+      const call = yield* realtime.start({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        offerSdp: "offer-1",
+      });
+      assert.strictEqual(call.answerSdp, "answer-1");
+      assert.isTrue(yield* realtime.hasLiveCall());
+      assert.isTrue(yield* realtime.hasLiveCall(harness.providerThread));
+      // A call isn't background work, so it never blocks a change the user asks for.
+      assert.isFalse(yield* harness.runtime.hasPendingBackgroundWork!);
+      yield* call.stop;
+      yield* call.stop;
+      assert.isFalse(yield* realtime.hasLiveCall());
+      const denied = yield* realtime
+        .start({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          offerSdp: "offer-2",
+        })
+        .pipe(Effect.flip);
+      assert.deepEqual(
+        denied,
+        new ThreadCallError({ threadId: harness.threadId, reason: "provider-denied" }),
+      );
+      const dropped = yield* realtime.start({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        offerSdp: "offer-3",
+      });
+      assert.strictEqual(yield* dropped.closed, "error");
+      assert.isFalse(yield* realtime.hasLiveCall());
+      yield* dropped.stop;
+      const again = yield* realtime.start({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        offerSdp: "offer-4",
+      });
+      assert.strictEqual(again.answerSdp, "answer-4");
     }).pipe(
       Effect.provide(
         Layer.mergeAll(

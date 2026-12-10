@@ -62,6 +62,18 @@ const transientNativeMethods = new Set([
   "thread/realtime/transcript/delta",
   "turn/diff/updated",
 ]);
+/**
+ * A call's audio, transcripts and SDP (which names the client's network addresses) stay out of
+ * the log; only its lifecycle is kept.
+ */
+const keptRealtimeMethods = new Set([
+  "thread/realtime/started",
+  "thread/realtime/error",
+  "thread/realtime/closed",
+  "thread/realtime/stop",
+]);
+const isPrivateRealtimeMethod = (method: string) =>
+  method.startsWith("thread/realtime/") && !keptRealtimeMethods.has(method);
 const transientAcpUpdates = new Set(["agent_message_chunk", "agent_thought_chunk"]);
 const transientCursorUpdates = new Set([
   "text-delta",
@@ -213,6 +225,7 @@ export function shouldPersistProviderEvent(stream: EventNdjsonStream, event: unk
     if (
       typeof method === "string" &&
       (transientNativeMethods.has(method) ||
+        isPrivateRealtimeMethod(method) ||
         method.startsWith("claude/stream_event/content_block_delta/"))
     ) {
       return false;

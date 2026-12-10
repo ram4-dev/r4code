@@ -1,5 +1,6 @@
 import {
   type AuthEnvironmentScope,
+  clientRpcRequiredScopes,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   CommandId,
@@ -433,5 +434,38 @@ describe("member board authorization", () => {
           post,
         );
       }),
+  );
+});
+
+describe("member call authorization", () => {
+  const roles = {
+    editor: [[projectA, "editor"]],
+    viewer: [[projectA, "viewer"]],
+  } satisfies Record<string, ReadonlyArray<readonly [ProjectId, ProjectMemberRole]>>;
+
+  it.effect.each([
+    { actor: "editor", threadId: threadA, call: true },
+    { actor: "viewer", threadId: threadA, call: false },
+    { actor: "editor", threadId: threadB, call: false },
+  ] as const)("$actor on $threadId calls: $call", ({ actor, threadId, call }) =>
+    Effect.gen(function* () {
+      const context = memberContext(roles[actor]);
+      const allowed = (method: string) =>
+        ProjectMemberRpc.authorizeMemberRpc(
+          context,
+          method,
+          { threadId },
+          clientRpcRequiredScopes(method, { threadId }),
+        ).pipe(
+          Effect.as(true),
+          Effect.catchTags({ EnvironmentAuthorizationError: () => Effect.succeed(false) }),
+        );
+      const calls = yield* Effect.all([
+        allowed(WS_METHODS.threadCallStart),
+        allowed(WS_METHODS.threadCallWatch),
+        allowed(WS_METHODS.threadCallHangup),
+      ]);
+      expect(calls).toEqual([call, call, call]);
+    }),
   );
 });

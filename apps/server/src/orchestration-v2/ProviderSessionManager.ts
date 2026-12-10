@@ -95,6 +95,15 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
+
+/** A live voice call keeps its session and thread loaded through idle unloads. */
+const hasLiveCall = (
+  runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+  providerThread?: OrchestrationV2ProviderThread,
+) =>
+  runtime.realtime === undefined
+    ? Effect.succeed(false)
+    : runtime.realtime.hasLiveCall(providerThread);
 // A runtime that cannot restore its session comes back as a summary of the thread, so it stays longer.
 const NO_RESUME_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
@@ -1878,11 +1887,11 @@ export const layerWithOptions = (
           // Capture runtime identity before yielding; replacements can reuse the session id.
           const probedRuntime = entry.runtime;
           const hasPendingRuntimeWork =
-            probedRuntime.hasPendingBackgroundWork === undefined
+            (probedRuntime.hasPendingBackgroundWork === undefined
               ? false
               : yield* probedRuntime.hasPendingBackgroundWork.pipe(
                   Effect.catchCause(() => Effect.succeed(false)),
-                );
+                )) || (yield* hasLiveCall(probedRuntime));
           const hasPendingWork =
             hasPendingRuntimeWork ||
             // Closing now would skip the archive of a child whose parent has not taken its result.
@@ -2528,11 +2537,12 @@ export const layerWithOptions = (
               }
               // Unloading kills background terminals; keep threads with pending work loaded.
               const hasPendingWork =
-                entry.runtime.hasPendingBackgroundWorkForThread === undefined
+                (entry.runtime.hasPendingBackgroundWorkForThread === undefined
                   ? false
                   : yield* entry.runtime
                       .hasPendingBackgroundWorkForThread(pending.providerThread)
-                      .pipe(Effect.catchCause(() => Effect.succeed(false)));
+                      .pipe(Effect.catchCause(() => Effect.succeed(false)))) ||
+                (yield* hasLiveCall(entry.runtime, pending.providerThread));
               if (hasPendingWork) return { retryAfterMs: idleTimeoutFor(entry.runtime) };
               const child = yield* delegatedChildArchive(input.threadId);
               // Unloading now would miss the archive once the parent takes the result.
@@ -2698,13 +2708,14 @@ export const layerWithOptions = (
             if (hasBusyTurn(entry, input.providerThread.id)) return;
             // Unloading ends the thread's background work; a failed probe keeps it loaded too.
             const hasPendingWork =
-              entry.runtime.hasPendingBackgroundWorkForThread === undefined
+              (entry.runtime.hasPendingBackgroundWorkForThread === undefined
                 ? false
                 : yield* entry.runtime
                     .hasPendingBackgroundWorkForThread(input.providerThread, {
                       includeSubagents: true,
                     })
-                    .pipe(Effect.catchCause(() => Effect.succeed(true)));
+                    .pipe(Effect.catchCause(() => Effect.succeed(true)))) ||
+              (yield* hasLiveCall(entry.runtime, input.providerThread));
             if (hasPendingWork) return;
             // Forget the load first so a timed-out unload still resumes natively next turn.
             const unloading = yield* Ref.modify(sessions, (current) => {
@@ -2772,11 +2783,11 @@ export const layerWithOptions = (
         // Any activity during these reads bumps the generation and keeps the runtime.
         const generation = entry.idleGeneration;
         const hasPendingWork =
-          entry.runtime.hasPendingBackgroundWork === undefined
+          (entry.runtime.hasPendingBackgroundWork === undefined
             ? false
             : yield* entry.runtime.hasPendingBackgroundWork.pipe(
                 Effect.catchCause(() => Effect.succeed(true)),
-              );
+              )) || (yield* hasLiveCall(entry.runtime));
         if (hasPendingWork) return;
         // Checked under the request permit so a runless request mid-persist is not cancelled.
         const hasUnfinishedRecords = Effect.forEach(entry.attachedThreadIds, (threadId) =>

@@ -277,6 +277,13 @@ import {
   ProjectBotsInput,
   ProjectBotsSnapshot,
 } from "./projectBots.ts";
+import {
+  ThreadCallError,
+  ThreadCallEvent,
+  ThreadCallRef,
+  ThreadCallStartInput,
+  ThreadCallStartResult,
+} from "./threadCall.ts";
 import { PullRequestReviewGuideResult } from "./pullRequestReviewGuide.ts";
 import {
   PullRequestActionInput,
@@ -738,6 +745,9 @@ export const WS_METHODS = {
   projectBotsCreate: "projectBots.create",
   projectBotsUpdate: "projectBots.update",
   projectBotsSetStatus: "projectBots.setStatus",
+  threadCallStart: "threadCall.start",
+  threadCallWatch: "threadCall.watch",
+  threadCallHangup: "threadCall.hangup",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
 
@@ -2708,6 +2718,25 @@ const WsProjectBotsSetStatusRpc = Rpc.make(WS_METHODS.projectBotsSetStatus, {
   error: Schema.Union([ProjectBotError, EnvironmentAuthorizationError]),
 });
 
+const WsThreadCallStartRpc = Rpc.make(WS_METHODS.threadCallStart, {
+  payload: ThreadCallStartInput,
+  success: ThreadCallStartResult,
+  error: Schema.Union([ThreadCallError, EnvironmentAuthorizationError]),
+});
+
+const WsThreadCallWatchRpc = Rpc.make(WS_METHODS.threadCallWatch, {
+  payload: ThreadCallRef,
+  success: ThreadCallEvent,
+  error: Schema.Union([ThreadCallError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsThreadCallHangupRpc = Rpc.make(WS_METHODS.threadCallHangup, {
+  payload: ThreadCallRef,
+  success: Schema.Void,
+  error: Schema.Union([ThreadCallError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectMembersListRpc = Rpc.make(WS_METHODS.projectMembersList, {
   payload: Schema.Struct({}),
   success: ProjectMembersListResult,
@@ -2804,6 +2833,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectBotsCreateRpc,
   WsProjectBotsUpdateRpc,
   WsProjectBotsSetStatusRpc,
+  WsThreadCallStartRpc,
+  WsThreadCallWatchRpc,
+  WsThreadCallHangupRpc,
   WsProjectMembersUpsertRpc,
   WsProjectMembersRemoveRpc,
   WsProjectMembersCreatePairingRpc,

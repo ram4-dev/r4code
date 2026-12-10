@@ -298,6 +298,9 @@ const RPC_AGGREGATES = {
   [WS_METHODS.projectBotsCreate]: "board",
   [WS_METHODS.projectBotsUpdate]: "board",
   [WS_METHODS.projectBotsSetStatus]: "board",
+  [WS_METHODS.threadCallStart]: "thread-call",
+  [WS_METHODS.threadCallWatch]: "thread-call",
+  [WS_METHODS.threadCallHangup]: "thread-call",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
 const RPC_SPAN_PREFIX = "ws.rpc";

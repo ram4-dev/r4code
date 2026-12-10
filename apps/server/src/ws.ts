@@ -308,6 +308,7 @@ import * as ProjectMemberGrants from "./auth/ProjectMemberGrants.ts";
 import * as ProjectMembers from "./auth/ProjectMembers.ts";
 import * as ProjectBoard from "./board/ProjectBoard.ts";
 import * as ProjectBots from "./bots/ProjectBots.ts";
+import * as ThreadCallService from "./threadCall/ThreadCallService.ts";
 import { failEnvironmentAuthInvalid, failEnvironmentInternal } from "./auth/http.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import { isNetworkPath } from "@t3tools/shared/path";
@@ -1734,6 +1735,7 @@ export const layerWsRpc = (
         memberAccess === undefined
           ? { kind: "owner" }
           : { kind: "member", memberId: memberAccess.memberId };
+      const threadCalls = yield* ThreadCallService.ThreadCallService;
       const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
       const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
       const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
@@ -2237,6 +2239,9 @@ export const layerWsRpc = (
           Effect.map(projectBots.update(ProjectBots.OWNER_ACTOR, input), (bot) => ({ bot })),
         [WS_METHODS.projectBotsSetStatus]: (input) =>
           Effect.map(projectBots.setStatus(ProjectBots.OWNER_ACTOR, input), (bot) => ({ bot })),
+        [WS_METHODS.threadCallStart]: (input) => threadCalls.start(input, boardAuthor),
+        [WS_METHODS.threadCallWatch]: (input) => threadCalls.watch(input, boardAuthor),
+        [WS_METHODS.threadCallHangup]: (input) => threadCalls.hangup(input, boardAuthor),
         [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
           Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": command.commandId,
@@ -4308,6 +4313,7 @@ export const layer = Layer.unwrap(
     const projectMembers = yield* ProjectMembers.ProjectMembersAdmin;
     const projectBoard = yield* ProjectBoard.ProjectBoard;
     const projectBots = yield* ProjectBots.ProjectBots;
+    const threadCalls = yield* ThreadCallService.ThreadCallService;
     const memberGrants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
@@ -4445,6 +4451,7 @@ export const layer = Layer.unwrap(
                   Layer.succeed(ProjectMembers.ProjectMembersAdmin, projectMembers),
                   Layer.succeed(ProjectBoard.ProjectBoard, projectBoard),
                   Layer.succeed(ProjectBots.ProjectBots, projectBots),
+                  Layer.succeed(ThreadCallService.ThreadCallService, threadCalls),
                 ),
               ),
               Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),

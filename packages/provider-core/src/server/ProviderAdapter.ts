@@ -26,6 +26,7 @@ import {
   ProviderInstanceId,
   ProviderMcpSignInError,
   PositiveInt,
+  type ThreadCallError,
   ProviderUserInputAnswers,
   ProviderSessionId,
   ProviderThreadId,
@@ -773,6 +774,29 @@ export interface ProviderAdapterV2McpSignIn {
   }) => Effect.Effect<void, ProviderMcpSignInError | ProviderAdapterV2Error>;
 }
 
+/** A live voice call: the provider holds its control channel, the client the media. */
+export interface ProviderAdapterV2RealtimeCall {
+  readonly answerSdp: string;
+  /** Completes when the provider ends the call without being asked to. */
+  readonly closed: Effect.Effect<"closed" | "error">;
+  /** Ends the call; running it again does nothing. */
+  readonly stop: Effect.Effect<void>;
+}
+
+export interface ProviderAdapterV2Realtime {
+  /** Starts a WebRTC call on the thread with the client's SDP offer and waits for the answer. */
+  readonly start: (input: {
+    readonly threadId: ThreadId;
+    readonly providerThread: OrchestrationV2ProviderThread;
+    readonly offerSdp: string;
+  }) => Effect.Effect<ProviderAdapterV2RealtimeCall, ThreadCallError | ProviderAdapterV2Error>;
+  /**
+   * Whether a call is live on the session, or on one thread. It keeps the session and thread from
+   * idle unloads only; it isn't background work, so a change the user asks for may end the call.
+   */
+  readonly hasLiveCall: (providerThread?: OrchestrationV2ProviderThread) => Effect.Effect<boolean>;
+}
+
 export type ProviderAdapterV2SubagentOutcome = {
   readonly status: "completed" | "failed" | "cancelled";
   readonly completedAt: NonNullable<OrchestrationV2Subagent["completedAt"]>;
@@ -898,6 +922,8 @@ export interface ProviderAdapterV2SessionRuntime {
   readonly mcpApps?: ProviderAdapterV2McpApps;
   /** Absent when the agent has no way to sign an MCP server in. */
   readonly mcpSignIn?: ProviderAdapterV2McpSignIn;
+  /** Absent when the agent has no voice calls. */
+  readonly realtime?: ProviderAdapterV2Realtime;
   readonly rollbackThread: (
     input: ProviderAdapterV2RollbackThreadInput,
   ) => Effect.Effect<ProviderAdapterV2ThreadSnapshot, ProviderAdapterV2Error>;

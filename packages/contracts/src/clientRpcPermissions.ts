@@ -111,6 +111,10 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectBotsCreate]: AuthSettingsWriteScope,
   [WS_METHODS.projectBotsUpdate]: AuthSettingsWriteScope,
   [WS_METHODS.projectBotsSetStatus]: AuthSettingsWriteScope,
+  // A call talks to the thread's agent, as a message does.
+  [WS_METHODS.threadCallStart]: AuthOrchestrationOperateScope,
+  [WS_METHODS.threadCallWatch]: AuthOrchestrationOperateScope,
+  [WS_METHODS.threadCallHangup]: AuthOrchestrationOperateScope,
   [WS_METHODS.peerLinksLink]: AuthAccessWriteScope,
   [WS_METHODS.peerLinksUnlink]: AuthAccessWriteScope,
   // A link lets every agent here reach the other environment: Settings' bar.

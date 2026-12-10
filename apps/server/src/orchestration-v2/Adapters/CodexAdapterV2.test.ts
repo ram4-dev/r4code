@@ -3759,10 +3759,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         offerSdp: "offer-1",
       });
       assert.strictEqual(call.answerSdp, "answer-1");
-      assert.isTrue(yield* harness.runtime.hasPendingBackgroundWork!);
-      yield* call.stop;
-      yield* call.stop;
+      assert.isTrue(yield* realtime.hasLiveCall());
+      assert.isTrue(yield* realtime.hasLiveCall(harness.providerThread));
+      // A call isn't background work, so it never blocks a change the user asks for.
       assert.isFalse(yield* harness.runtime.hasPendingBackgroundWork!);
+      yield* call.stop;
+      yield* call.stop;
+      assert.isFalse(yield* realtime.hasLiveCall());
       const denied = yield* realtime
         .start({
           threadId: harness.threadId,
@@ -3780,7 +3783,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         offerSdp: "offer-3",
       });
       assert.strictEqual(yield* dropped.closed, "error");
-      assert.isFalse(yield* harness.runtime.hasPendingBackgroundWork!);
+      assert.isFalse(yield* realtime.hasLiveCall());
       yield* dropped.stop;
       const again = yield* realtime.start({
         threadId: harness.threadId,

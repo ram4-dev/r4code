@@ -790,6 +790,11 @@ export interface ProviderAdapterV2Realtime {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly offerSdp: string;
   }) => Effect.Effect<ProviderAdapterV2RealtimeCall, ThreadCallError | ProviderAdapterV2Error>;
+  /**
+   * Whether a call is live on the session, or on one thread. It keeps the session and thread from
+   * idle unloads only; it isn't background work, so a change the user asks for may end the call.
+   */
+  readonly hasLiveCall: (providerThread?: OrchestrationV2ProviderThread) => Effect.Effect<boolean>;
 }
 
 export type ProviderAdapterV2SubagentOutcome = {

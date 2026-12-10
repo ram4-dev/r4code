@@ -8847,6 +8847,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
             return { answerSdp: answer.value, closed: Deferred.await(call.closed), stop };
           }),
+          hasLiveCall: (providerThread) =>
+            Effect.sync(() => {
+              if (providerThread === undefined) return realtimeCalls.size > 0;
+              const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
+              return nativeThreadId != null && realtimeCalls.has(nativeThreadId);
+            }),
         };
         const mcpApps: ProviderAdapter.ProviderAdapterV2McpApps = {
           listTools: Effect.fn("CodexAdapterV2.listTools")(
@@ -8976,8 +8982,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if ((yield* Ref.get(pendingMcpAppCaptures)).size > 0) {
               return true;
             }
-            // A call lives in this process; an idle release would hang it up.
-            if (realtimeCalls.size > 0) return true;
             for (const state of imageTurns.values()) {
               if (state.running.size > 0 || state.saved.size > 0) return true;
             }
@@ -8990,8 +8994,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }),
           // Untraced: the run's event stream calls this once per provider event.
           hasPendingBackgroundWorkForThread: Effect.fnUntraced(function* (providerThread) {
-            const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
-            if (nativeThreadId != null && realtimeCalls.has(nativeThreadId)) return true;
             const contexts = [
               ...(yield* Ref.get(activeTurns)).values(),
               ...(yield* Ref.get(settledTurns)).values(),

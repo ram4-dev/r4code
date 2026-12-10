@@ -187,7 +187,7 @@ export class ThreadCallController {
       return;
     }
     this.callId = outcome.callId;
-    const negotiating = this.state;
+    const negotiating = this.getSnapshot();
     if (isThreadCallActive(negotiating)) {
       this.setState({ ...negotiating, voice: outcome.voice ?? "agent" });
     }

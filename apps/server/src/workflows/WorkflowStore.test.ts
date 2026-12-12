@@ -332,7 +332,7 @@ it.effect("one buffered signal goes to one wait, and a claimed wait keeps what w
       assert.isDefined(yield* store.waitAt({ runId: "r2", wait: "go" }));
       assert.isTrue(yield* store.signalSeen("s1"));
       // Nor can the id, sent again straight to that wait, claim it: one id wakes one wait.
-      assert.isFalse(yield* store.waitSignalled("r2", "go", woke, "s1"));
+      assert.equal(yield* store.waitSignalled("r2", "go", woke, "s1"), "taken");
       assert.isDefined(yield* store.waitAt({ runId: "r2", wait: "go" }));
       // And a kept copy of an id that already woke a wait straight wakes none: the two sends of a
       // retry that overlapped, one buffered and one delivered.

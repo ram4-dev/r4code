@@ -419,7 +419,9 @@ export function WorkflowInbox({
         ? namedRow === null
           ? null
           : (queueByKey.get(namedRow.key) ?? namedRow)
-        : (pickedRow ?? queue.find((row) => stops(row.key)) ?? null);
+        : (pickedRow ?? closedElsewhere ?? queue.find((row) => stops(row.key)) ?? null);
+  // A picked row that closed elsewhere keeps the detail, even where the filter leaves it out.
+  const selectedClosed = selected !== null && closedElsewhere?.key === selected.key;
   /** The row the list highlights and J and K move from. */
   const current = selected === null ? null : listedRow(selected);
   const currentIndex = current === null ? -1 : queue.findIndex((row) => row.key === current.key);
@@ -480,6 +482,9 @@ export function WorkflowInbox({
     kind === "authorization"
       ? gt({ context: "an agent waits for permission to take an action" })`Approval`
       : gt({ context: "an agent asks the user something" })`Question`;
+  const closedThreadLabel = gt({
+    context: "a thread's question or approval, no longer open",
+  })`No longer waiting`;
   const kindCounts = new Map<string, number>();
   for (const row of open) {
     if (row.thread !== undefined) continue;
@@ -1075,36 +1080,39 @@ export function WorkflowInbox({
       return <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">{viewer}</div>;
     }
     if (namedMissing) return notHere;
-    return (
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {problemAlert}
-        <WorkflowsEmpty
-          title={gt`No workflow runs yet`}
-          description={
-            <T>
-              A workflow ties agents, code, schedules and questions to you into one run that
-              survives restarts. Write one under{" "}
-              <button
-                type="button"
-                className="underline underline-offset-2 hover:text-foreground"
-                onClick={onOpenDefinitions}
-              >
-                Definitions
-              </button>
-              , or ask an agent to.{" "}
-              <a
-                href={WORKFLOWS_GUIDE_URL}
-                target="_blank"
-                rel="noreferrer"
-                className="underline underline-offset-2 hover:text-foreground"
-              >
-                Read the guide
-              </a>
-            </T>
-          }
-        />
-      </div>
-    );
+    // A row picked here before it closed elsewhere is still the detail, so it wins this state.
+    if (closedElsewhere === null) {
+      return (
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {problemAlert}
+          <WorkflowsEmpty
+            title={gt`No workflow runs yet`}
+            description={
+              <T>
+                A workflow ties agents, code, schedules and questions to you into one run that
+                survives restarts. Write one under{" "}
+                <button
+                  type="button"
+                  className="underline underline-offset-2 hover:text-foreground"
+                  onClick={onOpenDefinitions}
+                >
+                  Definitions
+                </button>
+                , or ask an agent to.{" "}
+                <a
+                  href={WORKFLOWS_GUIDE_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline underline-offset-2 hover:text-foreground"
+                >
+                  Read the guide
+                </a>
+              </T>
+            }
+          />
+        </div>
+      );
+    }
   }
 
   const previewHidden = !wide && !listHidden;
@@ -1373,7 +1381,8 @@ export function WorkflowInbox({
               key={selected.key}
               environmentId={environmentId}
               ask={selected.thread}
-              label={threadAskLabel(selected.thread.kind)}
+              label={selectedClosed ? closedThreadLabel : threadAskLabel(selected.thread.kind)}
+              closed={selectedClosed}
               narrow={!wide}
               onBack={() => setReading(false)}
             />
@@ -1477,12 +1486,15 @@ function ThreadAskDetail({
   environmentId,
   ask,
   label,
+  closed,
   narrow,
   onBack,
 }: {
   readonly environmentId: EnvironmentId;
   readonly ask: NonNullable<WorkflowInboxRow["thread"]>;
   readonly label: string;
+  /** Its thread stopped waiting somewhere else, so nothing here can answer it. */
+  readonly closed: boolean;
   readonly narrow: boolean;
   readonly onBack: () => void;
 }) {
@@ -1496,14 +1508,38 @@ function ThreadAskDetail({
           </Button>
         ) : null}
         <ThreadAskGlyph kind={ask.kind} />
-        <span className="shrink-0 text-xs text-warning-foreground">{label}</span>
+        <span
+          className={cn(
+            "shrink-0 text-xs",
+            closed ? "text-muted-foreground" : "text-warning-foreground",
+          )}
+        >
+          {label}
+        </span>
         <span className="min-w-0 flex-1 truncate font-medium">{ask.title}</span>
       </div>
+      {closed ? (
+        <div className="shrink-0 border-b px-3 py-2">
+          <ClosedElsewhereNote />
+        </div>
+      ) : null}
       <WorkflowThreadPane
         viaEnvironmentId={environmentId}
         threadRef={scopeThreadRef(environmentId, ask.threadId)}
       />
     </div>
+  );
+}
+
+/** Why a row picked here cannot be answered: it closed somewhere else, and knows no more. */
+function ClosedElsewhereNote() {
+  return (
+    <p className="text-sm text-muted-foreground">
+      <T>
+        This question was closed somewhere else, so nothing here can answer it. Press J for the next
+        one.
+      </T>
+    </p>
   );
 }
 
@@ -1834,12 +1870,7 @@ function InboxPreview({
       </div>
       <div className="shrink-0 border-t bg-card px-4 py-3">
         {closedElsewhere ? (
-          <p className="text-sm text-muted-foreground">
-            <T>
-              This question was closed somewhere else, so nothing here can answer it. Press J for
-              the next one.
-            </T>
-          </p>
+          <ClosedElsewhereNote />
         ) : answered !== null ? (
           <p className="flex items-center gap-2 text-sm">
             <CheckIcon aria-hidden className="size-4 text-success" />

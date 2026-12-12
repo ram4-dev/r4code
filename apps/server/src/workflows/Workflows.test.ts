@@ -1612,9 +1612,10 @@ it.effect(
           assert.deepStrictEqual(yield* workflows.questions, []);
           // Each step keeps what it produced, for a person reading the run afterwards.
           const { steps } = yield* workflows.get(runId);
-          const { answeredAt, ...answer } = mergeAnswer(steps);
+          const { answeredAt, askedAt, ...answer } = mergeAnswer(steps);
           // The clock runs beside the test, so the stamp is some instant of the answer's call.
           assert.isTrue(stampedBetween(answeredAt, before, after), answeredAt);
+          assert.equal(askedAt, question!.askedAt);
           assert.deepStrictEqual(
             steps.map((step) => [step.name, step.name === "merge" ? answer : step.result]),
             [
@@ -2982,7 +2983,10 @@ it.effect(
           // Sampled before the wait for the run: the clock runs on while that waits.
           const after = yield* DateTime.now;
           const done = yield* workflows.waitFor(runId, status("completed"));
-          const { answeredAt, ...answer } = done.result as { readonly answeredAt: string };
+          const { answeredAt, askedAt, ...answer } = done.result as {
+            readonly answeredAt: string;
+            readonly askedAt: string;
+          };
           assert.deepStrictEqual(answer, {
             choice: "No",
             reason: "Out of scope",
@@ -2990,6 +2994,7 @@ it.effect(
           });
           // The clock runs beside the test, so the stamp is some instant of the signal's call.
           assert.isTrue(stampedBetween(answeredAt, before, after), answeredAt);
+          assert.equal(askedAt, question!.askedAt);
         }),
       );
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
@@ -3046,9 +3051,143 @@ it.effect("an answer naming its asking wins once, and is refused when stale or s
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
-/** What the run's `merge` question was answered with. */
+/** Asks once, with a deadline a test can pass before the sweep says so. */
+const expiring = workflow(
+  "expiring",
+  { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+  Effect.fn(function* () {
+    const asked = yield* ask("quick", {
+      title: "Still wanted?",
+      choices: ["Yes", "No"],
+      // Short enough that a test can pass it without the sweep's next turn coming round.
+      timeout: "2 seconds",
+    });
+    return Option.match(asked, {
+      onNone: () => "nobody answered",
+      onSome: (it) => it.choice,
+    });
+  }),
+);
+
+it.effect("a question past its deadline takes no answer, before any sweep has said so", () =>
+  Effect.gen(function* () {
+    const { boot, clock } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("expiring", {}, { idempotencyKey: "late" });
+        yield* workflows.waitFor(runId, status("waiting"));
+        const askedAt = (yield* workflows.questions).find((it) => it.runId === runId)!.askedAt;
+        // Time stops before the sweep's next turn, so it is the answer that first sees it pass.
+        yield* clock.close;
+        yield* TestClock.adjust("3 seconds");
+        const refused = yield* workflows
+          .answer(
+            runId,
+            "quick",
+            { choice: "Yes" },
+            { label: "Laptop", sessionId: "session-laptop" },
+            askedAt,
+          )
+          .pipe(
+            Effect.match({
+              onFailure: (error) => error.message,
+              onSuccess: () => "the answer was taken",
+            }),
+          );
+        assert.include(refused, "no longer open");
+        // Still unanswered: the answer was neither kept for a later asking nor taken by this one.
+        assert.isTrue(
+          (yield* workflows.questions).some((it) => it.runId === runId && it.name === "quick"),
+        );
+        yield* clock.open;
+        const done = yield* workflows.waitFor(runId, status("completed"));
+        assert.equal(done.result, "nobody answered");
+      }).pipe(Effect.ensuring(clock.open)),
+      [expiring],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("two answers from one session: one wins, and the other is refused rather than kept", () =>
+  Effect.gen(function* () {
+    const { boot } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("described", {}, { idempotencyKey: "same" });
+        yield* workflows.waitFor(runId, status("waiting"));
+        const askedAt = (yield* workflows.questions).find((it) => it.runId === runId)!.askedAt;
+        const laptop = { label: "Laptop", sessionId: "session-laptop" };
+        const [first, second] = yield* Effect.all(
+          [
+            workflows.answer(runId, "wanted", { choice: "Yes" }, laptop, askedAt).pipe(Effect.exit),
+            workflows
+              .answer(runId, "wanted", { choice: "Later" }, laptop, askedAt)
+              .pipe(Effect.exit),
+          ],
+          { concurrency: "unbounded" },
+        );
+        const outcomes = [first!, second!].map(Exit.isSuccess);
+        assert.deepStrictEqual(outcomes.toSorted(), [false, true]);
+        const lost = [first!, second!].find(Exit.isFailure)!;
+        assert.include(String(lost.cause), "no longer open");
+        const done = yield* workflows.waitFor(runId, status("completed"));
+        assert.equal(
+          (done.result as { readonly choice: string }).choice,
+          Exit.isSuccess(first!) ? "Yes" : "Later",
+        );
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "a session's retry is the same answer only when its asking, its session and it agree",
+  () =>
+    Effect.gen(function* () {
+      const { boot } = yield* harness();
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* workflows.start("described", {}, { idempotencyKey: "again" });
+          yield* workflows.waitFor(runId, status("waiting"));
+          const askedAt = (yield* workflows.questions).find((it) => it.runId === runId)!.askedAt;
+          const laptop = { label: "Laptop", sessionId: "session-laptop" };
+          yield* workflows.answer(runId, "wanted", { choice: "Yes" }, laptop, askedAt);
+          yield* workflows.waitFor(runId, status("completed"));
+          // Its reply lost, the client sends the answer it sent again: that is not a rival answer.
+          yield* workflows.answer(runId, "wanted", { choice: "Yes" }, laptop, askedAt);
+          // Another answer, or another asking, is refused rather than called a retry.
+          const different = yield* workflows
+            .answer(runId, "wanted", { choice: "Later" }, laptop, askedAt)
+            .pipe(
+              Effect.match({
+                onFailure: (error) => error.message,
+                onSuccess: () => "the answer was taken",
+              }),
+            );
+          assert.include(different, "no longer open");
+          const otherAsking = yield* workflows
+            .answer(runId, "wanted", { choice: "Yes" }, laptop, "2000-01-01T00:00:00.000Z")
+            .pipe(
+              Effect.match({
+                onFailure: (error) => error.message,
+                onSuccess: () => "the answer was taken",
+              }),
+            );
+          assert.include(otherAsking, "no longer open");
+        }),
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+/** What the run's `merge` question was answered with, and the asking it belongs to. */
 const mergeAnswer = (steps: ReadonlyArray<{ readonly name: string; readonly result: unknown }>) =>
-  steps.find((step) => step.name === "merge")!.result as { readonly answeredAt: string };
+  steps.find((step) => step.name === "merge")!.result as {
+    readonly answeredAt: string;
+    readonly askedAt: string;
+  };
 
 /** What a sender has no say in, each claimed as another client's. */
 const claimed = {
@@ -3095,8 +3234,10 @@ it.effect(
             yield* agents.end(runId, "write/0", { output: { branch: "fix/1" } });
             yield* agents.started(runId, "land/0");
             const { steps } = yield* workflows.get(runId);
-            const { answeredAt, ...answer } = mergeAnswer(steps);
+            const { answeredAt, askedAt, ...answer } = mergeAnswer(steps);
             assert.isTrue(stampedBetween(answeredAt, before, after), answeredAt);
+            // The asking is the wait's own: it opened after the answer had been received.
+            assert.isTrue(Date.parse(askedAt) > DateTime.toEpochMillis(after), askedAt);
             answers.push(answer);
           }
           assert.deepStrictEqual(answers, [

@@ -15,6 +15,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as References from "effect/References";
@@ -262,7 +263,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       Effect.flatMap(
         Effect.fnUntraced(function* (end) {
           const woke = { expired: false, value: end as Schema.Json };
-          if (yield* store.waitSignalled(wait.run_id, wait.name, woke)) yield* wake(wait, woke);
+          if ((yield* store.waitSignalled(wait.run_id, wait.name, woke)) === "claimed")
+            yield* wake(wait, woke);
         }),
       ),
       Effect.provideService(WorkflowAgents, agents),
@@ -632,7 +634,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             const without = now - (noChecksSince.get(id) ?? now);
             if (!isSettled(watch.until, standing, without)) return;
             const woke = { expired: false, value: standing };
-            if (!(yield* store.waitSignalled(wait.run_id, wait.name, woke))) return;
+            if ((yield* store.waitSignalled(wait.run_id, wait.name, woke)) !== "claimed") return;
             lookedAt.delete(id);
             noChecksSince.delete(id);
             yield* wake(wait, woke);
@@ -880,7 +882,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const sweep: Workflows["Service"]["sweep"] = Effect.gen(function* () {
     for (const wait of yield* store.waitsPastDeadline) {
       const woke = { expired: true, value: null };
-      if (yield* store.waitSignalled(wait.run_id, wait.name, woke)) yield* wake(wait, woke);
+      if ((yield* store.waitSignalled(wait.run_id, wait.name, woke, undefined, true)) === "claimed")
+        yield* wake(wait, woke);
     }
     // A claim whose wake a crash swallowed: the wake is made again. Waking twice is harmless.
     for (const wait of yield* store.waitsToWake) {
@@ -1112,7 +1115,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
    * kept that, whose closed schema would refuse them.
    */
   const answerOf = Effect.fn("WorkflowEngine.answerOf")(function* (
-    wait: { readonly request_json: string | null; readonly schema_json: string },
+    wait: Pick<WorkflowStore.WaitRow, "request_json" | "schema_json" | "opened_at">,
     value: Schema.Json,
     sender: WorkflowStore.SignalSender,
   ) {
@@ -1124,12 +1127,16 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   });
   /** `answerOf` without the words for an answer that lacks its reason, which the schema refuses too. */
   const stamped = (
-    wait: { readonly request_json: string | null; readonly schema_json: string },
+    wait: Pick<WorkflowStore.WaitRow, "request_json" | "schema_json" | "opened_at">,
     value: Schema.Json,
     sender: WorkflowStore.SignalSender,
   ) => {
     const answer = answerStamped(
-      { request: wait.request_json !== null, schemaJson: wait.schema_json },
+      {
+        request: wait.request_json !== null,
+        schemaJson: wait.schema_json,
+        openedAt: wait.opened_at,
+      },
       value,
       sender,
     );
@@ -1178,12 +1185,24 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           problem: `The value does not fit what ${wait.name} waits for. ${rejectionText(checked.failure)}`,
         });
       }
-      if (yield* store.waitSignalled(wait.run_id, wait.name, answered ?? woke, options.id)) {
+      const outcome = yield* store.waitSignalled(
+        wait.run_id,
+        wait.name,
+        answered ?? woke,
+        options.id,
+      );
+      if (outcome === "claimed") {
         yield* wake(wait, answered ?? woke);
         return "delivered" as const;
       }
       // Refused for its id: the same signal, sent again at once, woke a wait.
       if (yield* store.signalSeen(options.id)) return "already_delivered" as const;
+      // Its deadline passed: the wait is no longer open, and the value is not kept for a next one.
+      if (outcome === "expired") {
+        return yield* new WorkflowInputError({
+          problem: "This wait is no longer open: its deadline passed.",
+        });
+      }
     }
     const ttl = Duration.fromInputUnsafe(options.ttl ?? DEFAULT_SIGNAL_TTL);
     const now = yield* DateTime.now;
@@ -1233,11 +1252,28 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       return yield* signalWait(address, value, options);
     },
   );
-  /** A session's retry of the answer that won, after its reply was lost, is not a rival answer. */
-  const answeredBySession = Effect.fnUntraced(function* (
+  /** An answer as its sender gave it: without the stamps the server adds and the two that name it. */
+  const unstamped = (value: Schema.Json) => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+    const {
+      answeredBy: _by,
+      answeredBySession: session,
+      answeredAt: _at,
+      askedAt,
+      ...given
+    } = value as Schema.JsonObject;
+    return { given, session, askedAt };
+  };
+  /**
+   * A session's retry of the answer that won, after its reply was lost, is not a rival answer: it
+   * has to be the same asking, from the same session, answered the same way.
+   */
+  const answeredAlready = Effect.fnUntraced(function* (
     runId: string,
     name: string,
+    value: Schema.Json,
     sessionId: string | undefined,
+    askedAt: string,
   ) {
     if (sessionId === undefined) return false;
     const claimed = (yield* store.waitsClaimed(runId)).find((wait) => wait.name === name);
@@ -1249,10 +1285,15 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
               .value ?? null,
           );
     if (kept == null) return false;
-    const answered = WorkflowStore.jsonValue(kept) as {
-      readonly answeredBySession?: unknown;
-    } | null;
-    return answered?.answeredBySession === sessionId;
+    const sent = unstamped(value);
+    const answered = unstamped(WorkflowStore.jsonValue(kept));
+    return (
+      sent !== undefined &&
+      answered !== undefined &&
+      answered.session === sessionId &&
+      answered.askedAt === askedAt &&
+      Equal.equals(sent.given, answered.given)
+    );
   });
   const answer: Workflows["Service"]["answer"] = Effect.fn("Workflows.answer")(
     function* (runId, name, value, answeredBy, askedAt) {
@@ -1261,7 +1302,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       if (
         !open &&
         askedAt !== undefined &&
-        (yield* answeredBySession(runId, name, answeredBy?.sessionId))
+        (yield* answeredAlready(runId, name, value, answeredBy?.sessionId, askedAt))
       ) {
         return;
       }
@@ -1284,7 +1325,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       if (
         askedAt !== undefined &&
         outcome === "already_delivered" &&
-        !(yield* answeredBySession(runId, name, answeredBy?.sessionId))
+        !(yield* answeredAlready(runId, name, value, answeredBy?.sessionId, askedAt))
       ) {
         return yield* new WorkflowInputError({
           problem: "This question is no longer open: someone answered it first.",
@@ -1303,7 +1344,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         value: null,
         withdrawn: { by: options.by, reason: options.reason ?? null },
       };
-      if (!(yield* store.waitSignalled(runId, name, woke))) return "not_open" as const;
+      if ((yield* store.waitSignalled(runId, name, woke)) !== "claimed") return "not_open" as const;
       yield* wake(wait, woke);
       return "withdrawn" as const;
     },
@@ -1319,7 +1360,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // A wait this value does not fit was not waiting for it; the others are still woken.
       if (Result.isFailure(yield* checkOutput(schema, valueJson))) continue;
       const woke = { expired: false, value };
-      if (!(yield* store.waitSignalled(wait.run_id, wait.name, woke))) continue;
+      if ((yield* store.waitSignalled(wait.run_id, wait.name, woke)) !== "claimed") continue;
       yield* wake(wait, woke);
       woken++;
     }

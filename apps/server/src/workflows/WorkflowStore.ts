@@ -331,17 +331,19 @@ export class WorkflowStore extends Context.Service<
     readonly waitClosed: (runId: string, name: string) => Effect.Effect<void>;
     /** The wait takes signals again, under a fresh wake: what woke it was not for it. */
     readonly waitReopened: (runId: string, name: string, token: string) => Effect.Effect<void>;
-    /** Takes the wait for one signal. False when another signal already has it. */
     /**
-     * Claims an open wait for one wake and keeps what it is woken with. False when something else
-     * already claimed it. A signal's id is recorded with the claim, so a retry never claims twice.
+     * Claims an open wait for one wake and keeps what it is woken with: `claimed` took it, `taken`
+     * another signal has it, `expired` its deadline passed. Only `expiry`, the deadline ending the
+     * wait, may claim one past it. A signal's id is recorded with the claim, so a retry never
+     * claims twice.
      */
     readonly waitSignalled: (
       runId: string,
       name: string,
       woke: Schema.Json,
       signalId?: string,
-    ) => Effect.Effect<boolean>;
+      expiry?: boolean,
+    ) => Effect.Effect<"claimed" | "taken" | "expired">;
     /** Waits claimed a while ago whose runs are still not past them: their wake is redone. */
     readonly waitsToWake: Effect.Effect<ReadonlyArray<WaitRow>>;
     /** The run's waits that were claimed and are still open, whose wakes a resume sends. */
@@ -1163,14 +1165,25 @@ export const make = Effect.gen(function* () {
       );
     }),
     waitSignalled: Effect.fn("WorkflowStore.waitSignalled")(
-      function* (runId, name, woke, signalId) {
+      function* (runId, name, woke, signalId, expiry) {
         const at = yield* now;
         const taken = yield* sql`
           UPDATE workflow_waits SET signalled_at = ${at}, woke_json = ${jsonText(woke)}
           WHERE run_id = ${runId} AND name = ${name} AND signalled_at IS NULL
+            AND (${expiry === true ? 1 : 0} = 1 OR deadline IS NULL OR deadline > ${at})
           RETURNING name
         `;
-        if (taken.length > 0 && signalId !== undefined) {
+        if (taken.length === 0) {
+          const [wait] = yield* sql<{ readonly deadline: string | null }>`
+            SELECT deadline FROM workflow_waits
+            WHERE run_id = ${runId} AND name = ${name} AND signalled_at IS NULL
+          `;
+          // A wait past its deadline is no longer open, and nothing but its expiry may take it.
+          return wait !== undefined && wait.deadline !== null && wait.deadline <= at
+            ? ("expired" as const)
+            : ("taken" as const);
+        }
+        if (signalId !== undefined) {
           const receipt = yield* sql`
             INSERT INTO workflow_signals (signal_id, kept_until)
             VALUES (${signalId}, MAX(${yield* idsKeptUntil}, COALESCE(
@@ -1182,22 +1195,24 @@ export const make = Effect.gen(function* () {
           // The id already woke a wait, so this one is not claimed: the transaction undoes it.
           if (receipt.length === 0) return yield* Effect.fail("seen" as const);
         }
-        return taken.length > 0;
+        return "claimed" as const;
       },
       (effect, runId, name, woke) =>
         sql.withTransaction(effect).pipe(
           Effect.catchIf(
             (error) => error === "seen",
-            () => Effect.succeed(false),
+            () => Effect.succeed("taken" as const),
           ),
           Effect.orDie,
           Effect.tap((taken) =>
-            taken
+            taken === "claimed"
               ? Effect.flatMap(now, (at) => questionClaimed(runId, name, woke, at))
               : Effect.void,
           ),
           // A paused run is not woken, so nothing else would tell a watcher the wait is taken.
-          Effect.tap((taken) => (taken ? PubSub.publish(changes, runId) : Effect.void)),
+          Effect.tap((taken) =>
+            taken === "claimed" ? PubSub.publish(changes, runId) : Effect.void,
+          ),
         ),
     ),
     waitsToWake: Effect.gen(function* () {

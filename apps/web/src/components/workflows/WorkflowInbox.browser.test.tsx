@@ -2,6 +2,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import * as Cause from "effect/Cause";
 import {
   EnvironmentId,
+  ThreadId,
   WorkflowRequestError,
   type WorkflowQuestion,
   type WorkflowRun,
@@ -39,6 +40,16 @@ const question = (runId: string, minute: number): WorkflowQuestion => ({
   askedAt: at(minute),
   thread: null,
 });
+/** A thread waiting on a person: an approval, until its own source stops reporting it. */
+const approval = (threadId: string, title: string, minute: number) => ({
+  environmentId,
+  id: ThreadId.make(threadId),
+  title,
+  archivedAt: null,
+  deletedAt: null,
+  pendingUserInputAt: null,
+  pendingApprovalAt: at(minute),
+});
 
 const state = vi.hoisted(() => ({
   live: { query: "live" },
@@ -54,12 +65,21 @@ const state = vi.hoisted(() => ({
   commands: [] as Array<unknown>,
   fail: null as string | null,
   references: {} as Record<string, ReadonlyArray<unknown>>,
+  /** The thread shells the queue reads, which a test changes to close one elsewhere. */
+  shells: [] as ReadonlyArray<unknown>,
   // What the live subscription says once an answer lands.
   onAnswer: null as (() => void) | null,
   // Holds the answer's reply until it settles, as on a slow connection.
   reply: null as Promise<void> | null,
 }));
 const canOperate = Atom.make(true);
+
+// The threads waiting on a person come from the environment's own state; here the test decides
+// when one stops waiting, as another client answering it would.
+vi.mock(import("../../state/entities"), async (original) => ({
+  ...(await original()),
+  useQuietThreadShells: (() => state.shells) as never,
+}));
 
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
@@ -195,6 +215,7 @@ function setup() {
   state.commands = [];
   state.fail = null;
   state.references = {};
+  state.shells = [];
   state.onAnswer = null;
   state.reply = null;
 }
@@ -253,5 +274,50 @@ describe("WorkflowInbox", () => {
       { runId: "a", name: "triage", askedAt: at(1), choice: "Bug" },
       { runId: "b", name: "triage", askedAt: at(2), choice: "Intended" },
     ]);
+  });
+
+  it("keeps a row that another client closed selected, with why nothing can be answered", async () => {
+    setup();
+    await using _ = await desktop();
+    // No runs and no definitions: the thread's approval is all the environment waits on.
+    state.snapshot = { workflows: [], runs: [], questions: [] };
+    state.shells = [approval("thread-1", "#7 Ship the release", 3)];
+    const inbox = () => (
+      <WorkflowInbox
+        environmentId={environmentId}
+        scope="needs-you"
+        selectedRunId={null}
+        runOpen={false}
+        onOpenRunDetail={vi.fn()}
+        onCloseRunDetail={vi.fn()}
+        onOpenRun={vi.fn()}
+        shownTab={null}
+        onOpenReference={vi.fn()}
+        onCloseLinked={vi.fn()}
+        onOpenThread={vi.fn()}
+        onOpenDefinitions={vi.fn()}
+      />
+    );
+    await using screen = await render(inbox());
+    const detail = screen.getByRole("region", { name: "The picked question" });
+    await expect.element(detail.getByText("Approval")).toBeVisible();
+
+    await screen.getByRole("option").click();
+    expect(selectedRow()).toContain("#7 Ship the release");
+
+    // Another client rejects it: its thread stops reporting it as waiting on anyone.
+    state.shells = [{ ...approval("thread-1", "#7 Ship the release", 3), pendingApprovalAt: null }];
+    await screen.rerender(inbox());
+
+    expect(selectedRow()).toContain("#7 Ship the release");
+    await expect.element(detail.getByText("No longer waiting")).toBeVisible();
+    await expect
+      .element(
+        detail.getByText("This question was closed somewhere else", {
+          exact: false,
+        }),
+      )
+      .toBeVisible();
+    expect(screen.container.textContent).not.toContain("No workflow runs yet");
   });
 });

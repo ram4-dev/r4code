@@ -51,6 +51,7 @@ const toRecord = (bot: ProjectBot): Repository.ProjectBotRecord => ({
     maxConcurrentRuns: bot.maxConcurrentRuns,
   }),
   notes: bot.notes,
+  notesVersion: bot.notesVersion,
   status: bot.status,
   createdAt: DateTime.formatIso(bot.createdAt),
   updatedAt: DateTime.formatIso(bot.updatedAt),
@@ -62,6 +63,7 @@ const fromRecord = (record: Repository.ProjectBotRecord): ProjectBot => ({
   name: record.name,
   ...decodeSettings(record.settingsJson),
   notes: record.notes,
+  notesVersion: record.notesVersion,
   status: record.status,
   createdAt: DateTime.makeUnsafe(record.createdAt),
   updatedAt: DateTime.makeUnsafe(record.updatedAt),
@@ -85,6 +87,11 @@ export class ProjectBotRegistry extends Context.Service<
     ) => Effect.Effect<void, PersistenceSqlError>;
     /** Call once the run's thread is stored, before the thread is launched. */
     readonly bindThread: (threadId: ThreadId, botId: ProjectBotId) => Effect.Effect<void>;
+    /** Opens the run of this thread, so its turns start and count against the bot's limit. */
+    readonly beginRun: (threadId: ThreadId) => Effect.Effect<void>;
+    /** Closes it once the run settles; later turns in the thread belong to no run. */
+    readonly endRun: (threadId: ThreadId) => Effect.Effect<void>;
+    readonly isRunOpen: (threadId: ThreadId) => Effect.Effect<boolean>;
     readonly publishChange: (projectId: ProjectId) => Effect.Effect<void>;
     /** Projects whose bots, runs or events change from now on. */
     readonly subscribeChanges: () => Effect.Effect<
@@ -98,7 +105,7 @@ export class ProjectBotRegistry extends Context.Service<
 /**
  * Why a turn in a bot's thread may not start now, or undefined when it may. A thread no bot owns
  * is never refused here. The bot started its run's first turn while active, so a pause lets that
- * turn finish and refuses only later ones.
+ * turn finish and refuses only later ones. Turns belong to a run only while it is open.
  */
 export const botStartRefusal = Effect.fnUntraced(function* (
   registry: Option.Option<ProjectBotRegistry["Service"]>,
@@ -120,6 +127,9 @@ export const botStartRefusal = Effect.fnUntraced(function* (
     return `The bot ${bot.value.name} is paused.`;
   }
   if (bot.value.status === "archived") return `The bot ${bot.value.name} is archived.`;
+  if (!(yield* registry.value.isRunOpen(threadId))) {
+    return "The bot runs only the mentions it was woken by.";
+  }
   return undefined;
 });
 
@@ -148,6 +158,7 @@ export const make = Effect.gen(function* () {
   const threads = yield* Ref.make<ReadonlyMap<ThreadId, ProjectBotId>>(
     new Map(runThreads.map((entry) => [entry.threadId, entry.botId])),
   );
+  const openRuns = yield* Ref.make<ReadonlySet<ThreadId>>(new Set());
   const changes = yield* PubSub.unbounded<ProjectId>();
 
   const bot: ProjectBotRegistry["Service"]["bot"] = (botId) =>
@@ -182,6 +193,19 @@ export const make = Effect.gen(function* () {
   const bindThread: ProjectBotRegistry["Service"]["bindThread"] = (threadId, botId) =>
     Ref.update(threads, (all) => new Map(all).set(threadId, botId));
 
+  const beginRun: ProjectBotRegistry["Service"]["beginRun"] = (threadId) =>
+    Ref.update(openRuns, (all) => new Set(all).add(threadId));
+
+  const endRun: ProjectBotRegistry["Service"]["endRun"] = (threadId) =>
+    Ref.update(openRuns, (all) => {
+      const next = new Set(all);
+      next.delete(threadId);
+      return next;
+    });
+
+  const isRunOpen: ProjectBotRegistry["Service"]["isRunOpen"] = (threadId) =>
+    Ref.get(openRuns).pipe(Effect.map((all) => all.has(threadId)));
+
   return ProjectBotRegistry.of({
     bot,
     projectBots,
@@ -189,6 +213,9 @@ export const make = Effect.gen(function* () {
     isBotThread,
     write,
     bindThread,
+    beginRun,
+    endRun,
+    isRunOpen,
     publishChange,
     subscribeChanges: Effect.fn("ProjectBotRegistry.subscribeChanges")(() =>
       PubSub.subscribe(changes),

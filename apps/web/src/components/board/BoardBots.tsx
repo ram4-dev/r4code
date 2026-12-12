@@ -1,4 +1,4 @@
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -7,6 +7,7 @@ import {
   PROJECT_BOT_MAX_CONCURRENT_RUNS,
   PROJECT_BOT_NAME_MAX_LENGTH,
   type ProjectBot,
+  ProjectBotError,
   type ProjectBotEvent,
   type ProjectBotRun,
   type ProjectBotStatus,
@@ -18,6 +19,7 @@ import { createModelSelection } from "@t3tools/shared/model";
 import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
 import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { useState, type ReactNode } from "react";
 
@@ -55,6 +57,7 @@ import { Textarea } from "../ui/textarea";
 
 const ACTIVITY_SHOWN = 8;
 const CREDENTIAL_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
+const isProjectBotError = Schema.is(ProjectBotError);
 
 /** A project's bots on its board: who they are, what they are doing, and the owner's controls. */
 export function BoardBots(props: {
@@ -376,6 +379,7 @@ function BotEditor(props: {
   const [name, setName] = useState(bot?.name ?? "");
   const [instructions, setInstructions] = useState(bot?.instructions ?? "");
   const [notes, setNotes] = useState(bot?.notes ?? "");
+  const [notesEdited, setNotesEdited] = useState(false);
   const [selection, setSelection] = useState<ModelSelection | null>(
     bot?.modelSelection ?? scheduledTaskDefaultModel(settings, project, instanceEntries),
   );
@@ -432,14 +436,24 @@ function BotEditor(props: {
         ? await create({ environmentId: props.environmentId, input: fields })
         : await update({
             environmentId: props.environmentId,
-            input: { ...fields, botId: bot.botId, notes },
+            input: {
+              ...fields,
+              botId: bot.botId,
+              // Only the notes the owner touched go back, so notes a run wrote meanwhile survive.
+              ...(notesEdited ? { notes, notesVersion: bot.notesVersion } : {}),
+            },
           });
     setSaving(false);
     if (result._tag === "Success") {
       props.onClose();
       return;
     }
-    setError(thrownErrorMessage(squashAtomCommandFailure(result)) ?? gt`Couldn't save the bot.`);
+    const failure = squashAtomCommandFailure(result);
+    setError(
+      (isProjectBotError(failure) && failure.reason === "notes_conflict"
+        ? errorDisplayMessage(failure, m)
+        : thrownErrorMessage(failure)) ?? gt`Couldn't save the bot.`,
+    );
   };
 
   return (
@@ -483,7 +497,10 @@ function BotEditor(props: {
                   value={notes}
                   rows={3}
                   aria-label={gt`Notes`}
-                  onChange={(event) => setNotes(event.target.value)}
+                  onChange={(event) => {
+                    setNotes(event.target.value);
+                    setNotesEdited(true);
+                  }}
                 />
               </Field>
             )}

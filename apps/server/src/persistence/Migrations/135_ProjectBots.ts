@@ -10,6 +10,7 @@ export default Effect.gen(function* () {
       name TEXT NOT NULL,
       settings_json TEXT NOT NULL,
       notes TEXT NOT NULL,
+      notes_version INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL CHECK (status IN ('active', 'paused', 'archived')),
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL

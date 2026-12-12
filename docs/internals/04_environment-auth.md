@@ -65,9 +65,15 @@ model.
   threads are confined to their project through MCP whether or not the project is shared. Its
   credentials are host environment variable names; a bot thread's MCP servers resolve only those.
   These limits follow the bot's own threads only, so its runs may not start, message or drive
-  other threads, tasks or workflows, change their harness, or change the environment
+  other threads, tasks or workflows, watch a pull request, change their harness, or change the
+  environment
   ([sharedProjectConfinement.ts](../../apps/server/src/mcp/sharedProjectConfinement.ts)), and a
-  bot's board post wakes other bots but never an agent thread.
+  bot's board post wakes other bots but never an agent thread. A turn belongs to a run only while
+  that run is open: the run opens it before its thread launches and closes it when it settles, so
+  a later message in a finished bot thread starts no turn, and the run is the one place that
+  counts against the bot's limit. Notes carry a version for the same reason: a setting edit never
+  sends them back, and an explicit notes edit carries the version it read, so a stale editor gets
+  `notes_conflict` instead of overwriting what a run wrote.
 - **GitHub recipes publish as the server, never as the agent.** A webhook task with a `github`
   recipe ([GitHubRecipes.ts](../../apps/server/src/scheduledTasks/GitHubRecipes.ts)) reads the
   pull request and publishes its review or failure issue with the server's own GitHub credential,

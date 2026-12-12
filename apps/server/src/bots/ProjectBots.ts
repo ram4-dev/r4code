@@ -260,9 +260,13 @@ export const make = Effect.gen(function* () {
     run: Repository.ProjectBotRunRecord,
     to: ProjectBotRunStatus,
     detail: string | null,
+    threadId = run.threadId,
   ) {
     const bot = yield* registry.bot(run.botId);
-    if (Option.isNone(bot)) return;
+    if (Option.isNone(bot)) {
+      if (threadId !== null) yield* registry.endRun(threadId);
+      return;
+    }
     const at = yield* now;
     const moved = yield* repository.transitionRun({
       runId: run.runId,
@@ -275,6 +279,7 @@ export const make = Effect.gen(function* () {
         detail: detail ?? to,
       }),
     });
+    if (threadId !== null) yield* registry.endRun(threadId);
     if (moved) yield* changed(run.projectId);
   });
 
@@ -294,13 +299,13 @@ export const make = Effect.gen(function* () {
           ended === "cancelled" && Option.isSome(bot) && bot.value.status !== "active"
             ? `Stopped before it started: the bot was ${bot.value.status}.`
             : null;
-        return yield* settleRun(run, ended, stoppedBy);
+        return yield* settleRun(run, ended, stoppedBy, threadId);
       }
     },
-    (effect, run) =>
+    (effect, run, threadId) =>
       effect.pipe(
         Effect.catch((error) =>
-          settleRun(run, "failed", "The run's thread could not be followed.").pipe(
+          settleRun(run, "failed", "The run's thread could not be followed.", threadId).pipe(
             Effect.andThen(Effect.logWarning("Bot run watch failed", { runId: run.runId, error })),
           ),
         ),
@@ -399,6 +404,8 @@ export const make = Effect.gen(function* () {
             free--;
             // Bound before launch, so the start check and MCP credentials already see the bot.
             yield* registry.bindThread(threadId, botId);
+            // Open before launch, so the run's own first turn starts and no other belongs to it.
+            yield* registry.beginRun(threadId);
             yield* changed(bot.projectId);
             yield* launchRun(bot, { ...run, threadId }, threadId).pipe(
               Effect.ignoreCause({ log: true }),
@@ -428,6 +435,7 @@ export const make = Effect.gen(function* () {
             credentialRefs: [...new Set(input.credentialRefs)],
             maxConcurrentRuns: input.maxConcurrentRuns,
             notes: "",
+            notesVersion: 0,
             status: "active",
             createdAt: at,
             updatedAt: at,
@@ -448,8 +456,15 @@ export const make = Effect.gen(function* () {
           const current = yield* projectBot(input.projectId, input.botId);
           if (current.status === "archived")
             return yield* new ProjectBotError({ reason: "archived" });
+          if (input.notes !== undefined && (input.notesVersion ?? 0) !== current.notesVersion) {
+            return yield* new ProjectBotError({ reason: "notes_conflict" });
+          }
           yield* assertNameFree(input.projectId, input.name, input.botId);
           const at = yield* DateTime.now;
+          const notesWrite =
+            input.notes === undefined
+              ? { notes: current.notes, notesVersion: current.notesVersion }
+              : { notes: input.notes, notesVersion: current.notesVersion + 1 };
           const bot: ProjectBot = {
             ...current,
             name: input.name.trim(),
@@ -460,7 +475,7 @@ export const make = Effect.gen(function* () {
             toolOverrides: input.toolOverrides,
             credentialRefs: [...new Set(input.credentialRefs)],
             maxConcurrentRuns: input.maxConcurrentRuns,
-            notes: input.notes,
+            ...notesWrite,
             updatedAt: at,
           };
           yield* registry
@@ -589,7 +604,12 @@ export const make = Effect.gen(function* () {
             return yield* new ProjectBotError({ reason: "archived" });
           }
           const at = yield* DateTime.now;
-          const bot: ProjectBot = { ...latest.value, notes, updatedAt: at };
+          const bot: ProjectBot = {
+            ...latest.value,
+            notes,
+            notesVersion: latest.value.notesVersion + 1,
+            updatedAt: at,
+          };
           yield* registry
             .write(
               bot,
@@ -623,6 +643,7 @@ export const make = Effect.gen(function* () {
       }
       const threadId = run.threadId;
       yield* registry.bindThread(threadId, run.botId);
+      yield* registry.beginRun(threadId);
       const shell = yield* threads.getThreadShell(threadId);
       const resume =
         shell === null && found.value.status === "active"

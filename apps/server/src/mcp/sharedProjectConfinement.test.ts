@@ -137,3 +137,40 @@ it.effect.each([
     yield* call(botThread, "t3_queue", { threadId: botThread });
   }),
 );
+
+it.effect("lets a bot's run organize only its own thread", () =>
+  Effect.gen(function* () {
+    const failure = yield* call(botThread, "t3_thread_organize", {
+      threadId: ownerThread,
+      action: "archive",
+    }).pipe(Effect.flip);
+    expect(failure.code).toBe("capability_denied");
+    yield* call(botThread, "t3_thread_organize", { threadId: botThread, action: "archive" });
+    yield* call(botThread, "t3_thread_organize", { action: "mark_unread" });
+  }),
+);
+
+it.effect.each([
+  { tool: "watch_pull_request", params: { threadId: ownerThread } },
+  { tool: "watch_pull_request", params: { threadId: botThread } },
+  { tool: "watch_pull_request", params: {} },
+  { tool: "unwatch_pull_request", params: { threadId: ownerThread } },
+  { tool: "unwatch_pull_request", params: {} },
+])("keeps a bot's run from $tool for any thread, even its own", ({ tool, params }) =>
+  Effect.gen(function* () {
+    const failure = yield* call(botThread, tool, params).pipe(Effect.flip);
+    expect(failure.code).toBe("capability_denied");
+  }),
+);
+
+it.effect("leaves organize and watches unconfined for an agent in an unshared project", () =>
+  Effect.gen(function* () {
+    expect(
+      yield* call(ownerThread, "t3_thread_organize", { threadId: botThread, action: "archive" }),
+    ).toBeUndefined();
+    expect(yield* call(ownerThread, "watch_pull_request", { threadId: botThread })).toBeUndefined();
+    expect(
+      yield* call(ownerThread, "unwatch_pull_request", { threadId: botThread }),
+    ).toBeUndefined();
+  }),
+);

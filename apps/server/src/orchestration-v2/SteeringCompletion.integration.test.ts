@@ -2908,6 +2908,114 @@ it.effect("a paused bot finishes the run it started but starts no later turn in 
                     : Option.none(),
                 ),
               isBotThread: (id) => Effect.succeed(id === threadId),
+              isRunOpen: () => Effect.succeed(true),
+              beginRun: () => Effect.void,
+              endRun: () => Effect.void,
+            }),
+          ),
+        ),
+      ),
+    );
+  }),
+);
+
+it.effect("an active bot starts no later turn in its thread once the run ends", () =>
+  Effect.gen(function* () {
+    const { started, layer } = yield* nextTurnSelectionHarness("bot-start-active");
+    const threadId = ThreadId.make("thread:bot-start-active");
+    const activeBot = { botId: "bot1", name: "Review Bot", status: "active" } as ProjectBot;
+    // The run's window: opened while it runs, closed once it settles.
+    const openRuns = new Set<ThreadId>([threadId]);
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const registry = yield* ProjectBotRegistry;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create"),
+        threadId,
+        projectId: ProjectId.make("project:bot-start-active"),
+        title: "Bot run",
+        modelSelection: runSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "server",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("bot-start"),
+        threadId,
+        messageId: MessageId.make("message:bot-start"),
+        text: "Review the diff.",
+        attachments: [],
+        modelSelection: runSelection,
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "server",
+      });
+      yield* worker.drain();
+      assert.equal(started.length, 1);
+      yield* orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("bot-stop"),
+        threadId,
+        runId: started[0]!.runId,
+      });
+      yield* worker.drain();
+      yield* registry.endRun(threadId);
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("bot-follow-up"),
+        threadId,
+        messageId: MessageId.make("message:bot-follow-up"),
+        text: "And the tests?",
+        attachments: [],
+        modelSelection: runSelection,
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain();
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(started.length, 1);
+      assert.equal(
+        after.runs.find((run) => run.ordinal !== started[0]!.runOrdinal)?.status,
+        "cancelled",
+      );
+      const refusal = after.turnItems.find((item) => item.type === "error");
+      assert.equal(refusal?.title, "Turn not started");
+      assert.equal(
+        refusal?.type === "error" ? refusal.failure.message : undefined,
+        "The bot runs only the mentions it was woken by.",
+      );
+    }).pipe(
+      Effect.provide(
+        layer.pipe(
+          Layer.provideMerge(
+            Layer.mock(ProjectBotRegistry)({
+              botForThread: (id) =>
+                Effect.succeed(
+                  id === threadId
+                    ? Option.some({
+                        ...activeBot,
+                        projectId: ProjectId.make("project:bot-start-active"),
+                      })
+                    : Option.none(),
+                ),
+              isBotThread: (id) => Effect.succeed(id === threadId),
+              isRunOpen: (id) => Effect.sync(() => openRuns.has(id)),
+              beginRun: (id) =>
+                Effect.sync(() => {
+                  openRuns.add(id);
+                }),
+              endRun: (id) =>
+                Effect.sync(() => {
+                  openRuns.delete(id);
+                }),
             }),
           ),
         ),

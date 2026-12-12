@@ -25,6 +25,7 @@ export interface ProjectBotRecord {
   /** The encoded settings: harness, runtime, tools, credential names and concurrency. */
   readonly settingsJson: string;
   readonly notes: string;
+  readonly notesVersion: number;
   readonly status: ProjectBotStatus;
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -143,6 +144,7 @@ interface BotRow {
   readonly name: string;
   readonly settings_json: string;
   readonly notes: string;
+  readonly notes_version: number;
   readonly status: ProjectBotStatus;
   readonly created_at: string;
   readonly updated_at: string;
@@ -187,6 +189,7 @@ const toBot = (row: BotRow): ProjectBotRecord => ({
   name: row.name,
   settingsJson: row.settings_json,
   notes: row.notes,
+  notesVersion: Number(row.notes_version),
   status: row.status,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
@@ -252,15 +255,17 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           yield* sql`
             INSERT INTO project_bots (
-              bot_id, project_id, name, settings_json, notes, status, created_at, updated_at
+              bot_id, project_id, name, settings_json, notes, notes_version, status, created_at,
+              updated_at
             ) VALUES (
               ${bot.botId}, ${bot.projectId}, ${bot.name}, ${bot.settingsJson}, ${bot.notes},
-              ${bot.status}, ${bot.createdAt}, ${bot.updatedAt}
+              ${bot.notesVersion}, ${bot.status}, ${bot.createdAt}, ${bot.updatedAt}
             )
             ON CONFLICT (bot_id) DO UPDATE SET
               name = excluded.name,
               settings_json = excluded.settings_json,
               notes = excluded.notes,
+              notes_version = excluded.notes_version,
               status = excluded.status,
               updated_at = excluded.updated_at
           `;

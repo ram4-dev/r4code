@@ -236,9 +236,17 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
 
       const notes = yield* bots.updateNotes(threadId, "Bea prefers small diffs.");
       expect(notes.notes).toBe("Bea prefers small diffs.");
+      // The run is open, so another turn in its thread belongs to it.
+      expect(
+        yield* ProjectBotRegistry.botStartRefusal(someRegistry, threadId, projectA, false),
+      ).toBeUndefined();
       yield* Deferred.succeed(endOf(threads, threadId), "completed");
 
       const ended = yield* once(projectA, (snapshot) => snapshot.runs[0]?.status === "completed");
+      // A settled run opens no later turn in its thread.
+      expect(
+        yield* ProjectBotRegistry.botStartRefusal(someRegistry, threadId, projectA, false),
+      ).toBe("The bot runs only the mentions it was woken by.");
       expect(ended.runs[0]).toMatchObject({
         threadId,
         invokedBy: boardMemberParticipantId("bea"),
@@ -410,6 +418,60 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         ["completed", "Owner"],
       ]);
       expect(yield* Queue.size(threads.launched)).toBe(0);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("saving a setting keeps the notes the bot wrote while the editor was open", () =>
+    Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const threads = yield* Threads;
+      const bot = yield* bots.create(owner, botInput());
+      yield* mention({ kind: "owner" }, post("n1", bot.botId));
+      const threadId = (yield* Queue.take(threads.launched)).threadId!;
+      yield* bots.updateNotes(threadId, "Bea prefers small diffs.");
+
+      const saved = yield* bots.update(owner, {
+        ...botInput({ maxConcurrentRuns: 2 }),
+        botId: bot.botId,
+      });
+      expect([saved.notes, saved.notesVersion]).toEqual(["Bea prefers small diffs.", 1]);
+      expect(saved.maxConcurrentRuns).toBe(2);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("a notes edit carrying a stale version is refused and keeps the stored notes", () =>
+    Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const threads = yield* Threads;
+      const bot = yield* bots.create(owner, botInput());
+      yield* mention({ kind: "owner" }, post("s1", bot.botId));
+      const threadId = (yield* Queue.take(threads.launched)).threadId!;
+      yield* bots.updateNotes(threadId, "Bea prefers small diffs.");
+
+      const stale = yield* bots
+        .update(owner, { ...botInput(), botId: bot.botId, notes: "Mine", notesVersion: 0 })
+        .pipe(Effect.flip);
+      expect(stale.reason).toBe("notes_conflict");
+      const after = yield* bots.snapshot(projectA);
+      expect([after.bots[0]!.notes, after.bots[0]!.notesVersion]).toEqual([
+        "Bea prefers small diffs.",
+        1,
+      ]);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("a notes edit carrying the current version is stored and bumps the version", () =>
+    Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const bot = yield* bots.create(owner, botInput());
+
+      const saved = yield* bots.update(owner, {
+        ...botInput(),
+        botId: bot.botId,
+        notes: "Only small diffs.",
+        notesVersion: bot.notesVersion,
+      });
+      expect([saved.notes, saved.notesVersion]).toEqual(["Only small diffs.", 1]);
     }).pipe(Effect.provide(layer)),
   );
 });

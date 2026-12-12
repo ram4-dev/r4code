@@ -64,6 +64,8 @@ export const ProjectBot = Schema.Struct({
   ...BotSettingsFields,
   /** What the bot keeps across runs; its runs rewrite it with t3_bot_notes. */
   notes: BotText,
+  /** Bumped with every notes write, so an editor's stale notes are refused. */
+  notesVersion: NonNegativeInt,
   status: ProjectBotStatus,
   createdAt: Schema.DateTimeUtcFromString,
   updatedAt: Schema.DateTimeUtcFromString,
@@ -158,7 +160,9 @@ export const ProjectBotUpdateInput = Schema.Struct({
   projectId: ProjectId,
   botId: ProjectBotId,
   ...BotSettingsFields,
-  notes: BotText,
+  /** Absent leaves the stored notes alone; present must carry their current version. */
+  notes: Schema.optional(BotText),
+  notesVersion: Schema.optional(NonNegativeInt),
 });
 export type ProjectBotUpdateInput = typeof ProjectBotUpdateInput.Type;
 
@@ -178,6 +182,8 @@ const PROJECT_BOT_ERROR_MESSAGES = {
   name_taken: "Another bot in this project already has that name.",
   archived: "Restore the bot before editing it.",
   not_a_bot: "Only a bot's own runs can do that.",
+  notes_conflict:
+    "The notes changed while you were editing. Reopen the bot to see the latest notes.",
   failed: "The bot could not be updated.",
 } as const;
 
@@ -188,6 +194,7 @@ export class ProjectBotError extends Schema.TaggedError<ProjectBotError>()("Proj
     "name_taken",
     "archived",
     "not_a_bot",
+    "notes_conflict",
     "failed",
   ]),
 }) {

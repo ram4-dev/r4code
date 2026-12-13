@@ -14,6 +14,7 @@ import { McpSchema, McpServer } from "effect/ai";
 import { AssetSigner } from "../assets/AssetSigner.ts";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { ProjectBoard } from "../board/ProjectBoard.ts";
+import { ProjectBotRegistry } from "../bots/ProjectBotRegistry.ts";
 import { ProjectBots } from "../bots/ProjectBots.ts";
 import { ServerConfig } from "../config.ts";
 import { DeviceService } from "../device/DeviceService.ts";
@@ -116,6 +117,7 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(ThreadManagementService)({}),
   Layer.mock(ThreadSearch)({}),
   Layer.mock(ProjectBoard)({}),
+  Layer.mock(ProjectBotRegistry)({}),
   Layer.mock(ProjectBots)({}),
   Layer.mock(VcsStatusBroadcaster)({}),
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));

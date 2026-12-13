@@ -1,27 +1,43 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import {
+  BoardPostId,
+  BOARD_OWNER_PARTICIPANT_ID,
+  boardBotParticipantId,
+  type BoardPost,
+  type BoardPostInput,
   EnvironmentId,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
+  type ProjectBot,
+  ProjectBotId,
+  ProjectId,
   ProviderInstanceId,
   ProviderInteractionMode,
   RuntimeMode,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
+import * as ProjectBoard from "../board/ProjectBoard.ts";
+import * as ProjectBotRegistry from "../bots/ProjectBotRegistry.ts";
+import * as ProjectBots from "../bots/ProjectBots.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
+import * as BoardHandlers from "./toolkits/board/handlers.ts";
+import { BoardToolkit } from "./toolkits/board/tools.ts";
 
 const supervisedThreadId = ThreadId.make("thread:supervised");
 const planThreadId = ThreadId.make("thread:plan");
@@ -499,5 +515,222 @@ it.effect("refuses to build a thread-bound tool that outside clients would be of
     expect(Exit.isFailure(built) && Cause.pretty(built.cause)).toContain(
       "reads_as_caller acts as its calling thread",
     );
+  }),
+);
+
+const boardProjectId = ProjectId.make("project:mcp-board");
+const boardOtherProjectId = ProjectId.make("project:mcp-board-other");
+const boardApprovalThreadId = ThreadId.make("thread:board-approval");
+const boardPlanThreadId = ThreadId.make("thread:board-plan");
+const boardFullAccessThreadId = ThreadId.make("thread:board-full-access");
+const boardAt = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
+
+const boardThreads = new Map([
+  [
+    boardApprovalThreadId,
+    liveThreadShell(boardApprovalThreadId, { runtimeMode: "approval-required" }),
+  ],
+  [
+    boardPlanThreadId,
+    liveThreadShell(boardPlanThreadId, { runtimeMode: "auto", interactionMode: "plan" }),
+  ],
+  [boardFullAccessThreadId, liveThreadShell(boardFullAccessThreadId)],
+]);
+
+const boardBot = (
+  botId: string,
+  name: string,
+  modes: { readonly runtimeMode: RuntimeMode; readonly interactionMode: ProviderInteractionMode },
+  projectId = boardProjectId,
+): ProjectBot => ({
+  botId: ProjectBotId.make(botId),
+  projectId,
+  name,
+  instructions: "",
+  modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+  runtimeMode: modes.runtimeMode,
+  interactionMode: modes.interactionMode,
+  toolOverrides: {},
+  credentialRefs: [],
+  maxConcurrentRuns: 1,
+  notes: "",
+  notesVersion: 0,
+  status: "active",
+  createdAt: boardAt,
+  updatedAt: boardAt,
+});
+
+const reviewBot = boardBot("review-bot", "Review Bot", {
+  runtimeMode: "approval-required",
+  interactionMode: "default",
+});
+const planBot = boardBot("plan-bot", "Plan Bot", {
+  runtimeMode: "auto",
+  interactionMode: "plan",
+});
+const fullAccessBot = boardBot("full-access-bot", "Full Access Bot", {
+  runtimeMode: "full-access",
+  interactionMode: "default",
+});
+const foreignBot = boardBot(
+  "foreign-bot",
+  "Foreign Bot",
+  { runtimeMode: "full-access", interactionMode: "default" },
+  boardOtherProjectId,
+);
+const boardBots = new Map(
+  [reviewBot, planBot, fullAccessBot, foreignBot].map((bot) => [bot.botId, bot] as const),
+);
+
+const boardPosted = (input: BoardPostInput): BoardPost => ({
+  postId: BoardPostId.make("board-post:test"),
+  sequence: 1,
+  projectId: input.projectId,
+  clientPostId: input.clientPostId,
+  author: BOARD_OWNER_PARTICIPANT_ID,
+  authorName: "Owner",
+  text: input.text,
+  createdAt: boardAt,
+  hop: 0,
+  deliveries: [],
+});
+
+const decodeBoardOutcome = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Union([
+      Schema.Struct({ code: Schema.String, message: Schema.String }),
+      Schema.Struct({ post: Schema.Unknown }),
+    ]),
+  ),
+);
+
+const boardServer = (posted: Array<BoardPostInput>) =>
+  McpHttpServer.toolkitRegistration(BoardToolkit, BoardHandlers.layer).pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(NodeCrypto.layer),
+    Layer.provide(
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        getThreadShell: (threadId) => Effect.succeed(boardThreads.get(threadId) ?? null),
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(ProjectBoard.ProjectBoard)({
+        post: (_author, input) =>
+          Effect.sync(() => {
+            posted.push(input);
+            return boardPosted(input);
+          }),
+      }),
+    ),
+    Layer.provide(Layer.mock(ProjectBots.ProjectBots)({})),
+    Layer.provide(
+      Layer.mock(ProjectBotRegistry.ProjectBotRegistry)({
+        bot: (botId) => Effect.succeed(Option.fromNullishOr(boardBots.get(botId))),
+        // Not a bot's own run, so the confinement check leaves the call alone.
+        isBotThread: () => Effect.succeed(false),
+      }),
+    ),
+  );
+
+/** A real `t3_board_post`, answering with the failure code or whether the board took the post. */
+const callBoardPost = (
+  scope: McpInvocationContext.McpInvocationScope,
+  mentions: ReadonlyArray<string>,
+  posted: Array<BoardPostInput>,
+) =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const { content } = yield* server
+      .callTool({
+        name: "t3_board_post",
+        arguments: {
+          projectId: boardProjectId,
+          text: "Please review the diff.",
+          mentions,
+          clientRequestId: "mcp-board-post",
+        },
+      })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, mcpClient),
+      );
+    const outcome = yield* decodeBoardOutcome(
+      content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+    );
+    return "code" in outcome ? outcome : { posted: true as const };
+  }).pipe(Effect.provide(boardServer(posted)));
+
+it.effect.each([
+  [
+    "a full-access bot from an approval-required thread",
+    threadCaller(boardApprovalThreadId),
+    fullAccessBot,
+    "runtime_mode_escalation_denied",
+  ],
+  [
+    "a default-interaction bot from a plan thread",
+    threadCaller(boardPlanThreadId),
+    reviewBot,
+    "interaction_mode_escalation_denied",
+  ],
+  [
+    "a full-access bot from an approval-required client",
+    supervisedClient,
+    fullAccessBot,
+    "runtime_mode_escalation_denied",
+  ],
+] as const)("refuses %s", ([, scope, bot, code]) =>
+  Effect.gen(function* () {
+    const posted: Array<BoardPostInput> = [];
+    const outcome = yield* callBoardPost(scope, [boardBotParticipantId(bot.botId)], posted);
+    expect(outcome).toMatchObject({
+      code,
+      message: expect.stringContaining(`Bot "${bot.name}"`),
+    });
+    // The refusal comes before the post, so the mention never reaches the board.
+    expect(posted).toEqual([]);
+  }),
+);
+
+it.effect("names the bot's own modes in the refusal", () =>
+  Effect.gen(function* () {
+    const posted: Array<BoardPostInput> = [];
+    const outcome = yield* callBoardPost(
+      threadCaller(boardApprovalThreadId),
+      [boardBotParticipantId(fullAccessBot.botId)],
+      posted,
+    );
+    expect(outcome).toMatchObject({
+      message:
+        "Bot \"Full Access Bot\" runs in full-access/default, above this caller's approval-required/default limit. For linked calls, this limit is also capped by the link's approved access. This call does not create an approval request. Have the user act directly in the target thread through an authorized client.",
+    });
+  }),
+);
+
+it.effect.each([
+  ["an approval-required thread", threadCaller(boardApprovalThreadId), reviewBot],
+  ["a plan thread", threadCaller(boardPlanThreadId), planBot],
+  ["a full-access thread", threadCaller(boardFullAccessThreadId), fullAccessBot],
+  ["a supervised outside client", supervisedClient, reviewBot],
+  ["a full-access outside client", fullAccessClient, fullAccessBot],
+] as const)("lets %s mention a bot within its modes", ([, scope, bot]) =>
+  Effect.gen(function* () {
+    const posted: Array<BoardPostInput> = [];
+    const mention = boardBotParticipantId(bot.botId);
+    expect(yield* callBoardPost(scope, [mention], posted)).toEqual({ posted: true });
+    expect(posted.map((input) => input.mentions)).toEqual([[mention]]);
+  }),
+);
+
+it.effect.each([
+  ["a bot that does not exist", "bot:no-such-bot"],
+  ["a bot of another project", boardBotParticipantId(foreignBot.botId)],
+] as const)("leaves %s to the board's own refusal", ([, mention]) =>
+  Effect.gen(function* () {
+    const posted: Array<BoardPostInput> = [];
+    expect(yield* callBoardPost(threadCaller(boardApprovalThreadId), [mention], posted)).toEqual({
+      posted: true,
+    });
+    expect(posted.map((input) => input.mentions)).toEqual([[mention]]);
   }),
 );

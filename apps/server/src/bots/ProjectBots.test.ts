@@ -188,6 +188,30 @@ const blockedPatches = (committed: Deferred.Deferred<void>, release: Deferred.De
     ),
   ).pipe(Layer.provide(Repository.layer));
 
+/** The repository whose bot patch commits, then blocks, reporting any queued run insert meanwhile. */
+const blockedPatchesWatchingInserts = (
+  committed: Deferred.Deferred<void>,
+  release: Deferred.Deferred<void>,
+  inserted: { value: boolean },
+) =>
+  Layer.effect(
+    Repository.ProjectBotRepository,
+    Effect.map(Repository.ProjectBotRepository, (repository) =>
+      Repository.ProjectBotRepository.of({
+        ...repository,
+        writeBotPatch: (patch) =>
+          repository.writeBotPatch(patch).pipe(
+            Effect.tap(() => Deferred.succeed(committed, undefined)),
+            Effect.tap(() => Deferred.await(release)),
+          ),
+        insertRun: (run, event) =>
+          Effect.sync(() => {
+            inserted.value = true;
+          }).pipe(Effect.andThen(repository.insertRun(run, event))),
+      }),
+    ),
+  ).pipe(Layer.provide(Repository.layer));
+
 /** The repository whose bot insert commits, then blocks until the test interrupts the fiber. */
 const blockedInserts = (committed: Deferred.Deferred<void>, release: Deferred.Deferred<void>) =>
   Layer.effect(
@@ -652,6 +676,57 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
       yield* mention({ kind: "owner" }, post("r5", bot.botId));
       expect((yield* Queue.take(threads.launched)).initialMessage?.text).toContain("look at r5");
     }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("a mention racing an archive queues no run for the restore to start", () =>
+    Effect.gen(function* () {
+      const committed = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const inserted = { value: false };
+      yield* Effect.gen(function* () {
+        const bots = yield* ProjectBots.ProjectBots;
+        const threads = yield* Threads;
+        const bot = yield* bots.create(owner, botInput());
+        // The bot's only slot is busy, so a second mention would stay queued.
+        yield* mention({ kind: "owner" }, post("race1", bot.botId));
+        yield* Queue.take(threads.launched);
+        inserted.value = false;
+
+        const archiving = yield* bots
+          .setStatus(owner, { projectId: projectA, botId: bot.botId, status: "archived" })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(committed);
+
+        const mentioning = yield* bots
+          .invoke({
+            botId: bot.botId,
+            projectId: projectA,
+            postId: "board-post:race" as never,
+            invokedBy: { id: BOARD_OWNER_PARTICIPANT_ID, name: "Owner" },
+            requestedByMemberId: null,
+            createdBy: "user",
+            hop: 0,
+            text: "raced the archive",
+          })
+          .pipe(Effect.forkChild);
+
+        // The archive's commit holds the write lock, so the mention cannot queue behind its sweep.
+        yield* Effect.yieldNow;
+        expect(inserted.value).toBe(false);
+
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(archiving);
+        expect(yield* Fiber.join(mentioning)).toBe("refused");
+
+        // Restoring the bot finds nothing the archive let through.
+        yield* bots.setStatus(owner, { projectId: projectA, botId: bot.botId, status: "active" });
+        const runs = (yield* bots.snapshot(projectA)).runs;
+        expect(runs.some((run) => run.status === "queued")).toBe(false);
+        expect(yield* Queue.size(threads.launched)).toBe(0);
+      }).pipe(
+        Effect.provide(layerWith(blockedPatchesWatchingInserts(committed, release, inserted))),
+      );
+    }),
   );
 
   it.effect("a queued mention of a member who lost access never starts", () =>

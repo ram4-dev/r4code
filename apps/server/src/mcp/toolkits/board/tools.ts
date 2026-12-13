@@ -18,6 +18,7 @@ import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/ai";
 
 import * as ProjectBoard from "../../../board/ProjectBoard.ts";
+import * as ProjectBotRegistry from "../../../bots/ProjectBotRegistry.ts";
 import * as ProjectBots from "../../../bots/ProjectBots.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -26,6 +27,7 @@ const dependencies = [
   McpInvocationContext.McpInvocationContext,
   ThreadManagementService.ThreadManagementService,
   ProjectBoard.ProjectBoard,
+  ProjectBotRegistry.ProjectBotRegistry,
   ProjectBots.ProjectBots,
   SecureRandom.SecureRandom,
 ];

@@ -570,38 +570,46 @@ export const make = Effect.gen(function* () {
 
   const invoke: ProjectBots["Service"]["invoke"] = Effect.fn("ProjectBots.invoke")(
     function* (invocation) {
-      const found = yield* registry.bot(invocation.botId);
-      if (
-        Option.isNone(found) ||
-        found.value.projectId !== invocation.projectId ||
-        found.value.status === "archived"
-      ) {
-        return "refused" as const;
-      }
-      const bot = found.value;
-      const at = yield* now;
-      const stored = yield* repository
-        .insertRun(
-          {
-            runId: `bot-run:${yield* random.uuidV4()}` as ProjectBotRunId,
-            botId: bot.botId,
-            projectId: bot.projectId,
-            postId: invocation.postId,
-            invokedBy: invocation.invokedBy.id,
-            invokedByName: invocation.invokedBy.name,
-            requestedByMemberId: invocation.requestedByMemberId,
-            hop: invocation.hop,
-            prompt: invocation.text,
-            createdBy: invocation.createdBy,
-            queuedAt: at,
-          },
-          event(bot, "invoked", invocation.invokedBy, at, {
-            detail: bot.status === "paused" ? "Queued while the bot is paused." : null,
-          }),
-        )
-        .pipe(Effect.mapError(failed));
-      if (stored.created) yield* changed(bot.projectId);
-      yield* pump(bot.botId);
+      // Read and queued under the write lock: an archive's commit then either precedes the read or
+      // its sweep follows the insert, so no queued run outlives the archive.
+      const queued = yield* writing(
+        Effect.gen(function* () {
+          const found = yield* registry.bot(invocation.botId);
+          if (
+            Option.isNone(found) ||
+            found.value.projectId !== invocation.projectId ||
+            found.value.status === "archived"
+          ) {
+            return undefined;
+          }
+          const bot = found.value;
+          const at = yield* now;
+          const stored = yield* repository
+            .insertRun(
+              {
+                runId: `bot-run:${yield* random.uuidV4()}` as ProjectBotRunId,
+                botId: bot.botId,
+                projectId: bot.projectId,
+                postId: invocation.postId,
+                invokedBy: invocation.invokedBy.id,
+                invokedByName: invocation.invokedBy.name,
+                requestedByMemberId: invocation.requestedByMemberId,
+                hop: invocation.hop,
+                prompt: invocation.text,
+                createdBy: invocation.createdBy,
+                queuedAt: at,
+              },
+              event(bot, "invoked", invocation.invokedBy, at, {
+                detail: bot.status === "paused" ? "Queued while the bot is paused." : null,
+              }),
+            )
+            .pipe(Effect.mapError(failed));
+          return { bot, created: stored.created };
+        }),
+      );
+      if (queued === undefined) return "refused" as const;
+      if (queued.created) yield* changed(queued.bot.projectId);
+      yield* pump(queued.bot.botId);
       return "woken" as const;
     },
   );

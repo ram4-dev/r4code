@@ -2,17 +2,21 @@ import {
   OrchestratorMcpFailure,
   type ProjectBoardError,
   type ProjectBotError,
+  type ProjectBotId,
   type ProjectId,
   parseBoardParticipantId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import * as ProjectBoard from "../../../board/ProjectBoard.ts";
+import * as ProjectBotRegistry from "../../../bots/ProjectBotRegistry.ts";
 import * as ProjectBots from "../../../bots/ProjectBots.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { assertModesWithinLimits, loadCaller } from "../../threadAccess.ts";
 import { BoardToolkit } from "./tools.ts";
 
 const boardFailure = (error: ProjectBoardError | ProjectBotError) =>
@@ -73,7 +77,8 @@ const handlers = {
         .pipe(Effect.mapError(boardFailure));
     }),
   ),
-  // A mentioned agent is sent the post, so it is checked as a send to that thread.
+  // A mentioned agent is sent the post, so it is checked as a send to that thread. A mentioned bot
+  // runs with its own modes, which must stay within the caller's.
   t3_board_post: McpToolAccess.writesThreads(
     (input) =>
       (input.mentions ?? []).flatMap((id) => {
@@ -85,9 +90,25 @@ const handlers = {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const board = yield* ProjectBoard.ProjectBoard;
         const random = yield* SecureRandom.SecureRandom;
+        const projectId = yield* boardProject(input.projectId);
+        const botIds = (input.mentions ?? []).flatMap((id) => {
+          const ref = parseBoardParticipantId(id);
+          return ref?.kind === "bot" ? [ref.botId as ProjectBotId] : [];
+        });
+        if (botIds.length > 0) {
+          const caller = yield* loadCaller();
+          const bots = yield* ProjectBotRegistry.ProjectBotRegistry;
+          for (const botId of botIds) {
+            const bot = yield* bots.bot(botId);
+            // A bot of another project is no participant here; board.post refuses it.
+            if (Option.isSome(bot) && bot.value.projectId === projectId) {
+              yield* assertModesWithinLimits(caller.limits, bot.value, `Bot "${bot.value.name}"`);
+            }
+          }
+        }
         const post = yield* board
           .post(boardCaller(scope), {
-            projectId: yield* boardProject(input.projectId),
+            projectId,
             clientPostId: input.clientRequestId ?? (yield* random.uuidV4()),
             text: input.text,
             mentions: input.mentions ?? [],

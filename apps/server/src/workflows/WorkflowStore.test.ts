@@ -438,6 +438,58 @@ it.effect.each([999, 1000])("buffered mail with a 1s TTL claimed after %i ms", (
   ),
 );
 
+it.effect("a claim its receipt refuses rolls back whole, leaving the wait open and unwoken", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const sql = yield* SqlClient.SqlClient;
+      yield* store.runStarted({
+        runId: "r1",
+        workflow: "gate",
+        version: 1,
+        engineTag: "gate@1",
+        idempotencyKey: "r1",
+        input: {},
+      });
+      for (const { name, token } of [
+        { name: "first", token: "t1" },
+        { name: "second", token: "t2" },
+      ]) {
+        yield* store.waitOpened({
+          runId: "r1",
+          name,
+          workflow: "gate",
+          key: undefined,
+          token,
+          schemaJson: "{}",
+          requestJson: null,
+          watchJson: null,
+          deadline: null,
+        });
+      }
+      const woke = { expired: false, value: "yes" };
+      // The id woke the first wait, so the second claim's UPDATE meets an id it cannot record and
+      // the transaction takes that back with it: nothing of the claim is left behind.
+      assert.equal(yield* store.waitSignalled("r1", "first", woke, "s1"), "claimed");
+      assert.equal(yield* store.waitSignalled("r1", "second", woke, "s1"), "taken");
+      assert.deepStrictEqual(
+        yield* sql<{
+          readonly token: string;
+          readonly signalled_at: string | null;
+          readonly woke_json: string | null;
+        }>`
+          SELECT token, signalled_at, woke_json FROM workflow_waits
+          WHERE run_id = 'r1' AND name = 'second'
+        `,
+        [{ token: "t2", signalled_at: null, woke_json: null }],
+      );
+      // Still waiting, and still there for a signal that can take it.
+      assert.isDefined(yield* store.waitAt({ runId: "r1", wait: "second" }));
+      assert.equal(yield* store.waitSignalled("r1", "second", woke), "claimed");
+    }),
+  ),
+);
+
 it.effect("tells the milestone hub of each run and question transition once", () =>
   withStore(
     Effect.gen(function* () {

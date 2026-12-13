@@ -1142,6 +1142,27 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     );
     return answer === undefined ? undefined : { expired: false, value: answer };
   };
+  /** What a question takes from a value: its answer stamped, or the reason it is not one. */
+  const answerWoken = Effect.fn("WorkflowEngine.answerWoken")(function* (
+    wait: WorkflowStore.WaitRow,
+    value: Schema.Json,
+    sender: WorkflowStore.SignalSender,
+  ) {
+    const answered = yield* answerOf(wait, value, sender);
+    const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
+    const checked = yield* checkOutput(
+      schema,
+      answered === undefined
+        ? WorkflowStore.jsonText(value)
+        : WorkflowStore.jsonText(answered.value),
+    );
+    if (Result.isFailure(checked)) {
+      return yield* new WorkflowInputError({
+        problem: `The value does not fit what ${wait.name} waits for. ${rejectionText(checked.failure)}`,
+      });
+    }
+    return answered ?? { expired: false, value };
+  });
   const notForQueue = (name: string) =>
     new WorkflowInputError({
       problem: `${name} waits for a place in a pool, and only the pool lets it in.`,
@@ -1174,25 +1195,10 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       if (!grant && (yield* store.queuesForPlace(wait.run_id, wait.name))) {
         return yield* notForQueue(wait.name);
       }
-      const answered = yield* answerOf(wait, value, sender);
-      const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
-      const checked = yield* checkOutput(
-        schema,
-        answered === undefined ? valueJson : WorkflowStore.jsonText(answered.value),
-      );
-      if (Result.isFailure(checked)) {
-        return yield* new WorkflowInputError({
-          problem: `The value does not fit what ${wait.name} waits for. ${rejectionText(checked.failure)}`,
-        });
-      }
-      const outcome = yield* store.waitSignalled(
-        wait.run_id,
-        wait.name,
-        answered ?? woke,
-        options.id,
-      );
+      const answered = yield* answerWoken(wait, value, sender);
+      const outcome = yield* store.waitSignalled(wait.run_id, wait.name, answered, options.id);
       if (outcome === "claimed") {
-        yield* wake(wait, answered ?? woke);
+        yield* wake(wait, answered);
         return "delivered" as const;
       }
       // Refused for its id: the same signal, sent again at once, woke a wait.
@@ -1299,38 +1305,62 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     function* (runId, name, value, answeredBy, askedAt) {
       const wait = yield* store.waitAt({ runId, wait: name });
       const open = wait !== undefined && wait.request_json !== null;
-      if (
-        !open &&
-        askedAt !== undefined &&
-        (yield* answeredAlready(runId, name, value, answeredBy?.sessionId, askedAt))
-      ) {
+      // An older client names no asking: its answer is the signal it always was.
+      if (askedAt === undefined) {
+        // Answered already, or never asked: kept, it would answer whatever asks there next.
+        if (!open) return;
+        // Named by this asking of the question, so every answer to it is one signal.
+        yield* signal({ runId, wait: name }, value, {
+          id: `answer:${wait.token}`,
+          ...(answeredBy === undefined
+            ? {}
+            : { answeredBy: answeredBy.label, answeredBySession: answeredBy.sessionId }),
+        });
         return;
       }
-      if (askedAt !== undefined && (!open || wait.opened_at !== askedAt)) {
+      if (open && wait.opened_at !== askedAt) {
         return yield* new WorkflowInputError({
-          problem: open
-            ? "This question was asked again. Answer the current one."
-            : "This question is no longer open: it was answered, withdrawn or timed out.",
+          problem: "This question was asked again. Answer the current one.",
         });
       }
-      // Answered already, or never asked: kept, it would answer whatever asks there next.
-      if (!open) return;
-      // Named by this asking of the question, so every answer to it is one signal.
-      const outcome = yield* signal({ runId, wait: name }, value, {
-        id: `answer:${wait.token}`,
-        ...(answeredBy === undefined
-          ? {}
-          : { answeredBy: answeredBy.label, answeredBySession: answeredBy.sessionId }),
+      // Claimed against this asking itself, competing with the sweep and a withdrawal for the one
+      // transition, and never kept in the mailbox: a wait they took first refuses the answer.
+      if (open) {
+        const arrived: WorkflowStore.SignalSender = {
+          answeredBy: answeredBy?.label,
+          answeredBySession: answeredBy?.sessionId,
+          answeredAt: DateTime.formatIso(yield* DateTime.now),
+        };
+        const woke = yield* answerWoken(wait, value, arrived);
+        const outcome = yield* store.waitSignalled(
+          wait.run_id,
+          wait.name,
+          woke,
+          `answer:${wait.token}`,
+        );
+        if (outcome === "claimed") {
+          yield* wake(wait, woke);
+          return;
+        }
+        if (outcome === "expired") {
+          if (yield* answeredAlready(runId, name, value, answeredBy?.sessionId, askedAt)) return;
+          return yield* new WorkflowInputError({
+            problem: "This wait is no longer open: its deadline passed.",
+          });
+        }
+      }
+      // The answer that won, sent again after its reply was lost, is not a rival answer.
+      if (yield* answeredAlready(runId, name, value, answeredBy?.sessionId, askedAt)) return;
+      const claimed = (yield* store.waitsClaimed(runId)).find((it) => it.name === name);
+      // An expired or withdrawn wake is not somebody else's answer.
+      const expired =
+        claimed?.woke_json == null ||
+        (WorkflowStore.jsonValue(claimed.woke_json) as { readonly expired: boolean }).expired;
+      return yield* new WorkflowInputError({
+        problem: expired
+          ? "This question is no longer open: it was answered, withdrawn or timed out."
+          : "This question is no longer open: someone answered it first.",
       });
-      if (
-        askedAt !== undefined &&
-        outcome === "already_delivered" &&
-        !(yield* answeredAlready(runId, name, value, answeredBy?.sessionId, askedAt))
-      ) {
-        return yield* new WorkflowInputError({
-          problem: "This question is no longer open: someone answered it first.",
-        });
-      }
     },
   );
   const withdraw: Workflows["Service"]["withdraw"] = Effect.fn("Workflows.withdraw")(

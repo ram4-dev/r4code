@@ -3109,6 +3109,168 @@ it.effect("a question past its deadline takes no answer, before any sweep has sa
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+/**
+ * A store whose claim on a question waits until another actor has taken that wait first: the
+ * answer finds the wait open and is let through only once it is no longer its to claim.
+ */
+const claimingBehind = (reached: Deferred.Deferred<void>, claimed: Deferred.Deferred<void>) =>
+  Layer.effect(
+    WorkflowStore.WorkflowStore,
+    Effect.map(WorkflowStore.make, (real) =>
+      WorkflowStore.WorkflowStore.of({
+        ...real,
+        waitSignalled: (runId, name, woke, signalId, expiry) =>
+          signalId === undefined
+            ? Effect.tap(real.waitSignalled(runId, name, woke, signalId, expiry), (outcome) =>
+                outcome === "claimed" ? Deferred.succeed(claimed, undefined) : Effect.void,
+              )
+            : Effect.andThen(
+                Effect.andThen(Deferred.succeed(reached, undefined), Deferred.await(claimed)),
+                real.waitSignalled(runId, name, woke, signalId, expiry),
+              ),
+      }),
+    ),
+  );
+
+it.effect("an answer the sweep took first fails, and nothing of it is kept in the mailbox", () =>
+  Effect.gen(function* () {
+    const reached = yield* Deferred.make<void>();
+    const swept = yield* Deferred.make<void>();
+    const { boot, clock, database } = yield* harness(claimingBehind(reached, swept));
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("expiring", {}, { idempotencyKey: "swept" });
+        yield* workflows.waitFor(runId, status("waiting"));
+        const askedAt = (yield* workflows.questions).find((it) => it.runId === runId)!.askedAt;
+        // Time stops before the sweep's next turn, so the two are the only ones racing.
+        yield* clock.close;
+        yield* TestClock.adjust("3 seconds");
+        const answered = yield* Effect.forkChild(
+          workflows
+            .answer(
+              runId,
+              "quick",
+              { choice: "Yes" },
+              { label: "Laptop", sessionId: "session-laptop" },
+              askedAt,
+            )
+            .pipe(
+              Effect.match({
+                onFailure: (error) => error.message,
+                onSuccess: () => "the answer was taken",
+              }),
+            ),
+        );
+        // Held at its claim, which the sweep makes first.
+        yield* Deferred.await(reached);
+        yield* workflows.sweep;
+        const refused = yield* Fiber.join(answered);
+        const sql = yield* Effect.provide(SqlClient.SqlClient, database);
+        const kept = yield* sql<{ readonly n: number | bigint }>`
+          SELECT COUNT(*) AS n FROM workflow_mail
+        `;
+        assert.equal(Number(kept[0]?.n ?? 0), 0);
+        assert.include(refused, "no longer open");
+        yield* clock.open;
+        const done = yield* workflows.waitFor(runId, status("completed"));
+        assert.equal(done.result, "nobody answered");
+      }).pipe(Effect.ensuring(clock.open)),
+      [expiring],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("an answer a withdrawal took first fails, and the run ends unanswered", () =>
+  Effect.gen(function* () {
+    const reached = yield* Deferred.make<void>();
+    const withdrawn = yield* Deferred.make<void>();
+    const { boot, clock, database } = yield* harness(claimingBehind(reached, withdrawn));
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("expiring", {}, { idempotencyKey: "taken" });
+        yield* workflows.waitFor(runId, status("waiting"));
+        const askedAt = (yield* workflows.questions).find((it) => it.runId === runId)!.askedAt;
+        // Before the deadline, so the withdrawal is the one that takes the wait.
+        yield* clock.close;
+        const answered = yield* Effect.forkChild(
+          workflows
+            .answer(
+              runId,
+              "quick",
+              { choice: "Yes" },
+              { label: "Laptop", sessionId: "session-laptop" },
+              askedAt,
+            )
+            .pipe(
+              Effect.match({
+                onFailure: (error) => error.message,
+                onSuccess: () => "the answer was taken",
+              }),
+            ),
+        );
+        yield* Deferred.await(reached);
+        assert.equal(yield* workflows.withdraw(runId, "quick", { by: "t3 CLI" }), "withdrawn");
+        const refused = yield* Fiber.join(answered);
+        const sql = yield* Effect.provide(SqlClient.SqlClient, database);
+        const kept = yield* sql<{ readonly n: number | bigint }>`
+          SELECT COUNT(*) AS n FROM workflow_mail
+        `;
+        assert.equal(Number(kept[0]?.n ?? 0), 0);
+        assert.include(refused, "no longer open");
+        yield* clock.open;
+        const done = yield* workflows.waitFor(runId, status("completed"));
+        assert.equal(done.result, "nobody answered");
+        const asked = (yield* workflows.get(runId)).steps.find((step) => step.name === "quick");
+        assert.deepStrictEqual(asked?.result, { withdrawn: { by: "t3 CLI", reason: null } });
+      }).pipe(Effect.ensuring(clock.open)),
+      [expiring],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("two identical retries of one answer both succeed, and one answer is kept", () =>
+  Effect.gen(function* () {
+    const { boot, database } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("described", {}, { idempotencyKey: "retried" });
+        yield* workflows.waitFor(runId, status("waiting"));
+        const askedAt = (yield* workflows.questions).find((it) => it.runId === runId)!.askedAt;
+        const laptop = { label: "Laptop", sessionId: "session-laptop" };
+        const retries = yield* Effect.all(
+          [
+            workflows.answer(runId, "wanted", { choice: "Yes" }, laptop, askedAt).pipe(Effect.exit),
+            workflows.answer(runId, "wanted", { choice: "Yes" }, laptop, askedAt).pipe(Effect.exit),
+          ],
+          { concurrency: "unbounded" },
+        );
+        assert.deepStrictEqual(retries.map(Exit.isSuccess), [true, true]);
+        const done = yield* workflows.waitFor(runId, status("completed"));
+        assert.equal((done.result as { readonly choice: string }).choice, "Yes");
+        // One claim took the question, so one answer was kept.
+        const sql = yield* Effect.provide(SqlClient.SqlClient, database);
+        const kept = yield* sql<{ readonly n: number | bigint }>`
+          SELECT COUNT(*) AS n FROM workflow_signals WHERE signal_id LIKE 'answer:%'
+        `;
+        assert.equal(Number(kept[0]?.n ?? 0), 1);
+        // Another answer from that session is not its retry, and is refused rather than kept.
+        const different = yield* workflows
+          .answer(runId, "wanted", { choice: "Later" }, laptop, askedAt)
+          .pipe(
+            Effect.match({
+              onFailure: (error) => error.message,
+              onSuccess: () => "the answer was taken",
+            }),
+          );
+        assert.include(different, "no longer open");
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("two answers from one session: one wins, and the other is refused rather than kept", () =>
   Effect.gen(function* () {
     const { boot } = yield* harness();

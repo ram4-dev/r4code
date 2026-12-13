@@ -18,11 +18,21 @@ jobs:
       - run: npm i -g @0xff-ai/ael@0.2.0
       - name: La aceptación del spec cierra
         run: node .rstack/ael/verify.mjs
+      - name: Base de comparación
+        id: base
+        run: |
+          if [ -n "$GITHUB_BASE_REF" ]; then REF="origin/$GITHUB_BASE_REF"; else REF="HEAD^"; fi
+          TARGET="$(git merge-base "$REF" HEAD)" || exit 1
+          echo "target=$TARGET" >> "$GITHUB_OUTPUT"
+          if git cat-file -e "$TARGET:.ael/kcl.mod" 2>/dev/null; then echo "adopts=false" >> "$GITHUB_OUTPUT"; else echo "adopts=true" >> "$GITHUB_OUTPUT"; fi
       - name: El código respeta .ael/
-        run: |
-          TARGET="$(git merge-base "origin/$GITHUB_BASE_REF" HEAD)" || exit 1
-          ael check --yes --strict --base "$TARGET"
+        if: steps.base.outputs.adopts != 'true'
+        run: ael check --yes --strict --base "${{ steps.base.outputs.target }}"
       - name: Qué cambió en el diseño
+        if: steps.base.outputs.adopts != 'true'
+        run: ael diff --base "${{ steps.base.outputs.target }}" HEAD --fail-on-breaking >> "$GITHUB_STEP_SUMMARY"
+      - name: Este PR adopta .ael/
+        if: steps.base.outputs.adopts == 'true'
         run: |
-          TARGET="$(git merge-base "origin/$GITHUB_BASE_REF" HEAD)" || exit 1
-          ael diff --base "$TARGET" HEAD --fail-on-breaking >> "$GITHUB_STEP_SUMMARY"
+          echo "La base todavía no tiene .ael/: este PR lo adopta, así que no hay diseño previo que romper ni deriva que medir." >> "$GITHUB_STEP_SUMMARY"
+          ael check --yes --strict

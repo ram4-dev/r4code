@@ -81,6 +81,20 @@ export interface ProjectBotEventRecord {
 
 export type NewProjectBotEvent = Omit<ProjectBotEventRecord, "sequence">;
 
+/** The bot columns a write changes, with the event to append; a field left out keeps the row's value. */
+export interface ProjectBotPatch {
+  readonly botId: ProjectBotId;
+  readonly name?: string;
+  readonly settingsJson?: string;
+  readonly status?: ProjectBotStatus;
+  readonly notes?: string;
+  readonly expectedNotesVersion?: number;
+  /** The run whose bound notes version moves with the write. */
+  readonly runId?: ProjectBotRunId;
+  readonly updatedAt: string;
+  readonly event: NewProjectBotEvent;
+}
+
 /** Bots, the runs their mentions queue, and what happened to each bot. */
 export class ProjectBotRepository extends Context.Service<
   ProjectBotRepository,
@@ -95,21 +109,12 @@ export class ProjectBotRepository extends Context.Service<
       botId: ProjectBotId,
     ) => Effect.Effect<ProjectBotRecord | undefined, PersistenceSqlError>;
     /**
-     * Writes a bot's name, settings and status with its event, leaving its notes and version as
-     * the row has them, and returns the row as stored.
+     * Writes the bot columns the patch names with its event, and returns the row as stored. The
+     * notes land only while the row still carries `expectedNotesVersion`; the run named by `runId`,
+     * if any, moves on to the version they produced.
      */
-    readonly updateBotSettings: (
-      bot: ProjectBotRecord,
-      event: NewProjectBotEvent,
-    ) => Effect.Effect<ProjectBotRecord, PersistenceSqlError>;
-    /**
-     * Writes a bot the owner edited, notes included. The notes land only while they still carry
-     * the version the editor saw; the record's settings and status go with them.
-     */
-    readonly updateBotNotes: (
-      bot: ProjectBotRecord,
-      expectedNotesVersion: number,
-      event: NewProjectBotEvent,
+    readonly writeBotPatch: (
+      patch: ProjectBotPatch,
     ) => Effect.Effect<ProjectBotRecord, ProjectBotNotesConflict | PersistenceSqlError>;
     /**
      * Queues a run and its `invoked` event together. A post that already queued a run of this bot
@@ -317,53 +322,48 @@ export const make = Effect.gen(function* () {
       Effect.mapError(failed("getBot")),
     );
 
-  const updateBotSettings: ProjectBotRepository["Service"]["updateBotSettings"] = (bot, event) =>
+  const writeBotPatch: ProjectBotRepository["Service"]["writeBotPatch"] = (patch) =>
     sql
       .withTransaction(
         Effect.gen(function* () {
           const rows = yield* sql<BotRow>`
-            UPDATE project_bots SET
-              name = ${bot.name},
-              settings_json = ${bot.settingsJson},
-              status = ${bot.status},
-              updated_at = ${bot.updatedAt}
-            WHERE bot_id = ${bot.botId}
-            RETURNING *
-          `;
-          yield* insertEvent(event);
-          return toBot(rows[0]!);
-        }),
-      )
-      .pipe(Effect.mapError(failed("updateBotSettings")));
-
-  const updateBotNotes: ProjectBotRepository["Service"]["updateBotNotes"] = (
-    bot,
-    expectedNotesVersion,
-    event,
-  ) =>
-    sql
-      .withTransaction(
-        Effect.gen(function* () {
-          const rows = yield* sql<BotRow>`
-            UPDATE project_bots SET
-              name = ${bot.name},
-              settings_json = ${bot.settingsJson},
-              notes = ${bot.notes},
-              notes_version = notes_version + 1,
-              status = ${bot.status},
-              updated_at = ${bot.updatedAt}
-            WHERE bot_id = ${bot.botId} AND notes_version = ${expectedNotesVersion}
+            UPDATE project_bots SET ${sql.join(
+              ", ",
+              false,
+            )([
+              ...(patch.name === undefined ? [] : [sql`name = ${patch.name}`]),
+              ...(patch.settingsJson === undefined
+                ? []
+                : [sql`settings_json = ${patch.settingsJson}`]),
+              ...(patch.status === undefined ? [] : [sql`status = ${patch.status}`]),
+              ...(patch.notes === undefined
+                ? []
+                : [sql`notes = ${patch.notes}`, sql`notes_version = notes_version + 1`]),
+              sql`updated_at = ${patch.updatedAt}`,
+            ])}
+            WHERE bot_id = ${patch.botId}
+            ${
+              patch.notes === undefined
+                ? sql``
+                : sql`AND notes_version = ${patch.expectedNotesVersion ?? null}`
+            }
             RETURNING *
           `;
           const row = rows[0];
           if (row === undefined) return yield* new ProjectBotNotesConflict();
-          yield* insertEvent(event);
+          if (patch.notes !== undefined && patch.runId !== undefined) {
+            yield* sql`
+              UPDATE project_bot_runs SET notes_version = ${row.notes_version}
+              WHERE run_id = ${patch.runId}
+            `;
+          }
+          yield* insertEvent(patch.event);
           return toBot(row);
         }),
       )
       .pipe(
         Effect.mapError((error) =>
-          error._tag === "ProjectBotNotesConflict" ? error : failed("updateBotNotes")(error),
+          error._tag === "ProjectBotNotesConflict" ? error : failed("writeBotPatch")(error),
         ),
       );
 
@@ -460,32 +460,14 @@ export const make = Effect.gen(function* () {
     insertEvent(event).pipe(Effect.asVoid, Effect.mapError(failed("appendEvent")));
 
   const writeRunNotes: ProjectBotRepository["Service"]["writeRunNotes"] = (input) =>
-    sql
-      .withTransaction(
-        Effect.gen(function* () {
-          const updated = yield* sql<BotRow>`
-            UPDATE project_bots SET
-              notes = ${input.notes},
-              notes_version = notes_version + 1,
-              updated_at = ${input.at}
-            WHERE bot_id = ${input.botId} AND notes_version = ${input.expectedNotesVersion}
-            RETURNING *
-          `;
-          const row = updated[0];
-          if (row === undefined) return yield* new ProjectBotNotesConflict();
-          yield* sql`
-            UPDATE project_bot_runs SET notes_version = ${row.notes_version}
-            WHERE run_id = ${input.runId}
-          `;
-          yield* insertEvent(input.event);
-          return toBot(row);
-        }),
-      )
-      .pipe(
-        Effect.mapError((error) =>
-          error._tag === "ProjectBotNotesConflict" ? error : failed("writeRunNotes")(error),
-        ),
-      );
+    writeBotPatch({
+      botId: input.botId,
+      notes: input.notes,
+      expectedNotesVersion: input.expectedNotesVersion,
+      runId: input.runId,
+      updatedAt: input.at,
+      event: input.event,
+    });
 
   const recentRuns: ProjectBotRepository["Service"]["recentRuns"] = (projectId, limit) =>
     sql<RunRow>`
@@ -509,8 +491,7 @@ export const make = Effect.gen(function* () {
     listBots,
     upsertBot,
     getBot,
-    updateBotSettings,
-    updateBotNotes,
+    writeBotPatch,
     insertRun,
     getRun,
     runForThread,

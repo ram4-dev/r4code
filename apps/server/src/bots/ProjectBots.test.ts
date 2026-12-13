@@ -150,6 +150,22 @@ const layerWith = (
 
 const layer = layerWith(Repository.layer);
 
+/** The repository whose patch write commits, then blocks until the test interrupts the fiber. */
+const blockedPatches = (committed: Deferred.Deferred<void>, release: Deferred.Deferred<void>) =>
+  Layer.effect(
+    Repository.ProjectBotRepository,
+    Effect.map(Repository.ProjectBotRepository, (repository) =>
+      Repository.ProjectBotRepository.of({
+        ...repository,
+        writeBotPatch: (patch) =>
+          repository.writeBotPatch(patch).pipe(
+            Effect.tap(() => Deferred.succeed(committed, undefined)),
+            Effect.tap(() => Deferred.await(release)),
+          ),
+      }),
+    ),
+  ).pipe(Layer.provide(Repository.layer));
+
 const botInput = (overrides: Partial<ProjectBotCreateInput> = {}): ProjectBotCreateInput => ({
   projectId: projectA,
   name: "Review Bot",
@@ -604,6 +620,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
           .pipe(Effect.forkChild);
         yield* Deferred.await(committed);
         yield* Fiber.interrupt(fiber);
+        yield* Deferred.succeed(release, undefined);
 
         const row = yield* repository.getBot(bot.botId);
         expect(row).toMatchObject({ notes: "Bea prefers small diffs.", notesVersion: 1 });
@@ -622,26 +639,155 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
           notes: "Bea prefers small diffs.",
           notesVersion: 1,
         });
-      }).pipe(
-        Effect.provide(
-          layerWith(
-            Layer.effect(
-              Repository.ProjectBotRepository,
-              Effect.map(Repository.ProjectBotRepository, (repository) =>
-                Repository.ProjectBotRepository.of({
-                  ...repository,
-                  writeRunNotes: (input) =>
-                    repository.writeRunNotes(input).pipe(
-                      Effect.tap(() => Deferred.succeed(committed, undefined)),
-                      Effect.tap(() => Deferred.await(release)),
-                    ),
-                }),
-              ),
-            ).pipe(Layer.provide(Repository.layer)),
-          ),
-        ),
-      );
+      }).pipe(Effect.provide(layerWith(blockedPatches(committed, release))));
     }),
+  );
+
+  it.effect("an owner notes save cancelled after it commits keeps the new notes everywhere", () =>
+    Effect.gen(function* () {
+      const committed = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      yield* Effect.gen(function* () {
+        const bots = yield* ProjectBots.ProjectBots;
+        const threads = yield* Threads;
+        const registry = yield* ProjectBotRegistry.ProjectBotRegistry;
+        const repository = yield* Repository.ProjectBotRepository;
+        const bot = yield* bots.create(owner, botInput({ maxConcurrentRuns: 2 }));
+        yield* mention({ kind: "owner" }, post("oc1", bot.botId));
+        yield* Queue.take(threads.launched);
+
+        const fiber = yield* bots
+          .update(owner, {
+            ...botInput({ maxConcurrentRuns: 2 }),
+            botId: bot.botId,
+            notes: "Owner notes.",
+            notesVersion: bot.notesVersion,
+          })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(committed);
+        yield* Fiber.interrupt(fiber);
+        yield* Deferred.succeed(release, undefined);
+
+        const row = yield* repository.getBot(bot.botId);
+        expect(row).toMatchObject({ notes: "Owner notes.", notesVersion: 1 });
+        const remembered = Option.getOrThrow(yield* registry.bot(bot.botId));
+        expect([remembered.notes, remembered.notesVersion]).toEqual([
+          row!.notes,
+          row!.notesVersion,
+        ]);
+        expect((yield* bots.snapshot(projectA)).bots[0]).toMatchObject({
+          notes: "Owner notes.",
+          notesVersion: 1,
+        });
+
+        yield* mention({ kind: "owner" }, post("oc2", bot.botId));
+        const launch = yield* Queue.take(threads.launched);
+        expect(launch.initialMessage?.text).toContain("Owner notes.");
+
+        const saved = yield* bots.update(owner, {
+          ...botInput({ maxConcurrentRuns: 2 }),
+          botId: bot.botId,
+        });
+        expect([saved.notes, saved.notesVersion]).toEqual(["Owner notes.", 1]);
+        expect(yield* repository.getBot(bot.botId)).toMatchObject({
+          notes: "Owner notes.",
+          notesVersion: 1,
+        });
+      }).pipe(Effect.provide(layerWith(blockedPatches(committed, release))));
+    }),
+  );
+
+  it.effect("a pause cancelled after it commits keeps the bot paused through a settings save", () =>
+    Effect.gen(function* () {
+      const committed = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      yield* Effect.gen(function* () {
+        const bots = yield* ProjectBots.ProjectBots;
+        const registry = yield* ProjectBotRegistry.ProjectBotRegistry;
+        const repository = yield* Repository.ProjectBotRepository;
+        const bot = yield* bots.create(owner, botInput());
+
+        const fiber = yield* bots
+          .setStatus(owner, { projectId: projectA, botId: bot.botId, status: "paused" })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(committed);
+        yield* Fiber.interrupt(fiber);
+        yield* Deferred.succeed(release, undefined);
+
+        expect(Option.getOrThrow(yield* registry.bot(bot.botId)).status).toBe("paused");
+        expect((yield* repository.getBot(bot.botId))?.status).toBe("paused");
+
+        const saved = yield* bots.update(owner, {
+          ...botInput({ maxConcurrentRuns: 2 }),
+          botId: bot.botId,
+        });
+        expect(saved.status).toBe("paused");
+        expect(yield* repository.getBot(bot.botId)).toMatchObject({ status: "paused" });
+        const kinds = (yield* bots.snapshot(projectA)).events.map((entry) => entry.kind);
+        expect(kinds.filter((kind) => kind === "paused")).toHaveLength(1);
+        expect(kinds.filter((kind) => kind === "resumed")).toHaveLength(0);
+      }).pipe(Effect.provide(layerWith(blockedPatches(committed, release))));
+    }),
+  );
+
+  it.effect("a settings save never writes back a status only the cache remembers", () =>
+    Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const repository = yield* Repository.ProjectBotRepository;
+      const bot = yield* bots.create(owner, botInput());
+      const at = "2026-01-01T00:00:00.000Z";
+      // The row moves on behind the registry's back, so only the cache is stale.
+      yield* repository.writeBotPatch({
+        botId: bot.botId,
+        status: "archived",
+        updatedAt: at,
+        event: {
+          botId: bot.botId,
+          botName: bot.name,
+          projectId: projectA,
+          kind: "archived",
+          actor: "owner" as never,
+          actorName: "Owner",
+          runId: null,
+          detail: null,
+          at,
+        },
+      });
+
+      const saved = yield* bots.update(owner, {
+        ...botInput({ instructions: "Small diffs only." }),
+        botId: bot.botId,
+      });
+      expect(saved.status).toBe("archived");
+      expect((yield* repository.getBot(bot.botId))?.status).toBe("archived");
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("a settings-only save writes neither the bot's status nor its notes", () =>
+    Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const repository = yield* Repository.ProjectBotRepository;
+      const bot = yield* bots.create(owner, botInput());
+      yield* bots.setStatus(owner, { projectId: projectA, botId: bot.botId, status: "paused" });
+      yield* bots.update(owner, {
+        ...botInput(),
+        botId: bot.botId,
+        notes: "Keep these notes.",
+        notesVersion: 0,
+      });
+
+      const saved = yield* bots.update(owner, {
+        ...botInput({ instructions: "Review only tiny diffs." }),
+        botId: bot.botId,
+      });
+      expect(saved.status).toBe("paused");
+      expect([saved.notes, saved.notesVersion]).toEqual(["Keep these notes.", 1]);
+      expect(yield* repository.getBot(bot.botId)).toMatchObject({
+        status: "paused",
+        notes: "Keep these notes.",
+        notesVersion: 1,
+      });
+    }).pipe(Effect.provide(layer)),
   );
 
   it.effect("a settings save after an out-of-band notes write keeps the newer notes", () =>

@@ -37,11 +37,9 @@ export type ProjectBotSettings = typeof ProjectBotSettings.Type;
 const encodeSettings = Schema.encodeSync(Schema.fromJsonString(ProjectBotSettings));
 const decodeSettings = Schema.decodeUnknownSync(Schema.fromJsonString(ProjectBotSettings));
 
-const toRecord = (bot: ProjectBot): Repository.ProjectBotRecord => ({
-  botId: bot.botId,
-  projectId: bot.projectId,
-  name: bot.name,
-  settingsJson: encodeSettings({
+/** The settings column for a bot's settings, as a patch writes it. */
+export const settingsJsonOf = (bot: ProjectBot): string =>
+  encodeSettings({
     instructions: bot.instructions,
     modelSelection: bot.modelSelection,
     runtimeMode: bot.runtimeMode,
@@ -49,7 +47,13 @@ const toRecord = (bot: ProjectBot): Repository.ProjectBotRecord => ({
     toolOverrides: bot.toolOverrides,
     credentialRefs: bot.credentialRefs,
     maxConcurrentRuns: bot.maxConcurrentRuns,
-  }),
+  });
+
+const toRecord = (bot: ProjectBot): Repository.ProjectBotRecord => ({
+  botId: bot.botId,
+  projectId: bot.projectId,
+  name: bot.name,
+  settingsJson: settingsJsonOf(bot),
   notes: bot.notes,
   notesVersion: bot.notesVersion,
   status: bot.status,
@@ -81,28 +85,18 @@ export class ProjectBotRegistry extends Context.Service<
     /** The bot whose run started this thread. */
     readonly botForThread: (threadId: ThreadId) => Effect.Effect<Option.Option<ProjectBot>>;
     readonly isBotThread: (threadId: ThreadId) => Effect.Effect<boolean>;
-    readonly write: (
+    /** Creates the bot's row and event together, then stores the row. */
+    readonly insert: (
       bot: ProjectBot,
       event: Repository.NewProjectBotEvent,
     ) => Effect.Effect<void, PersistenceSqlError>;
     /**
-     * Writes the bot's name, settings and status, then stores the row as written: the notes and
-     * version in memory stay whatever the row has, never the caller's copy.
+     * Writes a bot's patch with its event, then stores the row as written. The write and the cache
+     * update are one uninterruptible section; an uncertain commit reconciles memory from the row.
      */
-    readonly writeSettings: (
-      bot: ProjectBot,
-      event: Repository.NewProjectBotEvent,
-    ) => Effect.Effect<ProjectBot, PersistenceSqlError>;
-    /** Writes an owner's notes edit, which only lands while the row still carries its version. */
-    readonly writeNotes: (
-      bot: ProjectBot,
-      expectedNotesVersion: number,
-      event: Repository.NewProjectBotEvent,
+    readonly commit: (
+      patch: Repository.ProjectBotPatch,
     ) => Effect.Effect<ProjectBot, PersistenceSqlError | Repository.ProjectBotNotesConflict>;
-    /** Stores the bot's row as it is now, for when a write's outcome is uncertain. */
-    readonly refresh: (botId: ProjectBotId) => Effect.Effect<void, PersistenceSqlError>;
-    /** Stores a bot whose row and event are already written. */
-    readonly remember: (bot: ProjectBot) => Effect.Effect<void>;
     /** Call once the run's thread is stored, before the thread is launched. */
     readonly bindThread: (threadId: ThreadId, botId: ProjectBotId) => Effect.Effect<void>;
     /** Opens the run of this thread, so its turns start and count against the bot's limit. */
@@ -197,46 +191,50 @@ export const make = Effect.gen(function* () {
     return botId === undefined ? Option.none() : yield* bot(botId);
   });
 
-  const write: ProjectBotRegistry["Service"]["write"] = Effect.fn("ProjectBotRegistry.write")(
-    function* (next, event) {
-      yield* repository.upsertBot(toRecord(next), event);
-      yield* Ref.update(bots, (all) => new Map(all).set(next.botId, next));
-      yield* publishChange(next.projectId);
-    },
-  );
-
   const publishChange: ProjectBotRegistry["Service"]["publishChange"] = (projectId) =>
     PubSub.publish(changes, projectId).pipe(Effect.asVoid);
 
-  const remember: ProjectBotRegistry["Service"]["remember"] = (next) =>
+  const remember = (next: ProjectBot): Effect.Effect<void> =>
     Effect.andThen(
       Ref.update(bots, (all) => new Map(all).set(next.botId, next)),
       publishChange(next.projectId),
     );
 
-  const writeSettings: ProjectBotRegistry["Service"]["writeSettings"] = Effect.fn(
-    "ProjectBotRegistry.writeSettings",
-  )(function* (next, event) {
-    const stored = fromRecord(yield* repository.updateBotSettings(toRecord(next), event));
-    yield* remember(stored);
-    return stored;
-  });
+  const refresh = (botId: ProjectBotId): Effect.Effect<void, PersistenceSqlError> =>
+    repository
+      .getBot(botId)
+      .pipe(
+        Effect.flatMap((record) =>
+          record === undefined ? Effect.void : remember(fromRecord(record)),
+        ),
+      );
 
-  const writeNotes: ProjectBotRegistry["Service"]["writeNotes"] = Effect.fn(
-    "ProjectBotRegistry.writeNotes",
-  )(function* (next, expectedNotesVersion, event) {
-    const stored = fromRecord(
-      yield* repository.updateBotNotes(toRecord(next), expectedNotesVersion, event),
-    );
-    yield* remember(stored);
-    return stored;
-  });
+  const insert: ProjectBotRegistry["Service"]["insert"] = Effect.fn("ProjectBotRegistry.insert")(
+    function* (next, event) {
+      yield* repository.upsertBot(toRecord(next), event);
+      yield* remember(next);
+    },
+  );
 
-  const refresh: ProjectBotRegistry["Service"]["refresh"] = Effect.fn("ProjectBotRegistry.refresh")(
-    function* (botId) {
-      const record = yield* repository.getBot(botId);
-      if (record === undefined) return;
-      yield* remember(fromRecord(record));
+  const commit: ProjectBotRegistry["Service"]["commit"] = Effect.fn("ProjectBotRegistry.commit")(
+    function* (patch) {
+      return yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const stored = fromRecord(
+            yield* restore(
+              repository
+                .writeBotPatch(patch)
+                .pipe(
+                  Effect.onInterrupt(() =>
+                    refresh(patch.botId).pipe(Effect.ignoreCause({ log: true })),
+                  ),
+                ),
+            ),
+          );
+          yield* remember(stored);
+          return stored;
+        }),
+      );
     },
   );
 
@@ -261,11 +259,8 @@ export const make = Effect.gen(function* () {
     projectBots,
     botForThread,
     isBotThread,
-    write,
-    writeSettings,
-    writeNotes,
-    refresh,
-    remember,
+    insert,
+    commit,
     bindThread,
     beginRun,
     endRun,

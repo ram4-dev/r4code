@@ -6286,9 +6286,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 )
               ORDER BY provider_turn.provider_thread_id ASC, provider_turn.ordinal ASC
             `,
+            // Answers still on their way to the provider too: a restart decides where they got.
             runtimeRequests: sql<PayloadRow>`
               SELECT payload_json FROM orchestration_v2_projection_runtime_requests
-              WHERE thread_id = ${threadId} AND status = 'pending'
+              WHERE thread_id = ${threadId}
+                AND (
+                  status = 'pending'
+                  OR (status = 'resolved' AND json_extract(payload_json, '$.delivery') = 'pending')
+                )
               ORDER BY created_at ASC, runtime_request_id ASC
             `,
             // CROSS JOIN keeps empty run cohorts out of message history; the run index bounds each lookup.

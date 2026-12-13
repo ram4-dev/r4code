@@ -1512,6 +1512,20 @@ export function isQueuedProviderThreadPlaceholder(
   );
 }
 
+/**
+ * Whether a recorded answer reached the turn that asked, kept apart from the answer itself: the
+ * first valid answer wins when it is recorded, and reaching the provider can still fail after.
+ * `not_applied` means delivery was never confirmed, not that the provider surely never saw it.
+ */
+export const OrchestrationV2RuntimeRequestDelivery = Schema.Literals([
+  "pending",
+  "applied",
+  "next_turn",
+  "not_applied",
+]);
+export type OrchestrationV2RuntimeRequestDelivery =
+  typeof OrchestrationV2RuntimeRequestDelivery.Type;
+
 export const OrchestrationV2RuntimeRequest = Schema.Struct({
   id: RuntimeRequestId,
   nodeId: NodeId,
@@ -1536,6 +1550,8 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
   decision: Schema.optional(ProviderApprovalDecision),
   feedback: Schema.optional(Schema.String),
   answers: Schema.optional(ProviderUserInputAnswers),
+  /** Absent until answered, and on answers older servers recorded. */
+  delivery: Schema.optional(OrchestrationV2RuntimeRequestDelivery),
   /** The project member who answered, stamped by the server. */
   requestedByMemberId: Schema.optional(TrimmedNonEmptyString),
 });
@@ -4210,6 +4226,14 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     requestId: RuntimeRequestId,
+  }),
+  /** The provider took the answer to `requestId` into the turn, or left it for the next one. */
+  Schema.Struct({
+    type: Schema.Literal("runtime-request.delivery.confirm"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+    delivery: Schema.Literals(["applied", "next_turn", "not_applied"]),
   }),
   /** The provider did not confirm a Stop of this turn in time. */
   Schema.Struct({

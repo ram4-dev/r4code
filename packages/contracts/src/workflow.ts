@@ -371,6 +371,11 @@ export const WorkflowAnswerInput = Schema.Struct({
   name: Schema.String,
   choice: Schema.String,
   reason: Schema.optional(Schema.String),
+  /**
+   * The `askedAt` of the question being answered. With it, an answer to a question that was
+   * answered, withdrawn or asked again since is refused instead of quietly dropped.
+   */
+  askedAt: Schema.optional(Schema.String),
 });
 
 export const WorkflowRunResumeInput = Schema.Struct({ runId: Schema.String });

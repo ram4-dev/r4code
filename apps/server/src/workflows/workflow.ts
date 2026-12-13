@@ -504,12 +504,17 @@ interface WaitOptions<A, I> {
 
 /**
  * A signal's value as a question's wait receives it: with who sent it and when, as the server saw
- * them. What the value itself says of those is the sender's word and is dropped. Undefined for a
- * wait that is not a question, a value that is no answer, and a question asked before answers
- * kept who gave them, whose closed schema would refuse the stamp.
+ * them, and the asking it answers. What the value itself says of those is the sender's word and is
+ * dropped. Undefined for a wait that is not a question, a value that is no answer, and a question
+ * asked before answers kept who gave them, whose closed schema would refuse the stamp.
  */
 export const answerStamped = (
-  wait: { readonly request: boolean; readonly schemaJson: string },
+  wait: {
+    readonly request: boolean;
+    readonly schemaJson: string;
+    /** The asking, once the wait that asks has one: an answer kept for it before it opened has none. */
+    readonly openedAt?: string | undefined;
+  },
   value: Schema.Json,
   sender: WorkflowStore.SignalSender,
 ): Schema.JsonObject | undefined => {
@@ -521,6 +526,7 @@ export const answerStamped = (
     answeredBy: _by,
     answeredBySession: _session,
     answeredAt: _at,
+    askedAt: _asked,
     ...given
   } = value as Schema.JsonObject;
   return {
@@ -530,6 +536,10 @@ export const answerStamped = (
     ...(sender.answeredBySession === undefined || !wait.schemaJson.includes('"answeredBySession"')
       ? {}
       : { answeredBySession: sender.answeredBySession }),
+    // The asking is the wait's to say, and a question asked before answers kept it has no room for it.
+    ...(wait.openedAt === undefined || !wait.schemaJson.includes('"askedAt"')
+      ? {}
+      : { askedAt: wait.openedAt }),
     answeredAt: sender.answeredAt,
   };
 };
@@ -564,6 +574,9 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
     wake: ReturnType<typeof wakeOf>,
     token: DurableDeferred.Token,
   ) {
+    // A question's answers name its asking, which the wait that has just opened knows and no mail does.
+    const openedAt = question.request ? (yield* run.store.waitAt(here))?.opened_at : undefined;
+    const asking = openedAt === undefined ? question : { ...question, openedAt };
     const passed = new Set<string>();
     while (true) {
       const early = yield* run.store.mailNext(addresses, passed);
@@ -573,7 +586,7 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
       // kept that has no name, and its time is this one.
       const value =
         answerStamped(
-          question,
+          asking,
           sent,
           early.sender ?? { answeredAt: DateTime.formatIso(yield* DateTime.now) },
         ) ?? sent;

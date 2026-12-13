@@ -2640,6 +2640,7 @@ export const layerWsRpc = (
                   ...(input.reason === undefined ? {} : { reason: input.reason }),
                 },
                 answeredBy,
+                input.askedAt,
               ),
             ),
             Effect.mapError(toWorkflowRequestError),

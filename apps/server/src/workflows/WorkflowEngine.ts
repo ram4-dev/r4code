@@ -15,6 +15,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as References from "effect/References";
@@ -262,7 +263,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       Effect.flatMap(
         Effect.fnUntraced(function* (end) {
           const woke = { expired: false, value: end as Schema.Json };
-          if (yield* store.waitSignalled(wait.run_id, wait.name, woke)) yield* wake(wait, woke);
+          if ((yield* store.waitSignalled(wait.run_id, wait.name, woke)) === "claimed")
+            yield* wake(wait, woke);
         }),
       ),
       Effect.provideService(WorkflowAgents, agents),
@@ -632,7 +634,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             const without = now - (noChecksSince.get(id) ?? now);
             if (!isSettled(watch.until, standing, without)) return;
             const woke = { expired: false, value: standing };
-            if (!(yield* store.waitSignalled(wait.run_id, wait.name, woke))) return;
+            if ((yield* store.waitSignalled(wait.run_id, wait.name, woke)) !== "claimed") return;
             lookedAt.delete(id);
             noChecksSince.delete(id);
             yield* wake(wait, woke);
@@ -880,7 +882,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const sweep: Workflows["Service"]["sweep"] = Effect.gen(function* () {
     for (const wait of yield* store.waitsPastDeadline) {
       const woke = { expired: true, value: null };
-      if (yield* store.waitSignalled(wait.run_id, wait.name, woke)) yield* wake(wait, woke);
+      if ((yield* store.waitSignalled(wait.run_id, wait.name, woke, undefined, true)) === "claimed")
+        yield* wake(wait, woke);
     }
     // A claim whose wake a crash swallowed: the wake is made again. Waking twice is harmless.
     for (const wait of yield* store.waitsToWake) {
@@ -1112,7 +1115,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
    * kept that, whose closed schema would refuse them.
    */
   const answerOf = Effect.fn("WorkflowEngine.answerOf")(function* (
-    wait: { readonly request_json: string | null; readonly schema_json: string },
+    wait: Pick<WorkflowStore.WaitRow, "request_json" | "schema_json" | "opened_at">,
     value: Schema.Json,
     sender: WorkflowStore.SignalSender,
   ) {
@@ -1124,17 +1127,42 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   });
   /** `answerOf` without the words for an answer that lacks its reason, which the schema refuses too. */
   const stamped = (
-    wait: { readonly request_json: string | null; readonly schema_json: string },
+    wait: Pick<WorkflowStore.WaitRow, "request_json" | "schema_json" | "opened_at">,
     value: Schema.Json,
     sender: WorkflowStore.SignalSender,
   ) => {
     const answer = answerStamped(
-      { request: wait.request_json !== null, schemaJson: wait.schema_json },
+      {
+        request: wait.request_json !== null,
+        schemaJson: wait.schema_json,
+        openedAt: wait.opened_at,
+      },
       value,
       sender,
     );
     return answer === undefined ? undefined : { expired: false, value: answer };
   };
+  /** What a question takes from a value: its answer stamped, or the reason it is not one. */
+  const answerWoken = Effect.fn("WorkflowEngine.answerWoken")(function* (
+    wait: WorkflowStore.WaitRow,
+    value: Schema.Json,
+    sender: WorkflowStore.SignalSender,
+  ) {
+    const answered = yield* answerOf(wait, value, sender);
+    const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
+    const checked = yield* checkOutput(
+      schema,
+      answered === undefined
+        ? WorkflowStore.jsonText(value)
+        : WorkflowStore.jsonText(answered.value),
+    );
+    if (Result.isFailure(checked)) {
+      return yield* new WorkflowInputError({
+        problem: `The value does not fit what ${wait.name} waits for. ${rejectionText(checked.failure)}`,
+      });
+    }
+    return answered ?? { expired: false, value };
+  });
   const notForQueue = (name: string) =>
     new WorkflowInputError({
       problem: `${name} waits for a place in a pool, and only the pool lets it in.`,
@@ -1167,23 +1195,20 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       if (!grant && (yield* store.queuesForPlace(wait.run_id, wait.name))) {
         return yield* notForQueue(wait.name);
       }
-      const answered = yield* answerOf(wait, value, sender);
-      const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
-      const checked = yield* checkOutput(
-        schema,
-        answered === undefined ? valueJson : WorkflowStore.jsonText(answered.value),
-      );
-      if (Result.isFailure(checked)) {
-        return yield* new WorkflowInputError({
-          problem: `The value does not fit what ${wait.name} waits for. ${rejectionText(checked.failure)}`,
-        });
-      }
-      if (yield* store.waitSignalled(wait.run_id, wait.name, answered ?? woke, options.id)) {
-        yield* wake(wait, answered ?? woke);
+      const answered = yield* answerWoken(wait, value, sender);
+      const outcome = yield* store.waitSignalled(wait.run_id, wait.name, answered, options.id);
+      if (outcome === "claimed") {
+        yield* wake(wait, answered);
         return "delivered" as const;
       }
       // Refused for its id: the same signal, sent again at once, woke a wait.
       if (yield* store.signalSeen(options.id)) return "already_delivered" as const;
+      // Its deadline passed: the wait is no longer open, and the value is not kept for a next one.
+      if (outcome === "expired") {
+        return yield* new WorkflowInputError({
+          problem: "This wait is no longer open: its deadline passed.",
+        });
+      }
     }
     const ttl = Duration.fromInputUnsafe(options.ttl ?? DEFAULT_SIGNAL_TTL);
     const now = yield* DateTime.now;
@@ -1233,17 +1258,141 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       return yield* signalWait(address, value, options);
     },
   );
+  /** An answer as its sender gave it: without the stamps the server adds and the two that name it. */
+  const unstamped = (value: Schema.Json) => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+    const {
+      answeredBy: _by,
+      answeredBySession: session,
+      answeredAt: _at,
+      askedAt,
+      ...given
+    } = value as Schema.JsonObject;
+    return { given, session, askedAt };
+  };
+  // Keys in one order, so an answer a client serialized differently still digests alike.
+  const ordered = (value: unknown): unknown =>
+    Array.isArray(value)
+      ? value.map(ordered)
+      : typeof value !== "object" || value === null
+        ? value
+        : Object.fromEntries(
+            Object.entries(value)
+              .toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+              .map(([key, each]) => [key, ordered(each)]),
+          );
+  /** What an answer's sender gave, as text with its keys in one order. */
+  const contentText = (value: Schema.Json) => {
+    const sent = unstamped(value);
+    return sent === undefined ? undefined : JSON.stringify(ordered(sent.given));
+  };
+  /** A digest of that text, kept in place of the answer itself. */
+  const contentSha = Effect.fnUntraced(function* (value: Schema.Json) {
+    const text = contentText(value);
+    return text === undefined
+      ? undefined
+      : yield* digest.digestHex(Digest.sha256, new TextEncoder().encode(text));
+  });
+  /**
+   * A session's retry of the answer that won, after its reply was lost, is not a rival answer: it
+   * has to be the same asking, from the same session, answered the same way.
+   */
+  const answeredAlready = Effect.fnUntraced(function* (
+    runId: string,
+    name: string,
+    value: Schema.Json,
+    sessionId: string | undefined,
+    askedAt: string,
+  ) {
+    if (sessionId === undefined) return false;
+    // What the winning claim kept: the wait may be gone and its step cut down to a preview.
+    const receipt = yield* store.answerReceipt(runId, name, askedAt);
+    if (receipt !== undefined) {
+      return receipt.session === sessionId && receipt.contentSha === (yield* contentSha(value));
+    }
+    const claimed = (yield* store.waitsClaimed(runId)).find((wait) => wait.name === name);
+    const kept =
+      claimed?.woke_json == null
+        ? (yield* store.steps(runId)).find((step) => step.name === name)?.result_json
+        : WorkflowStore.jsonText(
+            (WorkflowStore.jsonValue(claimed.woke_json) as { readonly value?: Schema.Json })
+              .value ?? null,
+          );
+    if (kept == null) return false;
+    const sent = unstamped(value);
+    const answered = unstamped(WorkflowStore.jsonValue(kept));
+    return (
+      sent !== undefined &&
+      answered !== undefined &&
+      answered.session === sessionId &&
+      answered.askedAt === askedAt &&
+      Equal.equals(sent.given, answered.given)
+    );
+  });
   const answer: Workflows["Service"]["answer"] = Effect.fn("Workflows.answer")(
-    function* (runId, name, value, answeredBy) {
+    function* (runId, name, value, answeredBy, askedAt) {
       const wait = yield* store.waitAt({ runId, wait: name });
-      // Answered already, or never asked: kept, it would answer whatever asks there next.
-      if (wait === undefined || wait.request_json === null) return;
-      // Named by this asking of the question, so every answer to it is one signal.
-      yield* signal({ runId, wait: name }, value, {
-        id: `answer:${wait.token}`,
-        ...(answeredBy === undefined
-          ? {}
-          : { answeredBy: answeredBy.label, answeredBySession: answeredBy.sessionId }),
+      const open = wait !== undefined && wait.request_json !== null;
+      // An older client names no asking: its answer is the signal it always was.
+      if (askedAt === undefined) {
+        // Answered already, or never asked: kept, it would answer whatever asks there next.
+        if (!open) return;
+        // Named by this asking of the question, so every answer to it is one signal.
+        yield* signal({ runId, wait: name }, value, {
+          id: `answer:${wait.token}`,
+          ...(answeredBy === undefined
+            ? {}
+            : { answeredBy: answeredBy.label, answeredBySession: answeredBy.sessionId }),
+        });
+        return;
+      }
+      if (open && wait.opened_at !== askedAt) {
+        return yield* new WorkflowInputError({
+          problem: "This question was asked again. Answer the current one.",
+        });
+      }
+      // Claimed against this asking itself, competing with the sweep and a withdrawal for the one
+      // transition, and never kept in the mailbox: a wait they took first refuses the answer.
+      if (open) {
+        const arrived: WorkflowStore.SignalSender = {
+          answeredBy: answeredBy?.label,
+          answeredBySession: answeredBy?.sessionId,
+          answeredAt: DateTime.formatIso(yield* DateTime.now),
+        };
+        const woke = yield* answerWoken(wait, value, arrived);
+        const sha = yield* contentSha(value);
+        const outcome = yield* store.waitSignalled(
+          wait.run_id,
+          wait.name,
+          woke,
+          `answer:${wait.token}`,
+          undefined,
+          sha === undefined
+            ? undefined
+            : { askedAt, session: answeredBy?.sessionId, contentSha: sha },
+        );
+        if (outcome === "claimed") {
+          yield* wake(wait, woke);
+          return;
+        }
+        if (outcome === "expired") {
+          if (yield* answeredAlready(runId, name, value, answeredBy?.sessionId, askedAt)) return;
+          return yield* new WorkflowInputError({
+            problem: "This wait is no longer open: its deadline passed.",
+          });
+        }
+      }
+      // The answer that won, sent again after its reply was lost, is not a rival answer.
+      if (yield* answeredAlready(runId, name, value, answeredBy?.sessionId, askedAt)) return;
+      const claimed = (yield* store.waitsClaimed(runId)).find((it) => it.name === name);
+      // An expired or withdrawn wake is not somebody else's answer.
+      const expired =
+        claimed?.woke_json == null ||
+        (WorkflowStore.jsonValue(claimed.woke_json) as { readonly expired: boolean }).expired;
+      return yield* new WorkflowInputError({
+        problem: expired
+          ? "This question is no longer open: it was answered, withdrawn or timed out."
+          : "This question is no longer open: someone answered it first.",
       });
     },
   );
@@ -1258,7 +1407,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         value: null,
         withdrawn: { by: options.by, reason: options.reason ?? null },
       };
-      if (!(yield* store.waitSignalled(runId, name, woke))) return "not_open" as const;
+      if ((yield* store.waitSignalled(runId, name, woke)) !== "claimed") return "not_open" as const;
       yield* wake(wait, woke);
       return "withdrawn" as const;
     },
@@ -1274,7 +1423,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // A wait this value does not fit was not waiting for it; the others are still woken.
       if (Result.isFailure(yield* checkOutput(schema, valueJson))) continue;
       const woke = { expired: false, value };
-      if (!(yield* store.waitSignalled(wait.run_id, wait.name, woke))) continue;
+      if ((yield* store.waitSignalled(wait.run_id, wait.name, woke)) !== "claimed") continue;
       yield* wake(wait, woke);
       woken++;
     }

@@ -40,6 +40,16 @@ export interface SignalSender {
   readonly answeredAt: string;
 }
 
+/**
+ * What a question keeps of the answer that won it, so a retry is acknowledged without the wait or
+ * the step: which asking it answered, who answered, and a digest of what they sent.
+ */
+export interface AnswerReceipt {
+  readonly askedAt: string;
+  readonly session: string | undefined;
+  readonly contentSha: string;
+}
+
 /** The run that invoked another, and the wait in it that hears how the other ended. */
 export interface RunParent {
   readonly runId: string;
@@ -331,17 +341,28 @@ export class WorkflowStore extends Context.Service<
     readonly waitClosed: (runId: string, name: string) => Effect.Effect<void>;
     /** The wait takes signals again, under a fresh wake: what woke it was not for it. */
     readonly waitReopened: (runId: string, name: string, token: string) => Effect.Effect<void>;
-    /** Takes the wait for one signal. False when another signal already has it. */
     /**
-     * Claims an open wait for one wake and keeps what it is woken with. False when something else
-     * already claimed it. A signal's id is recorded with the claim, so a retry never claims twice.
+     * Claims an open wait for one wake and keeps what it is woken with: `claimed` took it, `taken`
+     * another signal has it, `expired` its deadline passed. Only `expiry`, the deadline ending the
+     * wait, may claim one past it. A signal's id is recorded with the claim, so a retry never
+     * claims twice, and a receipt is written with it, in the same transaction.
      */
     readonly waitSignalled: (
       runId: string,
       name: string,
       woke: Schema.Json,
       signalId?: string,
-    ) => Effect.Effect<boolean>;
+      expiry?: boolean,
+      receipt?: AnswerReceipt,
+    ) => Effect.Effect<"claimed" | "taken" | "expired">;
+    /** The receipt of the answer that won the asking `askedAt`, if its claim kept one. */
+    readonly answerReceipt: (
+      runId: string,
+      name: string,
+      askedAt: string,
+    ) => Effect.Effect<
+      { readonly session: string | null; readonly contentSha: string } | undefined
+    >;
     /** Waits claimed a while ago whose runs are still not past them: their wake is redone. */
     readonly waitsToWake: Effect.Effect<ReadonlyArray<WaitRow>>;
     /** The run's waits that were claimed and are still open, whose wakes a resume sends. */
@@ -1163,15 +1184,26 @@ export const make = Effect.gen(function* () {
       );
     }),
     waitSignalled: Effect.fn("WorkflowStore.waitSignalled")(
-      function* (runId, name, woke, signalId) {
+      function* (runId, name, woke, signalId, expiry, receipt) {
         const at = yield* now;
         const taken = yield* sql`
           UPDATE workflow_waits SET signalled_at = ${at}, woke_json = ${jsonText(woke)}
           WHERE run_id = ${runId} AND name = ${name} AND signalled_at IS NULL
+            AND (${expiry === true ? 1 : 0} = 1 OR deadline IS NULL OR deadline > ${at})
           RETURNING name
         `;
-        if (taken.length > 0 && signalId !== undefined) {
-          const receipt = yield* sql`
+        if (taken.length === 0) {
+          const [wait] = yield* sql<{ readonly deadline: string | null }>`
+            SELECT deadline FROM workflow_waits
+            WHERE run_id = ${runId} AND name = ${name} AND signalled_at IS NULL
+          `;
+          // A wait past its deadline is no longer open, and nothing but its expiry may take it.
+          return wait !== undefined && wait.deadline !== null && wait.deadline <= at
+            ? ("expired" as const)
+            : ("taken" as const);
+        }
+        if (signalId !== undefined) {
+          const kept = yield* sql`
             INSERT INTO workflow_signals (signal_id, kept_until)
             VALUES (${signalId}, MAX(${yield* idsKeptUntil}, COALESCE(
               (SELECT expires_at FROM workflow_mail WHERE signal_id = ${signalId}), ''
@@ -1180,24 +1212,38 @@ export const make = Effect.gen(function* () {
             RETURNING signal_id
           `;
           // The id already woke a wait, so this one is not claimed: the transaction undoes it.
-          if (receipt.length === 0) return yield* Effect.fail("seen" as const);
+          if (kept.length === 0) return yield* Effect.fail("seen" as const);
         }
-        return taken.length > 0;
+        // Kept with the claim, so an answer's retry needs neither the wait nor the step's preview.
+        if (receipt !== undefined) {
+          yield* sql`
+            INSERT INTO workflow_answer_receipts (
+              run_id, name, asked_at, session, content_sha, answered_at
+            ) VALUES (
+              ${runId}, ${name}, ${receipt.askedAt}, ${receipt.session ?? null},
+              ${receipt.contentSha}, ${at}
+            )
+            ON CONFLICT (run_id, name, asked_at) DO NOTHING
+          `;
+        }
+        return "claimed" as const;
       },
       (effect, runId, name, woke) =>
         sql.withTransaction(effect).pipe(
           Effect.catchIf(
             (error) => error === "seen",
-            () => Effect.succeed(false),
+            () => Effect.succeed("taken" as const),
           ),
           Effect.orDie,
           Effect.tap((taken) =>
-            taken
+            taken === "claimed"
               ? Effect.flatMap(now, (at) => questionClaimed(runId, name, woke, at))
               : Effect.void,
           ),
           // A paused run is not woken, so nothing else would tell a watcher the wait is taken.
-          Effect.tap((taken) => (taken ? PubSub.publish(changes, runId) : Effect.void)),
+          Effect.tap((taken) =>
+            taken === "claimed" ? PubSub.publish(changes, runId) : Effect.void,
+          ),
         ),
     ),
     waitsToWake: Effect.gen(function* () {
@@ -1214,6 +1260,15 @@ export const make = Effect.gen(function* () {
       return yield* sql<WaitRow>`
         SELECT ${waitColumns} FROM workflow_waits WHERE run_id = ${runId} AND woke_json IS NOT NULL
       `.pipe(Effect.orDie);
+    }),
+    answerReceipt: Effect.fn("WorkflowStore.answerReceipt")(function* (runId, name, askedAt) {
+      const [kept] = yield* sql<{ readonly session: string | null; readonly content_sha: string }>`
+        SELECT session, content_sha FROM workflow_answer_receipts
+        WHERE run_id = ${runId} AND name = ${name} AND asked_at = ${askedAt}
+      `.pipe(Effect.orDie);
+      return kept === undefined
+        ? undefined
+        : { session: kept.session, contentSha: kept.content_sha };
     }),
     mailDeliver: Effect.fn("WorkflowStore.mailDeliver")(function* (signalId, runId, name, woke) {
       let at = "";

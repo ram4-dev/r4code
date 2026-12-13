@@ -1,4 +1,5 @@
 import type {
+  OrchestrationV2RuntimeRequestDelivery,
   EnvironmentId,
   ScopedThreadRef,
   ThreadId,
@@ -489,6 +490,21 @@ export function makeThreadRequestsResolvedAnnouncer(
       unansweredRequestIds,
     });
   };
+}
+
+/** Where each answered request's answer got to, for the requests that record it. */
+export function answerDeliveriesByRequest(
+  runtimeRequests: ReadonlyArray<
+    Pick<OrchestrationV2ThreadProjection["runtimeRequests"][number], "id" | "status" | "delivery">
+  >,
+): ReadonlyMap<RuntimeRequestId, OrchestrationV2RuntimeRequestDelivery> {
+  return new Map(
+    runtimeRequests.flatMap((request) =>
+      request.status === "resolved" && request.delivery !== undefined
+        ? [[request.id, request.delivery] as const]
+        : [],
+    ),
+  );
 }
 
 export function derivePendingThreadRequests(

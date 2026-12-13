@@ -1270,6 +1270,29 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     } = value as Schema.JsonObject;
     return { given, session, askedAt };
   };
+  // Keys in one order, so an answer a client serialized differently still digests alike.
+  const ordered = (value: unknown): unknown =>
+    Array.isArray(value)
+      ? value.map(ordered)
+      : typeof value !== "object" || value === null
+        ? value
+        : Object.fromEntries(
+            Object.entries(value)
+              .toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+              .map(([key, each]) => [key, ordered(each)]),
+          );
+  /** What an answer's sender gave, as text with its keys in one order. */
+  const contentText = (value: Schema.Json) => {
+    const sent = unstamped(value);
+    return sent === undefined ? undefined : JSON.stringify(ordered(sent.given));
+  };
+  /** A digest of that text, kept in place of the answer itself. */
+  const contentSha = Effect.fnUntraced(function* (value: Schema.Json) {
+    const text = contentText(value);
+    return text === undefined
+      ? undefined
+      : yield* digest.digestHex(Digest.sha256, new TextEncoder().encode(text));
+  });
   /**
    * A session's retry of the answer that won, after its reply was lost, is not a rival answer: it
    * has to be the same asking, from the same session, answered the same way.
@@ -1282,6 +1305,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     askedAt: string,
   ) {
     if (sessionId === undefined) return false;
+    // What the winning claim kept: the wait may be gone and its step cut down to a preview.
+    const receipt = yield* store.answerReceipt(runId, name, askedAt);
+    if (receipt !== undefined) {
+      return receipt.session === sessionId && receipt.contentSha === (yield* contentSha(value));
+    }
     const claimed = (yield* store.waitsClaimed(runId)).find((wait) => wait.name === name);
     const kept =
       claimed?.woke_json == null
@@ -1332,11 +1360,16 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           answeredAt: DateTime.formatIso(yield* DateTime.now),
         };
         const woke = yield* answerWoken(wait, value, arrived);
+        const sha = yield* contentSha(value);
         const outcome = yield* store.waitSignalled(
           wait.run_id,
           wait.name,
           woke,
           `answer:${wait.token}`,
+          undefined,
+          sha === undefined
+            ? undefined
+            : { askedAt, session: answeredBy?.sessionId, contentSha: sha },
         );
         if (outcome === "claimed") {
           yield* wake(wait, woke);

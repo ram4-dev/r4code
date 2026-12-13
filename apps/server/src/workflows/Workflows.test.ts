@@ -49,6 +49,7 @@ import WorkflowRunSubjectMigration from "../persistence/Migrations/119_WorkflowR
 import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_WorkflowOpenedRunReceipts.ts";
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
+import WorkflowAnswerReceiptsMigration from "../persistence/Migrations/135_WorkflowAnswerReceipts.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import {
   Issue,
@@ -1068,6 +1069,7 @@ const harness = Effect.fnUntraced(function* (
       Effect.andThen(WorkflowOpenedRunReceiptsMigration),
       Effect.andThen(WorkflowRunTagIndexMigration),
       Effect.andThen(WorkflowRunResultPreviewsMigration),
+      Effect.andThen(WorkflowAnswerReceiptsMigration),
     ),
     database,
   );
@@ -3119,14 +3121,16 @@ const claimingBehind = (reached: Deferred.Deferred<void>, claimed: Deferred.Defe
     Effect.map(WorkflowStore.make, (real) =>
       WorkflowStore.WorkflowStore.of({
         ...real,
-        waitSignalled: (runId, name, woke, signalId, expiry) =>
+        waitSignalled: (runId, name, woke, signalId, expiry, receipt) =>
           signalId === undefined
-            ? Effect.tap(real.waitSignalled(runId, name, woke, signalId, expiry), (outcome) =>
-                outcome === "claimed" ? Deferred.succeed(claimed, undefined) : Effect.void,
+            ? Effect.tap(
+                real.waitSignalled(runId, name, woke, signalId, expiry, receipt),
+                (outcome) =>
+                  outcome === "claimed" ? Deferred.succeed(claimed, undefined) : Effect.void,
               )
             : Effect.andThen(
                 Effect.andThen(Deferred.succeed(reached, undefined), Deferred.await(claimed)),
-                real.waitSignalled(runId, name, woke, signalId, expiry),
+                real.waitSignalled(runId, name, woke, signalId, expiry, receipt),
               ),
       }),
     ),
@@ -3226,6 +3230,73 @@ it.effect("an answer a withdrawal took first fails, and the run ends unanswered"
         assert.deepStrictEqual(asked?.result, { withdrawn: { by: "t3 CLI", reason: null } });
       }).pipe(Effect.ensuring(clock.open)),
       [expiring],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+/**
+ * A store whose close of a wait runs and then stops, before the step that waited is written: the
+ * window in which the wait is gone and the step still says nothing of the answer.
+ */
+const closingBehind = (reached: Deferred.Deferred<void>, released: Deferred.Deferred<void>) =>
+  Layer.effect(
+    WorkflowStore.WorkflowStore,
+    Effect.map(WorkflowStore.make, (real) =>
+      WorkflowStore.WorkflowStore.of({
+        ...real,
+        waitClosed: (runId, name) =>
+          Effect.andThen(
+            Effect.andThen(real.waitClosed(runId, name), Deferred.succeed(reached, undefined)),
+            Deferred.await(released),
+          ),
+      }),
+    ),
+  );
+
+it.effect("an answer is acknowledged while its question closes, before the step keeps it", () =>
+  Effect.gen(function* () {
+    const reached = yield* Deferred.make<void>();
+    const released = yield* Deferred.make<void>();
+    const { boot, database } = yield* harness(closingBehind(reached, released));
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("described", {}, { idempotencyKey: "closing" });
+        yield* workflows.waitFor(runId, status("waiting"));
+        const askedAt = (yield* workflows.questions).find((it) => it.runId === runId)!.askedAt;
+        const laptop = { label: "Laptop", sessionId: "session-laptop" };
+        yield* workflows.answer(runId, "wanted", { choice: "Yes" }, laptop, askedAt);
+        // The wait is closed and its step not written yet, so neither could say what won.
+        yield* Deferred.await(reached);
+        const sql = yield* Effect.provide(SqlClient.SqlClient, database);
+        assert.deepStrictEqual(
+          yield* sql`SELECT name FROM workflow_waits WHERE run_id = ${runId} AND name = 'wanted'`,
+          [],
+        );
+        // Its reply lost, the winner sends the same answer again: that is not a rival answer.
+        yield* workflows.answer(runId, "wanted", { choice: "Yes" }, laptop, askedAt);
+        const different = yield* workflows
+          .answer(runId, "wanted", { choice: "Later" }, laptop, askedAt)
+          .pipe(
+            Effect.match({
+              onFailure: (error) => error.message,
+              onSuccess: () => "the answer was taken",
+            }),
+          );
+        assert.include(different, "no longer open");
+        yield* Deferred.succeed(released, undefined);
+        const done = yield* workflows.waitFor(runId, status("completed"));
+        assert.equal((done.result as { readonly choice: string }).choice, "Yes");
+        // One receipt, kept with the claim, and nothing of the answer left in the mailbox.
+        const receipts = yield* sql<{ readonly n: number | bigint }>`
+          SELECT COUNT(*) AS n FROM workflow_answer_receipts
+        `;
+        assert.equal(Number(receipts[0]?.n ?? 0), 1);
+        const kept = yield* sql<{ readonly n: number | bigint }>`
+          SELECT COUNT(*) AS n FROM workflow_mail
+        `;
+        assert.equal(Number(kept[0]?.n ?? 0), 0);
+      }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
@@ -3339,6 +3410,68 @@ it.effect(
               }),
             );
           assert.include(otherAsking, "no longer open");
+        }),
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "a retry of an answer is acknowledged after the run ends, though its step kept only a preview",
+  () =>
+    Effect.gen(function* () {
+      const { boot, database } = yield* harness();
+      const answer = { choice: "No", reason: "x".repeat(8_001) };
+      const laptop = { label: "Laptop", sessionId: "session-laptop" };
+      const phone = { label: "Phone", sessionId: "session-phone" };
+      const began = yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* workflows.start("described", {}, { idempotencyKey: "long" });
+          yield* workflows.waitFor(runId, status("waiting"));
+          const askedAt = (yield* workflows.questions).find((it) => it.runId === runId)!.askedAt;
+          yield* workflows.answer(runId, "wanted", answer, laptop, askedAt);
+          const done = yield* workflows.waitFor(runId, status("completed"));
+          assert.equal((done.result as { readonly reason: string }).reason, answer.reason);
+          return { runId, askedAt };
+        }),
+      );
+      // The server restarts over the same file: the wait is long gone and the step kept a preview.
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const sql = yield* Effect.provide(SqlClient.SqlClient, database);
+          const [step] = yield* sql<{ readonly result_json: string | null }>`
+            SELECT result_json FROM workflow_steps
+            WHERE run_id = ${began.runId} AND name = 'wanted'
+          `;
+          // Cut short with its ellipsis: the step kept a preview, not the answer.
+          assert.include(step?.result_json ?? "", "…");
+          assert.notInclude(step?.result_json ?? "", answer.reason);
+          const refused = (value: Schema.Json, by: typeof laptop, at: string) =>
+            workflows.answer(began.runId, "wanted", value, by, at).pipe(
+              Effect.match({
+                onFailure: (error) => error.message,
+                onSuccess: () => "the answer was taken",
+              }),
+            );
+          // The sender's lost reply, sent again after the restart, is still the same answer, even
+          // with its keys in another order.
+          yield* workflows.answer(began.runId, "wanted", answer, laptop, began.askedAt);
+          yield* workflows.answer(
+            began.runId,
+            "wanted",
+            { reason: answer.reason, choice: answer.choice },
+            laptop,
+            began.askedAt,
+          );
+          // Another reason, choice, session or asking is not.
+          const attempts = yield* Effect.all([
+            refused({ ...answer, reason: "y".repeat(8_001) }, laptop, began.askedAt),
+            refused({ choice: "Yes" }, laptop, began.askedAt),
+            refused(answer, phone, began.askedAt),
+            refused(answer, laptop, "2000-01-01T00:00:00.000Z"),
+          ]);
+          for (const attempt of attempts) assert.include(attempt, "no longer open");
         }),
       );
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),

@@ -2,17 +2,23 @@ import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
+  BOARD_OWNER_PARTICIPANT_ID,
   boardBotParticipantId,
   boardMemberParticipantId,
   boardThreadParticipantId,
   type BoardPostInput,
+  type ProjectBot,
+  ProjectBotId,
   type ProjectBotCreateInput,
+  type ProjectBotEventKind,
+  ProjectBotRunId,
   type ProjectBotsSnapshot,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -149,6 +155,9 @@ const layerWith = (
   );
 
 const layer = layerWith(Repository.layer);
+
+/** The repository alone, so rows can be written before the registry is built. */
+const layerRepository = Repository.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
 
 /** The repository whose patch write commits, then blocks until the test interrupts the fiber. */
 const blockedPatches = (committed: Deferred.Deferred<void>, release: Deferred.Deferred<void>) =>
@@ -384,6 +393,95 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         yield* ProjectBotRegistry.botStartRefusal(registry, threadId, projectA, true),
       ).toBeUndefined();
     }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("a run the database still has running keeps its window open", () =>
+    Effect.gen(function* () {
+      const repository = yield* Repository.ProjectBotRepository;
+      const at = "2026-12-09T00:00:00.000Z";
+      const bot: ProjectBot = {
+        ...botInput(),
+        botId: ProjectBotId.make("bot-seeded"),
+        notes: "",
+        notesVersion: 0,
+        status: "active",
+        createdAt: DateTime.makeUnsafe(at),
+        updatedAt: DateTime.makeUnsafe(at),
+      };
+      const event = (
+        kind: ProjectBotEventKind,
+        runId: ProjectBotRunId | null = null,
+      ): Repository.NewProjectBotEvent => ({
+        botId: bot.botId,
+        botName: bot.name,
+        projectId: projectA,
+        kind,
+        actor: BOARD_OWNER_PARTICIPANT_ID,
+        actorName: "Owner",
+        runId,
+        detail: null,
+        at,
+      });
+      yield* repository.upsertBot(
+        {
+          botId: bot.botId,
+          projectId: bot.projectId,
+          name: bot.name,
+          settingsJson: ProjectBotRegistry.settingsJsonOf(bot),
+          notes: bot.notes,
+          notesVersion: bot.notesVersion,
+          status: bot.status,
+          createdAt: at,
+          updatedAt: at,
+        },
+        event("created"),
+      );
+      const threadId = ThreadId.make("thread:seeded-run");
+      const runId = ProjectBotRunId.make("bot-run:seeded");
+      yield* repository.insertRun(
+        {
+          runId,
+          botId: bot.botId,
+          projectId: projectA,
+          postId: null,
+          invokedBy: BOARD_OWNER_PARTICIPANT_ID,
+          invokedByName: "Owner",
+          requestedByMemberId: null,
+          hop: 0,
+          prompt: "Review the diff.",
+          createdBy: "user",
+          queuedAt: at,
+        },
+        event("invoked", runId),
+      );
+      yield* repository.transitionRun({
+        runId,
+        from: "queued",
+        to: "running",
+        threadId,
+        notesVersion: bot.notesVersion,
+        startedAt: at,
+        event: event("run_started", runId),
+      });
+
+      // Built from the rows: no beginRun opened this run's window.
+      const open = yield* ProjectBotRegistry.make;
+      expect(
+        yield* ProjectBotRegistry.botStartRefusal(Option.some(open), threadId, projectA, false),
+      ).toBeUndefined();
+
+      yield* repository.transitionRun({
+        runId,
+        from: "running",
+        to: "completed",
+        endedAt: at,
+        event: event("run_ended", runId),
+      });
+      const settled = yield* ProjectBotRegistry.make;
+      expect(
+        yield* ProjectBotRegistry.botStartRefusal(Option.some(settled), threadId, projectA, false),
+      ).toBe("The bot runs only the mentions it was woken by.");
+    }).pipe(Effect.provide(layerRepository)),
   );
 
   it.effect(

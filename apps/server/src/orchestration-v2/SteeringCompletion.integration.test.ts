@@ -3049,6 +3049,146 @@ it.effect("a paused bot finishes the run it started but starts no later turn in 
   }),
 );
 
+it.effect("a paused bot starts the turn a restart continues", () =>
+  Effect.gen(function* () {
+    const { started, layer } = yield* nextTurnSelectionHarness("bot-restart-paused");
+    const threadId = ThreadId.make("thread:bot-restart-paused");
+    const projectId = ProjectId.make("project:bot-restart-paused");
+    const pausedBot = { botId: "bot1", name: "Review Bot", status: "paused" } as ProjectBot;
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create"),
+        threadId,
+        projectId,
+        title: "Bot run",
+        modelSelection: runSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "server",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("bot-start"),
+        threadId,
+        messageId: MessageId.make("message:bot-start"),
+        text: "Review the diff.",
+        attachments: [],
+        modelSelection: runSelection,
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "server",
+      });
+      yield* worker.drain();
+      assert.equal(started.length, 1);
+      const before = yield* orchestrator.getThreadProjection(threadId);
+      const source = before.runs[0]!;
+      const now = yield* DateTime.now;
+      // Restart recovery cancels the run it cut, then continues it in a new one.
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make(`restart:${source.id}`),
+            type: "run.updated",
+            threadId,
+            runId: source.id,
+            occurredAt: now,
+            payload: { ...source, status: "cancelled" as const, completedAt: now },
+          },
+          ...before.providerTurns.map((turn) => ({
+            id: EventId.make(`restart:${turn.id}`),
+            type: "provider-turn.updated" as const,
+            threadId,
+            occurredAt: now,
+            payload: { ...turn, status: "cancelled" as const, completedAt: now },
+          })),
+        ],
+      });
+
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("bot-continuation"),
+        threadId,
+        messageId: MessageId.make("message:bot-continuation"),
+        text: "Continue where you left off.",
+        attachments: [],
+        modelSelection: runSelection,
+        dispatchMode: { type: "start_immediately" },
+        restartContinuationOfRunId: source.id,
+        createdBy: "system",
+        creationSource: "server",
+      });
+      yield* worker.drain();
+      assert.equal(started.length, 2);
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+          (run) => run.restartContinuationOfRunId === source.id,
+        )?.status,
+        "running",
+      );
+      yield* orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("bot-stop"),
+        threadId,
+        runId: started[1]!.runId,
+      });
+      yield* worker.drain();
+
+      // A later turn in the same thread carries no marker, so the pause still refuses it.
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("bot-follow-up"),
+        threadId,
+        messageId: MessageId.make("message:bot-follow-up"),
+        text: "And the tests?",
+        attachments: [],
+        modelSelection: runSelection,
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain();
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(started.length, 2);
+      assert.deepEqual(
+        after.runs.toSorted((left, right) => left.ordinal - right.ordinal).map((run) => run.status),
+        ["cancelled", "interrupted", "cancelled"],
+      );
+      assert.equal(
+        after.runs.find((run) => run.restartContinuationOfRunId === source.id)?.status,
+        "interrupted",
+      );
+      const refusal = after.turnItems.find(
+        (item) => item.type === "error" && item.failure.message === "The bot Review Bot is paused.",
+      );
+      assert.equal(refusal?.title, "Turn not started");
+    }).pipe(
+      Effect.provide(
+        layer.pipe(
+          Layer.provide(
+            Layer.mock(ProjectBotRegistry)({
+              botForThread: (id) =>
+                Effect.succeed(
+                  id === threadId ? Option.some({ ...pausedBot, projectId }) : Option.none(),
+                ),
+              isBotThread: (id) => Effect.succeed(id === threadId),
+              isRunOpen: () => Effect.succeed(true),
+              beginRun: () => Effect.void,
+              endRun: () => Effect.void,
+            }),
+          ),
+        ),
+      ),
+    );
+  }),
+);
+
 it.effect("an active bot starts no later turn in its thread once the run ends", () =>
   Effect.gen(function* () {
     const { started, layer } = yield* nextTurnSelectionHarness("bot-start-active");

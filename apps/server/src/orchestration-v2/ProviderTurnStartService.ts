@@ -885,12 +885,16 @@ export const layer: Layer.Layer<
           memberId,
           projection.thread.projectId,
         );
+      // A restart continuation belongs to the turn already admitted; only later turns are new.
+      const admitsPausedBot =
+        run.restartContinuationOfRunId !== undefined ||
+        projection.runs.every((other) => other.ordinal >= run.ordinal);
       const botRefusal = () =>
         botStartRefusal(
           botRegistry,
           projection.thread.id,
           projection.thread.projectId,
-          projection.runs.every((other) => other.ordinal >= run.ordinal),
+          admitsPausedBot,
         );
       const startRefusal = Effect.fn("ProviderTurnStartService.startRefusal")(function* () {
         if (

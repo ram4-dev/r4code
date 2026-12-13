@@ -144,6 +144,8 @@ export class ProjectBotRepository extends Context.Service<
       ReadonlyArray<{ readonly threadId: ThreadId; readonly botId: ProjectBotId }>,
       PersistenceSqlError
     >;
+    /** The threads of runs still running, whose turn window is still open. */
+    readonly openRunThreads: () => Effect.Effect<ReadonlyArray<ThreadId>, PersistenceSqlError>;
     /**
      * Moves a run on only from the status it is expected in, with its event, and reports whether
      * it moved; a run another path already settled stays as it is.
@@ -434,6 +436,15 @@ export const make = Effect.gen(function* () {
       Effect.mapError(failed("runThreads")),
     );
 
+  const openRunThreads: ProjectBotRepository["Service"]["openRunThreads"] = () =>
+    sql<{ readonly thread_id: string }>`
+      SELECT thread_id FROM project_bot_runs
+      WHERE status = 'running' AND thread_id IS NOT NULL
+    `.pipe(
+      Effect.map((rows) => rows.map((row) => row.thread_id as ThreadId)),
+      Effect.mapError(failed("openRunThreads")),
+    );
+
   const transitionRun: ProjectBotRepository["Service"]["transitionRun"] = (input) =>
     sql
       .withTransaction(
@@ -497,6 +508,7 @@ export const make = Effect.gen(function* () {
     runForThread,
     runsWithStatus,
     runThreads,
+    openRunThreads,
     transitionRun,
     writeRunNotes,
     appendEvent,

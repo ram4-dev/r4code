@@ -119,14 +119,15 @@ export class ProjectBotRegistry extends Context.Service<
 
 /**
  * Why a turn in a bot's thread may not start now, or undefined when it may. A thread no bot owns
- * is never refused here. The bot started its run's first turn while active, so a pause lets that
- * turn finish and refuses only later ones. Turns belong to a run only while it is open.
+ * is never refused here. The bot started its run's first turn, or continues it after a restart,
+ * while active, so a pause lets that turn finish and refuses only later ones. Turns belong to a
+ * run only while it is open.
  */
 export const botStartRefusal = Effect.fnUntraced(function* (
   registry: Option.Option<ProjectBotRegistry["Service"]>,
   threadId: ThreadId,
   projectId: ProjectId,
-  isRunsFirstTurn: boolean,
+  admitsPausedBot: boolean,
 ) {
   if (Option.isNone(registry)) return undefined;
   const bot = yield* registry.value.botForThread(threadId);
@@ -138,7 +139,7 @@ export const botStartRefusal = Effect.fnUntraced(function* (
   if (bot.value.projectId !== projectId) {
     return `The bot ${bot.value.name} only runs in its own project.`;
   }
-  if (bot.value.status === "paused" && !isRunsFirstTurn) {
+  if (bot.value.status === "paused" && !admitsPausedBot) {
     return `The bot ${bot.value.name} is paused.`;
   }
   if (bot.value.status === "archived") return `The bot ${bot.value.name} is archived.`;
@@ -167,13 +168,14 @@ export const make = Effect.gen(function* () {
   const repository = yield* Repository.ProjectBotRepository;
   const records = yield* repository.listBots().pipe(Effect.orDie);
   const runThreads = yield* repository.runThreads().pipe(Effect.orDie);
+  const openRunThreads = yield* repository.openRunThreads().pipe(Effect.orDie);
   const bots = yield* Ref.make<ReadonlyMap<ProjectBotId, ProjectBot>>(
     new Map(records.map((record) => [record.botId, fromRecord(record)])),
   );
   const threads = yield* Ref.make<ReadonlyMap<ThreadId, ProjectBotId>>(
     new Map(runThreads.map((entry) => [entry.threadId, entry.botId])),
   );
-  const openRuns = yield* Ref.make<ReadonlySet<ThreadId>>(new Set());
+  const openRuns = yield* Ref.make<ReadonlySet<ThreadId>>(new Set(openRunThreads));
   const changes = yield* PubSub.unbounded<ProjectId>();
 
   const bot: ProjectBotRegistry["Service"]["bot"] = (botId) =>

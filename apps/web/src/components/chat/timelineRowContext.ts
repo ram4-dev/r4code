@@ -2,6 +2,7 @@ import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import type { ThreadRunSummary } from "@t3tools/client-runtime/state/models";
 import type {
+  OrchestrationV2RuntimeRequestDelivery,
   ProviderApprovalDecision,
   ResponseContextRecord,
   RuntimeRequestId,
@@ -48,6 +49,10 @@ export interface TurnItemSource {
 
 export interface TimelineRowSharedState {
   pendingApprovals: ReadonlyMap<RuntimeRequestId, PendingApproval>;
+  /** Where each answered request's answer got to; a request left out shows nothing. */
+  answerDeliveries: ReadonlyMap<RuntimeRequestId, OrchestrationV2RuntimeRequestDelivery>;
+  /** Puts text in the thread's composer, for an answer that never reached the agent. */
+  onPrefillComposer: ((text: string) => boolean) | undefined;
   respondingRequestIds: ReadonlyArray<RuntimeRequestId>;
   canOperateThread: boolean;
   onRespondToApproval:

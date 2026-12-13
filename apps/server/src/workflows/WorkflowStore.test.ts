@@ -21,6 +21,7 @@ import WorkflowRunSubjectMigration from "../persistence/Migrations/119_WorkflowR
 import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_WorkflowOpenedRunReceipts.ts";
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
+import WorkflowAnswerReceiptsMigration from "../persistence/Migrations/135_WorkflowAnswerReceipts.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 
@@ -48,6 +49,7 @@ const withStore = <A, E>(
         Effect.andThen(WorkflowOpenedRunReceiptsMigration),
         Effect.andThen(WorkflowRunTagIndexMigration),
         Effect.andThen(WorkflowRunResultPreviewsMigration),
+        Effect.andThen(WorkflowAnswerReceiptsMigration),
       ),
     );
     return yield* Effect.provide(
@@ -332,7 +334,7 @@ it.effect("one buffered signal goes to one wait, and a claimed wait keeps what w
       assert.isDefined(yield* store.waitAt({ runId: "r2", wait: "go" }));
       assert.isTrue(yield* store.signalSeen("s1"));
       // Nor can the id, sent again straight to that wait, claim it: one id wakes one wait.
-      assert.isFalse(yield* store.waitSignalled("r2", "go", woke, "s1"));
+      assert.equal(yield* store.waitSignalled("r2", "go", woke, "s1"), "taken");
       assert.isDefined(yield* store.waitAt({ runId: "r2", wait: "go" }));
       // And a kept copy of an id that already woke a wait straight wakes none: the two sends of a
       // retry that overlapped, one buffered and one delivered.
@@ -434,6 +436,81 @@ it.effect.each([999, 1000])("buffered mail with a 1s TTL claimed after %i ms", (
           ? { next: "first", claim: "delivered", waitOpen: false, receipt: true, rowPresent: false }
           : { next: "second", claim: "gone", waitOpen: true, receipt: false, rowPresent: true },
       );
+    }),
+  ),
+);
+
+it.effect("a claim its receipt refuses rolls back whole, leaving the wait open and unwoken", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const sql = yield* SqlClient.SqlClient;
+      yield* store.runStarted({
+        runId: "r1",
+        workflow: "gate",
+        version: 1,
+        engineTag: "gate@1",
+        idempotencyKey: "r1",
+        input: {},
+      });
+      for (const { name, token } of [
+        { name: "first", token: "t1" },
+        { name: "second", token: "t2" },
+      ]) {
+        yield* store.waitOpened({
+          runId: "r1",
+          name,
+          workflow: "gate",
+          key: undefined,
+          token,
+          schemaJson: "{}",
+          requestJson: null,
+          watchJson: null,
+          deadline: null,
+        });
+      }
+      const woke = { expired: false, value: "yes" };
+      const receipt = { askedAt: "a1", session: "s1", contentSha: "sha-1" };
+      // The id woke the first wait, so the second claim's UPDATE meets an id it cannot record and
+      // the transaction takes that back with it: nothing of the claim is left behind, its receipt
+      // included.
+      assert.equal(
+        yield* store.waitSignalled("r1", "first", woke, "s1", undefined, receipt),
+        "claimed",
+      );
+      assert.equal(
+        yield* store.waitSignalled("r1", "second", woke, "s1", undefined, {
+          ...receipt,
+          askedAt: "a2",
+        }),
+        "taken",
+      );
+      assert.deepStrictEqual(
+        yield* sql<{
+          readonly token: string;
+          readonly signalled_at: string | null;
+          readonly woke_json: string | null;
+        }>`
+          SELECT token, signalled_at, woke_json FROM workflow_waits
+          WHERE run_id = 'r1' AND name = 'second'
+        `,
+        [{ token: "t2", signalled_at: null, woke_json: null }],
+      );
+      // Still waiting, and still there for a signal that can take it.
+      assert.isDefined(yield* store.waitAt({ runId: "r1", wait: "second" }));
+      // The claim kept its answer's receipt, and the one taken back kept none.
+      assert.deepStrictEqual(
+        yield* sql<{ readonly name: string; readonly asked_at: string }>`
+          SELECT name, asked_at FROM workflow_answer_receipts WHERE run_id = 'r1'
+        `,
+        [{ name: "first", asked_at: "a1" }],
+      );
+      assert.deepStrictEqual(yield* store.answerReceipt("r1", "first", "a1"), {
+        session: "s1",
+        contentSha: "sha-1",
+      });
+      assert.isUndefined(yield* store.answerReceipt("r1", "second", "a2"));
+      assert.equal(yield* store.waitSignalled("r1", "second", woke), "claimed");
     }),
   ),
 );

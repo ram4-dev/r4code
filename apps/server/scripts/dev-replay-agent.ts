@@ -21,6 +21,8 @@ interface ReplayEntry {
   readonly type: "emit_inbound" | "expect_outbound" | "runtime_exit" | "transcript_start";
   readonly frame?: LogicalFrame;
   readonly afterMs?: number;
+  /** A request the agent keeps working past; the turn ends once it is answered. */
+  readonly detached?: boolean;
 }
 
 interface JsonRpcMessage {
@@ -34,7 +36,11 @@ interface JsonRpcMessage {
 
 export interface ReplayTurn {
   /** Frames the agent sends: session updates and agent-to-client requests. */
-  readonly frames: ReadonlyArray<{ readonly frame: LogicalFrame; readonly afterMs?: number }>;
+  readonly frames: ReadonlyArray<{
+    readonly frame: LogicalFrame;
+    readonly afterMs?: number;
+    readonly detached?: boolean;
+  }>;
   readonly stopReason: string;
 }
 
@@ -58,6 +64,11 @@ export const SCENARIOS = [
     id: "question",
     name: "Question",
     file: `${FIXTURES}/acp_elicitation/registry_transcript.ndjson`,
+  },
+  {
+    id: "ask-and-continue",
+    name: "Ask and keep testing",
+    file: "./dev-replay/ask_and_continue_transcript.ndjson",
   },
   {
     id: "multi-turn",
@@ -129,7 +140,11 @@ export function parseReplayTurns(ndjson: string): ReadonlyArray<ReplayTurn> {
       continue;
     }
     if (isReplayedFrame(frame)) {
-      turn.frames.push(entry.afterMs === undefined ? { frame } : { frame, afterMs: entry.afterMs });
+      turn.frames.push({
+        frame,
+        ...(entry.afterMs === undefined ? {} : { afterMs: entry.afterMs }),
+        ...(entry.detached === true && frame.kind === "request" ? { detached: true } : {}),
+      });
     }
   }
   return turns;
@@ -226,32 +241,53 @@ function runAgent(): void {
     const session = sessions.get(sessionId)!;
     // Random, so a session loaded after a restart cannot reuse earlier tool rows.
     const live = { sessionId, workspace: session.cwd, turnKey: NodeCrypto.randomUUID() };
+    const rejectTool = (toolCallId: string) =>
+      send({
+        method: "session/update",
+        params: {
+          sessionId,
+          update: { sessionUpdate: "tool_call_update", toolCallId, status: "failed" },
+        },
+      });
+    const ask = (frame: LogicalFrame) => {
+      const id = nextAgentRequestId++;
+      const response = new Promise<unknown>((resolve) =>
+        pendingAgentRequests.set(String(id), resolve),
+      );
+      send({ id, method: frame.method, params: frame.params as Record<string, unknown> });
+      return response.finally(() => pendingAgentRequests.delete(String(id)));
+    };
+    const cancelledBy = (answer: unknown) =>
+      (answer as { outcome?: { outcome?: string } } | undefined)?.outcome?.outcome === "cancelled";
+    // Detached requests: the turn plays on and ends only once each is answered.
+    const detached: Array<Promise<"cancelled" | undefined>> = [];
     for (const recorded of turn.frames) {
       const frame = materialize(recorded.frame, live) as LogicalFrame;
       if (frame.kind === "request") {
         await sleep(recorded.afterMs ?? FRAME_DELAY_MS, signal);
         if (signal.aborted) return;
-        const id = nextAgentRequestId++;
+        if (recorded.detached === true) {
+          detached.push(
+            ask(frame).then((answer) => {
+              if (cancelledBy(answer)) return "cancelled";
+              const toolCallId = permissionRejectedToolCallId(frame, answer);
+              if (toolCallId !== undefined) rejectTool(toolCallId);
+              return undefined;
+            }),
+          );
+          continue;
+        }
         let answer: unknown;
-        const response = new Promise((resolve) =>
-          pendingAgentRequests.set(String(id), (result) => resolve((answer = result))),
+        await untilAbort(
+          ask(frame).then((result) => (answer = result)),
+          signal,
         );
-        send({ id, method: frame.method, params: frame.params as Record<string, unknown> });
-        await untilAbort(response, signal);
-        pendingAgentRequests.delete(String(id));
         // The client answers "cancelled" when the user stops the turn mid-request.
-        const outcome = (answer as { outcome?: { outcome?: string } } | undefined)?.outcome;
-        if (signal.aborted || outcome?.outcome === "cancelled") return "cancelled";
+        if (signal.aborted || cancelledBy(answer)) return "cancelled";
         const toolCallId = permissionRejectedToolCallId(frame, answer);
         if (toolCallId === undefined) continue;
         // The recording only has the approved path, so a rejection ends the turn here.
-        send({
-          method: "session/update",
-          params: {
-            sessionId,
-            update: { sessionUpdate: "tool_call_update", toolCallId, status: "failed" },
-          },
-        });
+        rejectTool(toolCallId);
         return;
       }
       const params = frame.params as { update: { sessionUpdate: string; content?: unknown } };
@@ -277,6 +313,13 @@ function runAgent(): void {
         });
       }
     }
+    if (detached.length === 0) return;
+    let outcomes: ReadonlyArray<"cancelled" | undefined> = [];
+    await untilAbort(
+      Promise.all(detached).then((settled) => (outcomes = settled)),
+      signal,
+    );
+    if (signal.aborted || outcomes.includes("cancelled")) return "cancelled";
   };
 
   const handleRequest = async (message: JsonRpcMessage): Promise<unknown> => {

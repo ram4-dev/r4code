@@ -616,6 +616,8 @@ type MessagesTimelineRowContent =
       /** The group's tool source, so a client can show an icon the provider didn't send. */
       toolSourceKey?: string;
       hasFailure: boolean;
+      /** The group's latest answered approval, whose delivery the header can show. */
+      approvalRequestId?: RuntimeRequestId;
     }
   | {
       /** Images the agent opened in the tool group above, kept visible while the group is collapsed. */
@@ -2330,6 +2332,9 @@ export function deriveMessagesTimelineRows(
           const latestToolEntry = visibleGroupedEntries.findLast(workLogEntryIsToolLike);
           const singleEntry =
             visibleGroupedEntries.length === 1 ? (visibleGroupedEntries[0] ?? null) : null;
+          const approvalItem = visibleGroupedEntries.findLast(
+            (entry) => entry.projectedItem?.item.type === "approval_request",
+          )?.projectedItem?.item;
           nextRows.push({
             kind: "work-toggle",
             id: `work-toggle:${timelineEntry.id}`,
@@ -2350,6 +2355,9 @@ export function deriveMessagesTimelineRows(
             hasFailure:
               latestToolEntry !== undefined &&
               workEntryDisplayIndicatesToolFailure(latestToolEntry),
+            ...(approvalItem?.type === "approval_request"
+              ? { approvalRequestId: approvalItem.requestId }
+              : {}),
           });
           if (expanded) {
             nextRows.push(
@@ -3089,7 +3097,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.summaryKind === bw.summaryKind &&
         a.toolSurface === bw.toolSurface &&
         Equal.equals(a.toolIcon, bw.toolIcon) &&
-        a.hasFailure === bw.hasFailure
+        a.hasFailure === bw.hasFailure &&
+        a.approvalRequestId === bw.approvalRequestId
       );
     }
 

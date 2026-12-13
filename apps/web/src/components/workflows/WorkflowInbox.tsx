@@ -33,7 +33,9 @@ import {
   CircleDotIcon,
   ExternalLinkIcon,
   Maximize2Icon,
+  MessageCircleQuestionIcon,
   PanelsTopLeftIcon,
+  ShieldAlertIcon,
   WorkflowIcon,
 } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
@@ -44,6 +46,7 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { cn, isMacPlatform } from "../../lib/utils";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { useQuietThreadShells } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -80,6 +83,7 @@ import {
   workflowInboxRunList,
   workflowInboxRunRows,
   workflowInboxStep,
+  workflowInboxThreadRows,
   type WorkflowInboxAsk,
   type WorkflowInboxFilter,
   type WorkflowInboxLinks,
@@ -240,6 +244,7 @@ export function WorkflowInbox({
   const gt = useGT();
   const wide = useMediaQuery("md");
   const live = useEnvironmentQuery(serverEnvironment.workflowsLive({ environmentId, input: {} }));
+  const threadShells = useQuietThreadShells();
   const canAnswer = useAtomValue(
     serverEnvironment.answerWorkflowQuestion.permissionAtom(environmentId),
   );
@@ -300,7 +305,7 @@ export function WorkflowInbox({
   }
   // A run the list leaves out is read on its own: the list holds only the newest runs. Picking it
   // after a link named it keeps it, though the pick lets go of the link.
-  const wanted = named ?? picked?.runId ?? null;
+  const wanted = named ?? (picked?.thread === undefined ? picked?.runId : undefined) ?? null;
   const lookUp =
     wanted !== null && live.data !== null && !live.data.runs.some((run) => run.runId === wanted);
   const unlisted = useEnvironmentQuery(
@@ -312,11 +317,20 @@ export function WorkflowInbox({
       ? undefined
       : withWorkflowRun(live.data, unlisted.data);
   const allRuns = scope === "all";
-  const open = snapshot === undefined ? [] : workflowInboxRows(snapshot);
+  // A thread's question is answered in its thread, so only Needs you lists it.
+  const threadRows = allRuns
+    ? []
+    : workflowInboxThreadRows(
+        threadShells.filter((shell) => shell.environmentId === environmentId),
+      );
+  const open = [...(snapshot === undefined ? [] : workflowInboxRows(snapshot)), ...threadRows];
   const openKeys = new Set(open.map((row) => row.key));
   /** A question still to decide here: open on the server and not answered in this session. */
   const askOpen = (ask: WorkflowInboxAsk | null): ask is WorkflowInboxAsk =>
     ask !== null && openKeys.has(ask.key) && !answered.has(ask.key);
+  /** A row still to decide: its question open here, or its thread still waiting. */
+  const rowOpen = (row: WorkflowInboxRow | null | undefined) =>
+    row?.thread !== undefined ? openKeys.has(row.key) : askOpen(row?.ask ?? null);
   const groups =
     snapshot === undefined
       ? null
@@ -339,13 +353,13 @@ export function WorkflowInbox({
   const workflowNames = groups?.workflows.filter((section) => !section.neverRan) ?? [];
   const section = workflowNames.find((candidate) => candidate.name === workflow) ?? null;
   const answeredRows = [...answered.values()].map((entry) => entry.row);
+  // A thread's row stays once its question closes, so its thread shows where the answer got to.
   const closedElsewhere =
     !allRuns &&
     picked !== null &&
-    picked.ask !== null &&
-    picked.key === picked.ask.key &&
-    !openKeys.has(picked.key) &&
-    !answered.has(picked.key)
+    (picked.thread !== undefined ||
+      (picked.ask !== null && picked.key === picked.ask.key && !answered.has(picked.key))) &&
+    !openKeys.has(picked.key)
       ? picked
       : null;
   const queue = allRuns
@@ -366,12 +380,13 @@ export function WorkflowInbox({
       );
   const queueByKey = new Map(queue.map((row) => [row.key, row]));
   // Under Needs you the list moves over answered rows; under All runs every run is a stop.
-  const stops = (key: string) => allRuns || askOpen(queueByKey.get(key)?.ask ?? null);
+  const stops = (key: string) => allRuns || rowOpen(queueByKey.get(key));
   const names = (row: WorkflowInboxRow, runId: string | null) =>
     runId !== null &&
+    row.thread === undefined &&
     (row.runId === runId || row.runId === rootOf(runId) || row.ask?.question.runId === runId);
   const waiting = open.filter((row) => !answered.has(row.key)).length;
-  const shownWaiting = allRuns ? 0 : queue.filter((row) => askOpen(row.ask)).length;
+  const shownWaiting = allRuns ? 0 : queue.filter((row) => rowOpen(row)).length;
   const hiddenWaiting = waiting - shownWaiting;
   const namedNode = named === null ? undefined : nodeById.get(named);
   // Only once the runs have loaded can a link be said to name none of them.
@@ -404,7 +419,9 @@ export function WorkflowInbox({
         ? namedRow === null
           ? null
           : (queueByKey.get(namedRow.key) ?? namedRow)
-        : (pickedRow ?? queue.find((row) => stops(row.key)) ?? null);
+        : (pickedRow ?? closedElsewhere ?? queue.find((row) => stops(row.key)) ?? null);
+  // A picked row that closed elsewhere keeps the detail, even where the filter leaves it out.
+  const selectedClosed = selected !== null && closedElsewhere?.key === selected.key;
   /** The row the list highlights and J and K move from. */
   const current = selected === null ? null : listedRow(selected);
   const currentIndex = current === null ? -1 : queue.findIndex((row) => row.key === current.key);
@@ -420,7 +437,8 @@ export function WorkflowInbox({
   const runLayer = runOpen && ask !== null;
   const runShown = selected !== null && (ask === null || runOpen);
   const runNode = selected === null ? undefined : nodeById.get(selected.runId);
-  const detailRunId = ask?.question.runId ?? selected?.runId ?? null;
+  const detailRunId =
+    selected?.thread !== undefined ? null : (ask?.question.runId ?? selected?.runId ?? null);
   const detail = useEnvironmentQuery(
     detailRunId === null
       ? null
@@ -428,7 +446,7 @@ export function WorkflowInbox({
   );
   // A question asked by a run the row's run invoked: the row's own run lists items too.
   const rowDetail = useEnvironmentQuery(
-    selected === null || selected.runId === detailRunId
+    selected === null || selected.thread !== undefined || selected.runId === detailRunId
       ? null
       : serverEnvironment.workflowRun({ environmentId, input: { runId: selected.runId } }),
   );
@@ -460,8 +478,16 @@ export function WorkflowInbox({
   );
   const kindLabel = (kind: string) =>
     kindLabels.get(kind) ?? gt({ context: "workflow questions that have no kind" })`Other`;
+  const threadAskLabel = (kind: "question" | "authorization") =>
+    kind === "authorization"
+      ? gt({ context: "an agent waits for permission to take an action" })`Approval`
+      : gt({ context: "an agent asks the user something" })`Question`;
+  const closedThreadLabel = gt({
+    context: "a thread's question or approval, no longer open",
+  })`No longer waiting`;
   const kindCounts = new Map<string, number>();
   for (const row of open) {
+    if (row.thread !== undefined) continue;
     const kind = row.ask?.kind ?? "";
     if (!answered.has(row.key)) kindCounts.set(kind, (kindCounts.get(kind) ?? 0) + 1);
   }
@@ -690,6 +716,7 @@ export function WorkflowInbox({
       input: {
         runId: question.question.runId,
         name: question.question.name,
+        askedAt: question.question.askedAt,
         choice: choice.value,
         ...(reason === "" ? {} : { reason }),
       },
@@ -1042,42 +1069,50 @@ export function WorkflowInbox({
       }
     />
   );
-  if (snapshot !== undefined && snapshot.runs.length === 0 && snapshot.workflows.length === 0) {
+  if (
+    snapshot !== undefined &&
+    snapshot.runs.length === 0 &&
+    snapshot.workflows.length === 0 &&
+    threadRows.length === 0
+  ) {
     // A link to an item or a run still shows, saying why it cannot, rather than vanishing.
     if (viewer !== null) {
       return <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">{viewer}</div>;
     }
     if (namedMissing) return notHere;
-    return (
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {problemAlert}
-        <WorkflowsEmpty
-          title={gt`No workflow runs yet`}
-          description={
-            <T>
-              A workflow ties agents, code, schedules and questions to you into one run that
-              survives restarts. Write one under{" "}
-              <button
-                type="button"
-                className="underline underline-offset-2 hover:text-foreground"
-                onClick={onOpenDefinitions}
-              >
-                Definitions
-              </button>
-              , or ask an agent to.{" "}
-              <a
-                href={WORKFLOWS_GUIDE_URL}
-                target="_blank"
-                rel="noreferrer"
-                className="underline underline-offset-2 hover:text-foreground"
-              >
-                Read the guide
-              </a>
-            </T>
-          }
-        />
-      </div>
-    );
+    // A row picked here before it closed elsewhere is still the detail, so it wins this state.
+    if (closedElsewhere === null) {
+      return (
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {problemAlert}
+          <WorkflowsEmpty
+            title={gt`No workflow runs yet`}
+            description={
+              <T>
+                A workflow ties agents, code, schedules and questions to you into one run that
+                survives restarts. Write one under{" "}
+                <button
+                  type="button"
+                  className="underline underline-offset-2 hover:text-foreground"
+                  onClick={onOpenDefinitions}
+                >
+                  Definitions
+                </button>
+                , or ask an agent to.{" "}
+                <a
+                  href={WORKFLOWS_GUIDE_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline underline-offset-2 hover:text-foreground"
+                >
+                  Read the guide
+                </a>
+              </T>
+            }
+          />
+        </div>
+      );
+    }
   }
 
   const previewHidden = !wide && !listHidden;
@@ -1279,12 +1314,22 @@ export function WorkflowInbox({
                       count={queue.length}
                       nowMs={nowMs}
                       node={nodeById.get(row.runId) ?? null}
-                      kindLabel={kindLabel(row.ask?.kind ?? "")}
-                      asks={askOpen(row.ask)}
+                      kindLabel={
+                        row.thread === undefined
+                          ? kindLabel(row.ask?.kind ?? "")
+                          : threadAskLabel(row.thread.kind)
+                      }
+                      asks={rowOpen(row)}
                       current={row.key === current?.key}
                       answered={
                         answered.get(askKey)?.choice ??
-                        (row.key === closedElsewhere?.key ? gt`Closed elsewhere` : null)
+                        (row.key === closedElsewhere?.key
+                          ? row.thread === undefined
+                            ? gt`Closed elsewhere`
+                            : gt({
+                                context: "a thread's question or approval, no longer open",
+                              })`No longer waiting`
+                          : null)
                       }
                       pending={pending.get(askKey) ?? null}
                       failed={errors.has(askKey)}
@@ -1331,6 +1376,16 @@ export function WorkflowInbox({
                 onShowAll={() => setFilter({ text: "", kind: null, sort: filter.sort })}
               />
             )
+          ) : selected.thread !== undefined ? (
+            <ThreadAskDetail
+              key={selected.key}
+              environmentId={environmentId}
+              ask={selected.thread}
+              label={selectedClosed ? closedThreadLabel : threadAskLabel(selected.thread.kind)}
+              closed={selectedClosed}
+              narrow={!wide}
+              onBack={() => setReading(false)}
+            />
           ) : ask === null ? (
             // A run that asks nothing: its run is the detail, under any linked item.
             <div className="relative flex min-h-0 flex-1 flex-col">
@@ -1418,6 +1473,76 @@ export function WorkflowInbox({
   );
 }
 
+function ThreadAskGlyph({ kind }: { readonly kind: "question" | "authorization" }) {
+  const Icon = kind === "authorization" ? ShieldAlertIcon : MessageCircleQuestionIcon;
+  return <Icon aria-hidden className="size-3.5 shrink-0 text-warning-foreground" />;
+}
+
+/**
+ * A thread's question, answered in the thread itself: the same chat as anywhere, with the card
+ * that answers it and, once answered, where the answer got to.
+ */
+function ThreadAskDetail({
+  environmentId,
+  ask,
+  label,
+  closed,
+  narrow,
+  onBack,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly ask: NonNullable<WorkflowInboxRow["thread"]>;
+  readonly label: string;
+  /** Its thread stopped waiting somewhere else, so nothing here can answer it. */
+  readonly closed: boolean;
+  readonly narrow: boolean;
+  readonly onBack: () => void;
+}) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b px-3 text-sm">
+        {narrow ? (
+          <Button size="compact" variant="ghost" className="-ms-2.5" onClick={onBack}>
+            <ArrowLeftIcon aria-hidden />
+            <T>Back to the list</T>
+          </Button>
+        ) : null}
+        <ThreadAskGlyph kind={ask.kind} />
+        <span
+          className={cn(
+            "shrink-0 text-xs",
+            closed ? "text-muted-foreground" : "text-warning-foreground",
+          )}
+        >
+          {label}
+        </span>
+        <span className="min-w-0 flex-1 truncate font-medium">{ask.title}</span>
+      </div>
+      {closed ? (
+        <div className="shrink-0 border-b px-3 py-2">
+          <ClosedElsewhereNote />
+        </div>
+      ) : null}
+      <WorkflowThreadPane
+        viaEnvironmentId={environmentId}
+        threadRef={scopeThreadRef(environmentId, ask.threadId)}
+      />
+    </div>
+  );
+}
+
+/** Why a row picked here cannot be answered: it closed somewhere else, and knows no more. */
+function ClosedElsewhereNote() {
+  return (
+    <p className="text-sm text-muted-foreground">
+      <T>
+        This question was closed somewhere else, so nothing here can answer it. Press J for the next
+        one.
+      </T>
+    </p>
+  );
+}
+
 function ItemGlyph({ item }: { readonly item: WorkflowInboxRow["item"] }) {
   const Icon =
     item === "pr" ? PullRequestGlyph.pullRequest : item === "issue" ? CircleDotIcon : WorkflowIcon;
@@ -1501,7 +1626,7 @@ function InboxRowItem({
   readonly failed: boolean;
   readonly onPick: () => void;
 }) {
-  const title = row.run?.title ?? row.ask?.view.title ?? row.runId;
+  const title = row.thread?.title ?? row.run?.title ?? row.ask?.view.title ?? row.runId;
   return (
     <div
       id={rowId(row.key)}
@@ -1524,6 +1649,8 @@ function InboxRowItem({
         <CheckIcon aria-hidden className="size-3.5 shrink-0 text-success" />
       ) : pending !== null ? (
         <Spinner className="size-3.5 shrink-0" />
+      ) : row.thread !== undefined ? (
+        <ThreadAskGlyph kind={row.thread.kind} />
       ) : (
         <ItemGlyph item={row.item} />
       )}
@@ -1545,7 +1672,10 @@ function InboxRowItem({
           >
             {answered ?? pending ?? kindLabel}
           </span>
-          <RowAge value={row.ask?.question.askedAt ?? row.run?.updatedAt ?? null} nowMs={nowMs} />
+          <RowAge
+            value={row.ask?.question.askedAt ?? row.thread?.askedAt ?? row.run?.updatedAt ?? null}
+            nowMs={nowMs}
+          />
         </>
       ) : (
         <RunPhase node={node} nowMs={nowMs} />
@@ -1740,12 +1870,7 @@ function InboxPreview({
       </div>
       <div className="shrink-0 border-t bg-card px-4 py-3">
         {closedElsewhere ? (
-          <p className="text-sm text-muted-foreground">
-            <T>
-              This question was closed somewhere else, so nothing here can answer it. Press J for
-              the next one.
-            </T>
-          </p>
+          <ClosedElsewhereNote />
         ) : answered !== null ? (
           <p className="flex items-center gap-2 text-sm">
             <CheckIcon aria-hidden className="size-4 text-success" />

@@ -19,7 +19,6 @@ import {
   type ProjectBotsSnapshot,
   type ProjectId,
   ThreadId,
-  boardBotParticipantId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -87,7 +86,10 @@ export class ProjectBots extends Context.Service<
     readonly invoke: (
       invocation: ProjectBotInvocation,
     ) => Effect.Effect<"woken" | "refused", ProjectBotError>;
-    /** Rewrites the notes of the bot whose run is this thread. */
+    /**
+     * Rewrites the notes of the bot whose run is this thread. A run only replaces notes it has
+     * seen: when they changed since its prompt read them, the write is refused.
+     */
     readonly updateNotes: (
       threadId: ThreadId,
       notes: string,
@@ -397,6 +399,9 @@ export const make = Effect.gen(function* () {
               from: "queued",
               to: "running",
               threadId,
+              // What the prompt this run is given shows, so its rewrite can tell it apart from a
+              // later one.
+              notesVersion: bot.notesVersion,
               startedAt: at,
               event: event(bot, "run_started", runActor(run), at, { runId: run.runId }),
             });
@@ -597,6 +602,7 @@ export const make = Effect.gen(function* () {
         return yield* new ProjectBotError({ reason: "not_a_bot" });
       }
       const run = yield* repository.runForThread(threadId).pipe(Effect.mapError(failed));
+      if (run === undefined) return yield* new ProjectBotError({ reason: "not_a_bot" });
       return yield* writing(
         Effect.gen(function* () {
           const latest = yield* registry.bot(current.botId);
@@ -604,26 +610,33 @@ export const make = Effect.gen(function* () {
             return yield* new ProjectBotError({ reason: "archived" });
           }
           const at = yield* DateTime.now;
+          // The run replaces only the notes its prompt carried; the row and event commit together
+          // or not at all, and its own write moves its bound version on.
+          const written = yield* repository
+            .writeRunNotes({
+              botId: latest.value.botId,
+              runId: run.runId,
+              expectedNotesVersion: run.notesVersion,
+              notes,
+              at: DateTime.formatIso(at),
+              event: event(latest.value, "notes_updated", runActor(run), DateTime.formatIso(at), {
+                runId: run.runId,
+              }),
+            })
+            .pipe(
+              Effect.catchTags({
+                ProjectBotNotesConflict: () =>
+                  Effect.fail(new ProjectBotError({ reason: "notes_conflict" })),
+              }),
+              Effect.mapError((error) => (error._tag === "ProjectBotError" ? error : failed())),
+            );
           const bot: ProjectBot = {
             ...latest.value,
-            notes,
-            notesVersion: latest.value.notesVersion + 1,
+            notes: written.notes,
+            notesVersion: written.notesVersion,
             updatedAt: at,
           };
-          yield* registry
-            .write(
-              bot,
-              event(
-                bot,
-                "notes_updated",
-                run === undefined
-                  ? { id: boardBotParticipantId(bot.botId), name: bot.name }
-                  : runActor(run),
-                DateTime.formatIso(at),
-                run === undefined ? undefined : { runId: run.runId },
-              ),
-            )
-            .pipe(Effect.mapError(failed));
+          yield* registry.remember(bot);
           return bot;
         }),
       );

@@ -85,6 +85,8 @@ export class ProjectBotRegistry extends Context.Service<
       bot: ProjectBot,
       event: Repository.NewProjectBotEvent,
     ) => Effect.Effect<void, PersistenceSqlError>;
+    /** Stores a bot whose row and event are already written. */
+    readonly remember: (bot: ProjectBot) => Effect.Effect<void>;
     /** Call once the run's thread is stored, before the thread is launched. */
     readonly bindThread: (threadId: ThreadId, botId: ProjectBotId) => Effect.Effect<void>;
     /** Opens the run of this thread, so its turns start and count against the bot's limit. */
@@ -190,6 +192,12 @@ export const make = Effect.gen(function* () {
   const publishChange: ProjectBotRegistry["Service"]["publishChange"] = (projectId) =>
     PubSub.publish(changes, projectId).pipe(Effect.asVoid);
 
+  const remember: ProjectBotRegistry["Service"]["remember"] = (next) =>
+    Effect.andThen(
+      Ref.update(bots, (all) => new Map(all).set(next.botId, next)),
+      publishChange(next.projectId),
+    );
+
   const bindThread: ProjectBotRegistry["Service"]["bindThread"] = (threadId, botId) =>
     Ref.update(threads, (all) => new Map(all).set(threadId, botId));
 
@@ -212,6 +220,7 @@ export const make = Effect.gen(function* () {
     botForThread,
     isBotThread,
     write,
+    remember,
     bindThread,
     beginRun,
     endRun,

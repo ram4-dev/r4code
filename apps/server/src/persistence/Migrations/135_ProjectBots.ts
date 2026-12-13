@@ -30,6 +30,7 @@ export default Effect.gen(function* () {
       requested_by_member_id TEXT,
       hop INTEGER NOT NULL,
       prompt TEXT NOT NULL,
+      notes_version INTEGER NOT NULL DEFAULT 0,
       created_by TEXT NOT NULL,
       status TEXT NOT NULL
         CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted')),

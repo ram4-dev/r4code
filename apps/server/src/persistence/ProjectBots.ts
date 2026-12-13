@@ -1,6 +1,7 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import type {
@@ -17,6 +18,12 @@ import type {
 } from "@t3tools/contracts";
 
 import { PersistenceSqlError } from "./Errors.ts";
+
+/** The notes moved on since the run read them; the write changed nothing. */
+export class ProjectBotNotesConflict extends Schema.TaggedError<ProjectBotNotesConflict>()(
+  "ProjectBotNotesConflict",
+  {},
+) {}
 
 export interface ProjectBotRecord {
   readonly botId: ProjectBotId;
@@ -44,6 +51,8 @@ export interface ProjectBotRunRecord {
   readonly requestedByMemberId: string | null;
   readonly hop: number;
   readonly prompt: string;
+  /** The notes version the run's prompt carried; its own writes move it on. */
+  readonly notesVersion: number;
   readonly createdBy: OrchestrationV2Actor;
   readonly status: ProjectBotRunStatus;
   readonly detail: string | null;
@@ -54,7 +63,7 @@ export interface ProjectBotRunRecord {
 
 export type NewProjectBotRun = Omit<
   ProjectBotRunRecord,
-  "sequence" | "threadId" | "status" | "detail" | "startedAt" | "endedAt"
+  "sequence" | "threadId" | "status" | "detail" | "notesVersion" | "startedAt" | "endedAt"
 >;
 
 export interface ProjectBotEventRecord {
@@ -120,10 +129,23 @@ export class ProjectBotRepository extends Context.Service<
       readonly to: ProjectBotRunStatus;
       readonly threadId?: ThreadId;
       readonly detail?: string | null;
+      readonly notesVersion?: number;
       readonly startedAt?: string;
       readonly endedAt?: string;
       readonly event: NewProjectBotEvent;
     }) => Effect.Effect<boolean, PersistenceSqlError>;
+    /**
+     * Replaces the notes a run read: the write lands only while they still carry the run's
+     * version, and the run moves on to the version it produced.
+     */
+    readonly writeRunNotes: (input: {
+      readonly botId: ProjectBotId;
+      readonly runId: ProjectBotRunId;
+      readonly expectedNotesVersion: number;
+      readonly notes: string;
+      readonly at: string;
+      readonly event: NewProjectBotEvent;
+    }) => Effect.Effect<ProjectBotRecord, ProjectBotNotesConflict | PersistenceSqlError>;
     readonly appendEvent: (event: NewProjectBotEvent) => Effect.Effect<void, PersistenceSqlError>;
     /** Newest first. */
     readonly recentRuns: (
@@ -162,6 +184,7 @@ interface RunRow {
   readonly requested_by_member_id: string | null;
   readonly hop: number;
   readonly prompt: string;
+  readonly notes_version: number;
   readonly created_by: OrchestrationV2Actor;
   readonly status: ProjectBotRunStatus;
   readonly detail: string | null;
@@ -207,6 +230,7 @@ const toRun = (row: RunRow): ProjectBotRunRecord => ({
   requestedByMemberId: row.requested_by_member_id,
   hop: Number(row.hop),
   prompt: row.prompt,
+  notesVersion: Number(row.notes_version),
   createdBy: row.created_by,
   status: row.status,
   detail: row.detail,
@@ -350,6 +374,7 @@ export const make = Effect.gen(function* () {
               status = ${input.to},
               thread_id = COALESCE(${input.threadId ?? null}, thread_id),
               detail = ${input.detail ?? null},
+              notes_version = COALESCE(${input.notesVersion ?? null}, notes_version),
               started_at = COALESCE(${input.startedAt ?? null}, started_at),
               ended_at = COALESCE(${input.endedAt ?? null}, ended_at)
             WHERE run_id = ${input.runId} AND status = ${input.from}
@@ -364,6 +389,34 @@ export const make = Effect.gen(function* () {
 
   const appendEvent: ProjectBotRepository["Service"]["appendEvent"] = (event) =>
     insertEvent(event).pipe(Effect.asVoid, Effect.mapError(failed("appendEvent")));
+
+  const writeRunNotes: ProjectBotRepository["Service"]["writeRunNotes"] = (input) =>
+    sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const updated = yield* sql<BotRow>`
+            UPDATE project_bots SET
+              notes = ${input.notes},
+              notes_version = notes_version + 1,
+              updated_at = ${input.at}
+            WHERE bot_id = ${input.botId} AND notes_version = ${input.expectedNotesVersion}
+            RETURNING *
+          `;
+          const row = updated[0];
+          if (row === undefined) return yield* new ProjectBotNotesConflict();
+          yield* sql`
+            UPDATE project_bot_runs SET notes_version = ${row.notes_version}
+            WHERE run_id = ${input.runId}
+          `;
+          yield* insertEvent(input.event);
+          return toBot(row);
+        }),
+      )
+      .pipe(
+        Effect.mapError((error) =>
+          error._tag === "ProjectBotNotesConflict" ? error : failed("writeRunNotes")(error),
+        ),
+      );
 
   const recentRuns: ProjectBotRepository["Service"]["recentRuns"] = (projectId, limit) =>
     sql<RunRow>`
@@ -392,6 +445,7 @@ export const make = Effect.gen(function* () {
     runsWithStatus,
     runThreads,
     transitionRun,
+    writeRunNotes,
     appendEvent,
     recentRuns,
     recentEvents,

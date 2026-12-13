@@ -73,7 +73,9 @@ model.
   a later message in a finished bot thread starts no turn, and the run is the one place that
   counts against the bot's limit. Notes carry a version for the same reason: a setting edit never
   sends them back, and an explicit notes edit carries the version it read, so a stale editor gets
-  `notes_conflict` instead of overwriting what a run wrote.
+  `notes_conflict` instead of overwriting what a run wrote. A run's own rewrite is bound to the
+  version its prompt carried: it lands only while that version is still current, moves the run to
+  the version it produced, and otherwise is refused without writing.
 - **GitHub recipes publish as the server, never as the agent.** A webhook task with a `github`
   recipe ([GitHubRecipes.ts](../../apps/server/src/scheduledTasks/GitHubRecipes.ts)) reads the
   pull request and publishes its review or failure issue with the server's own GitHub credential,

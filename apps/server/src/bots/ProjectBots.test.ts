@@ -474,4 +474,103 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
       expect([saved.notes, saved.notesVersion]).toEqual(["Only small diffs.", 1]);
     }).pipe(Effect.provide(layer)),
   );
+
+  it.effect("runs that start from the same notes version keep only the first write", () =>
+    Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const threads = yield* Threads;
+      const bot = yield* bots.create(owner, botInput({ maxConcurrentRuns: 2 }));
+      yield* mention({ kind: "owner" }, post("t1", bot.botId));
+      yield* mention({ kind: "owner" }, post("t2", bot.botId));
+      const first = (yield* Queue.take(threads.launched)).threadId!;
+      const second = (yield* Queue.take(threads.launched)).threadId!;
+
+      const written = yield* bots.updateNotes(first, "The board uses lowercase titles.");
+      expect([written.notes, written.notesVersion]).toEqual([
+        "The board uses lowercase titles.",
+        1,
+      ]);
+      const refused = yield* bots
+        .updateNotes(second, "Reviews need a pull-request link.")
+        .pipe(Effect.flip);
+      expect(refused.reason).toBe("notes_conflict");
+
+      const after = yield* bots.snapshot(projectA);
+      expect([after.bots[0]!.notes, after.bots[0]!.notesVersion]).toEqual([
+        "The board uses lowercase titles.",
+        1,
+      ]);
+      expect(after.events.filter((entry) => entry.kind === "notes_updated")).toHaveLength(1);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("an owner edit between a run's read and its write refuses the run's write", () =>
+    Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const threads = yield* Threads;
+      const bot = yield* bots.create(owner, botInput());
+      yield* mention({ kind: "owner" }, post("o1", bot.botId));
+      const threadId = (yield* Queue.take(threads.launched)).threadId!;
+
+      // The owner's edit lands after the run's prompt was written, so the run read only the old notes.
+      yield* bots.update(owner, {
+        ...botInput(),
+        botId: bot.botId,
+        notes: "Only small diffs.",
+        notesVersion: bot.notesVersion,
+      });
+      const refused = yield* bots
+        .updateNotes(threadId, "Bea prefers small diffs.")
+        .pipe(Effect.flip);
+      expect(refused.reason).toBe("notes_conflict");
+
+      const after = yield* bots.snapshot(projectA);
+      expect([after.bots[0]!.notes, after.bots[0]!.notesVersion]).toEqual(["Only small diffs.", 1]);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("a run may write twice, advancing the version by two", () =>
+    Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const threads = yield* Threads;
+      const bot = yield* bots.create(owner, botInput());
+      yield* mention({ kind: "owner" }, post("w1", bot.botId));
+      const threadId = (yield* Queue.take(threads.launched)).threadId!;
+
+      const first = yield* bots.updateNotes(threadId, "Bea prefers small diffs.");
+      const second = yield* bots.updateNotes(threadId, "Bea prefers small diffs and markdown.");
+      expect([first.notesVersion, second.notesVersion]).toEqual([1, 2]);
+
+      const after = yield* bots.snapshot(projectA);
+      expect([after.bots[0]!.notes, after.bots[0]!.notesVersion]).toEqual([
+        "Bea prefers small diffs and markdown.",
+        2,
+      ]);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("an owner edit after a run's write refuses that run's next write", () =>
+    Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const threads = yield* Threads;
+      const bot = yield* bots.create(owner, botInput());
+      yield* mention({ kind: "owner" }, post("e1", bot.botId));
+      const threadId = (yield* Queue.take(threads.launched)).threadId!;
+
+      yield* bots.updateNotes(threadId, "Bea prefers small diffs.");
+      yield* bots.update(owner, {
+        ...botInput(),
+        botId: bot.botId,
+        notes: "Only small diffs.",
+        notesVersion: 1,
+      });
+      const refused = yield* bots
+        .updateNotes(threadId, "Bea prefers small diffs and markdown.")
+        .pipe(Effect.flip);
+      expect(refused.reason).toBe("notes_conflict");
+
+      const after = yield* bots.snapshot(projectA);
+      expect([after.bots[0]!.notes, after.bots[0]!.notesVersion]).toEqual(["Only small diffs.", 2]);
+    }).pipe(Effect.provide(layer)),
+  );
 });

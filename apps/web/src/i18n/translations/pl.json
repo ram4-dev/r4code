@@ -11465,7 +11465,6 @@
     ["agentName"],
     "."
   ],
-  "439b403e3850c061": "Zadzwoń do agenta",
   "2ec7e17a777c5a9a": "W innym wątku trwa już połączenie.",
   "fa081cfca6657e83": "Włącz mikrofon",
   "fdacfa462e6fa207": "Wycisz",
@@ -11481,7 +11480,6 @@
   "b94a6e65c38e98b7": "Połączenie zostało przerwane.",
   "d91895c830d03011": "Połączenie zakończyło się, gdy byłeś offline.",
   "a3f4867d43d26af2": "Utraciłeś dostęp do tego wątku.",
-  "e71d995eff526aeb": "Dodaj klucz OpenAI w Ustawienia → Głos, aby zadzwonić do tego agenta.",
   "81835583a2014b31": "Agent zakończył połączenie.",
   "878bfea6119510fa": "Nie udało się nawiązać połączenia.",
   "ff1728d6a7065373": "Pracuje",

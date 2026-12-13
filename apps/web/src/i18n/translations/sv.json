@@ -10437,7 +10437,6 @@
     ["agentName"],
     "-kontot."
   ],
-  "439b403e3850c061": "Ring agenten",
   "2ec7e17a777c5a9a": "Ett samtal pågår redan i en annan tråd.",
   "fa081cfca6657e83": "Slå på ljudet",
   "fdacfa462e6fa207": "Stäng av ljudet",
@@ -10453,7 +10452,6 @@
   "b94a6e65c38e98b7": "Anslutningen bröts.",
   "d91895c830d03011": "Samtalet avslutades medan du var offline.",
   "a3f4867d43d26af2": "Du förlorade åtkomsten till den här tråden.",
-  "e71d995eff526aeb": "Lägg till en OpenAI-nyckel under Inställningar → Röst för att ringa den här agenten.",
   "81835583a2014b31": "Agenten avslutade samtalet.",
   "878bfea6119510fa": "Samtalet kunde inte kopplas upp.",
   "ff1728d6a7065373": "Arbetar",

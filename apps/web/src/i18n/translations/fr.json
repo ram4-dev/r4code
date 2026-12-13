@@ -10549,7 +10549,6 @@
     ["agentName"],
     "."
   ],
-  "439b403e3850c061": "Appeler l'agent",
   "2ec7e17a777c5a9a": "Un appel est déjà en cours dans un autre fil.",
   "fa081cfca6657e83": "Réactiver le micro",
   "fdacfa462e6fa207": "Couper le micro",
@@ -10565,7 +10564,6 @@
   "b94a6e65c38e98b7": "La connexion a été coupée.",
   "d91895c830d03011": "L'appel s'est terminé pendant que vous étiez hors ligne.",
   "a3f4867d43d26af2": "Vous avez perdu l'accès à ce fil.",
-  "e71d995eff526aeb": "Ajoutez une clé OpenAI dans Réglages → Voix pour appeler cet agent.",
   "81835583a2014b31": "L'agent a mis fin à l'appel.",
   "878bfea6119510fa": "L'appel n'a pas pu être établi.",
   "ff1728d6a7065373": "En cours",

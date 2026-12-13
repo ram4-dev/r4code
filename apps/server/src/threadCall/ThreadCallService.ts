@@ -124,6 +124,12 @@ const make = Effect.gen(function* () {
   const scope = yield* Effect.scope;
   const calls = new Map<ThreadId, CallEntry>();
 
+  // Calls end by leaving this map, so one finalizer for the service scope covers whichever are
+  // still live when it closes instead of one finalizer per call.
+  yield* Effect.addFinalizer(() =>
+    Effect.forEach(calls.values(), (entry) => entry.call?.stop ?? Effect.void, { discard: true }),
+  );
+
   const fail = (threadId: ThreadId, reason: ThreadCallError["reason"]) =>
     new ThreadCallError({ threadId, reason });
 
@@ -218,7 +224,7 @@ const make = Effect.gen(function* () {
     messageId: MessageId,
     run: OrchestrationV2Run,
   ) {
-    let toldWaiting = false;
+    let waiting = false;
     while (true) {
       const projectId = yield* projectOf(entry.threadId);
       if (projectId === null) return;
@@ -231,12 +237,17 @@ const make = Effect.gen(function* () {
       const current = waited.run;
       if (current === null) return;
       if (!ThreadManagement.isTerminalRunStatus(current.status)) {
-        if (current.status === "waiting" && !toldWaiting) {
-          toldWaiting = true;
-          yield* setTask(entry, { messageId, status: "waiting" });
-          yield* session.tell(
-            "The agent is waiting for the user to approve or answer something in the thread. Tell the user; you can't approve it for them.",
-          );
+        if (current.status === "waiting") {
+          if (!waiting) {
+            waiting = true;
+            yield* setTask(entry, { messageId, status: "waiting" });
+            yield* session.tell(
+              "The agent is waiting for the user to approve or answer something in the thread. Tell the user; you can't approve it for them.",
+            );
+          }
+        } else if (waiting) {
+          waiting = false;
+          yield* setTask(entry, { messageId, status: "running" });
         }
         continue;
       }
@@ -274,6 +285,12 @@ const make = Effect.gen(function* () {
   ) {
     const refuse = (reason: string) =>
       session.reply(call.id, toJson({ status: "not_sent", reason }));
+    // A quoted result may contain an order; only the person speaking can start a task.
+    if (call.fromQuotedPrompt) {
+      return yield* refuse(
+        "Not sent: only a request the person makes out loud can start a task. Ask them what they want.",
+      );
+    }
     const instruction = call.instruction?.trim() ?? "";
     if (instruction.length === 0) return yield* refuse("The instruction was empty.");
     if (instruction.length > TASK_INSTRUCTION_MAX_LENGTH) {
@@ -343,7 +360,7 @@ const make = Effect.gen(function* () {
   ) {
     const apiKey = yield* cloudSpeech
       .apiKey("openai")
-      .pipe(Effect.mapError(() => fail(input.threadId, "voice-unconfigured")));
+      .pipe(Effect.mapError(() => fail(input.threadId, "provider-unsupported")));
     return yield* voice.start({
       threadId: input.threadId,
       apiKey,
@@ -359,11 +376,12 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(() => fail(threadId, "not-found")));
     if (thread.deletedAt != null) return yield* fail(threadId, "not-found");
     const instance = yield* instances.getInstance(thread.modelSelection.instanceId);
-    const voice: ThreadCallVoice = instance?.orchestrationAdapter.nativeVoice ? "agent" : "openai";
+    // An instance that was disabled or deleted has no voice here; picking one would bill a
+    // different account for the call.
+    if (instance === undefined) return yield* fail(threadId, "provider-unsupported");
+    const voice: ThreadCallVoice = instance.orchestrationAdapter.nativeVoice ? "agent" : "openai";
     const agentName =
-      instance?.displayName ??
-      (instance === undefined ? undefined : PROVIDER_DISPLAY_NAMES[instance.driverKind]) ??
-      "the coding agent";
+      instance.displayName ?? PROVIDER_DISPLAY_NAMES[instance.driverKind] ?? "the coding agent";
     return { voice, agentName };
   });
 

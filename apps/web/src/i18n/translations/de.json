@@ -10584,7 +10584,6 @@
     ["agentName"],
     "-Konto abgerechnet."
   ],
-  "439b403e3850c061": "Agent anrufen",
   "2ec7e17a777c5a9a": "In einem anderen Thread läuft bereits ein Anruf.",
   "fa081cfca6657e83": "Stummschaltung aufheben",
   "fdacfa462e6fa207": "Stummschalten",
@@ -10600,7 +10599,6 @@
   "b94a6e65c38e98b7": "Die Verbindung wurde unterbrochen.",
   "d91895c830d03011": "Der Anruf endete, während du offline warst.",
   "a3f4867d43d26af2": "Du hast den Zugriff auf diesen Thread verloren.",
-  "e71d995eff526aeb": "Füge unter Einstellungen → Sprache einen OpenAI-Schlüssel hinzu, um diesen Agenten anzurufen.",
   "81835583a2014b31": "Der Agent hat den Anruf beendet.",
   "878bfea6119510fa": "Der Anruf konnte nicht verbunden werden.",
   "ff1728d6a7065373": "Arbeitet",

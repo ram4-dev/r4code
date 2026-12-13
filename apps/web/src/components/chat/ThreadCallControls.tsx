@@ -36,8 +36,6 @@ function SettledDetail({ state }: { readonly state: Settled }) {
       return <T>The call ended while you were offline.</T>;
     case "access-revoked":
       return <T>You lost access to this thread.</T>;
-    case "voice-unconfigured":
-      return <T>Add an OpenAI key in Settings → Voice to call this agent.</T>;
     case "provider-closed":
     case "provider-error":
       return <T>The agent ended the call.</T>;
@@ -106,7 +104,7 @@ export function ThreadCallControls({
           <Button
             size="icon-xs"
             variant="ghost-muted"
-            aria-label={gt`Call the agent`}
+            aria-label={roles}
             disabled={elsewhere}
             onClick={start}
           />

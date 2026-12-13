@@ -10315,7 +10315,6 @@
     ["agentName"],
     " account."
   ],
-  "439b403e3850c061": "Call the agent",
   "2ec7e17a777c5a9a": "A call is already in progress in another thread.",
   "fa081cfca6657e83": "Unmute",
   "fdacfa462e6fa207": "Mute",
@@ -10331,7 +10330,6 @@
   "b94a6e65c38e98b7": "The connection dropped.",
   "d91895c830d03011": "The call ended while you were offline.",
   "a3f4867d43d26af2": "You lost access to this thread.",
-  "e71d995eff526aeb": "Add an OpenAI key in Settings → Voice to call this agent.",
   "81835583a2014b31": "The agent ended the call.",
   "878bfea6119510fa": "The call couldn't connect.",
   "ff1728d6a7065373": "Working",

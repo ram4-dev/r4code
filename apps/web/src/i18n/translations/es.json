@@ -10472,7 +10472,6 @@
     ["agentName"],
     "."
   ],
-  "439b403e3850c061": "Llamar al agente",
   "2ec7e17a777c5a9a": "Ya hay una llamada en curso en otro hilo.",
   "fa081cfca6657e83": "Activar micrófono",
   "fdacfa462e6fa207": "Silenciar",
@@ -10488,7 +10487,6 @@
   "b94a6e65c38e98b7": "Se cortó la conexión.",
   "d91895c830d03011": "La llamada terminó mientras estabas sin conexión.",
   "a3f4867d43d26af2": "Perdiste el acceso a este hilo.",
-  "e71d995eff526aeb": "Agrega una clave de OpenAI en Configuración → Voz para llamar a este agente.",
   "81835583a2014b31": "El agente terminó la llamada.",
   "878bfea6119510fa": "No se pudo conectar la llamada.",
   "ff1728d6a7065373": "Trabajando",

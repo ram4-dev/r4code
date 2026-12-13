@@ -78,14 +78,13 @@ export const ThreadCallEvent = Schema.Union([
 export type ThreadCallEvent = typeof ThreadCallEvent.Type;
 
 /**
- * `provider-unsupported`: the thread's agent has no voice calls. `session-stopped`: no agent
+ * `provider-unsupported`: the thread's agent has no voice calls here. `session-stopped`: no agent
  * session is running for the thread. `busy`: the thread already has a call. `provider-denied`:
  * the provider account may not call. `negotiation-failed`: the provider refused or timed out.
- * `not-found`: the call is over or belongs to someone else. `voice-unconfigured`: no OpenAI key.
+ * `not-found`: the call is over or belongs to someone else.
  */
 export const ThreadCallErrorReason = Schema.Literals([
   "provider-unsupported",
-  "voice-unconfigured",
   "session-stopped",
   "busy",
   "provider-denied",

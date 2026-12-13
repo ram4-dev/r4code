@@ -166,6 +166,38 @@ const blockedPatches = (committed: Deferred.Deferred<void>, release: Deferred.De
     ),
   ).pipe(Layer.provide(Repository.layer));
 
+/** The repository whose bot insert commits, then blocks until the test interrupts the fiber. */
+const blockedInserts = (committed: Deferred.Deferred<void>, release: Deferred.Deferred<void>) =>
+  Layer.effect(
+    Repository.ProjectBotRepository,
+    Effect.map(Repository.ProjectBotRepository, (repository) =>
+      Repository.ProjectBotRepository.of({
+        ...repository,
+        upsertBot: (bot, event) =>
+          repository.upsertBot(bot, event).pipe(
+            Effect.tap(() => Deferred.succeed(committed, undefined)),
+            Effect.tap(() => Deferred.await(release)),
+          ),
+      }),
+    ),
+  ).pipe(Layer.provide(Repository.layer));
+
+/** The repository whose bot insert waits for the test to interrupt it, so nothing is written. */
+const stalledInserts = (started: Deferred.Deferred<void>, release: Deferred.Deferred<void>) =>
+  Layer.effect(
+    Repository.ProjectBotRepository,
+    Effect.map(Repository.ProjectBotRepository, (repository) =>
+      Repository.ProjectBotRepository.of({
+        ...repository,
+        upsertBot: (bot, event) =>
+          Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.andThen(repository.upsertBot(bot, event)),
+          ),
+      }),
+    ),
+  ).pipe(Layer.provide(Repository.layer));
+
 const botInput = (overrides: Partial<ProjectBotCreateInput> = {}): ProjectBotCreateInput => ({
   projectId: projectA,
   name: "Review Bot",
@@ -599,6 +631,66 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
       const after = yield* bots.snapshot(projectA);
       expect([after.bots[0]!.notes, after.bots[0]!.notesVersion]).toEqual(["Only small diffs.", 2]);
     }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("a create cancelled after it commits keeps the bot everywhere", () =>
+    Effect.gen(function* () {
+      const committed = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      yield* Effect.gen(function* () {
+        const bots = yield* ProjectBots.ProjectBots;
+        const registry = yield* ProjectBotRegistry.ProjectBotRegistry;
+        const repository = yield* Repository.ProjectBotRepository;
+
+        // Cancelled once the real transaction has committed, so only the cache update is left.
+        const fiber = yield* bots.create(owner, botInput()).pipe(Effect.forkChild);
+        yield* Deferred.await(committed);
+        yield* Fiber.interrupt(fiber);
+        yield* Deferred.succeed(release, undefined);
+
+        const rows = yield* repository.listBots();
+        expect(rows).toHaveLength(1);
+        const botId = rows[0]!.botId;
+        expect(Option.getOrThrow(yield* registry.bot(botId)).name).toBe("Review Bot");
+
+        const after = yield* bots.snapshot(projectA);
+        expect(after.bots.map((entry) => entry.botId)).toEqual([botId]);
+        expect(after.events.map((entry) => entry.kind)).toEqual(["created"]);
+
+        // The committed bot now holds its name, exactly as a completed create would.
+        const retried = yield* bots.create(owner, botInput()).pipe(Effect.flip);
+        expect(retried.reason).toBe("name_taken");
+        expect(yield* repository.listBots()).toHaveLength(1);
+      }).pipe(Effect.provide(layerWith(blockedInserts(committed, release))));
+    }),
+  );
+
+  it.effect("a create cancelled before it commits leaves no bot and can be retried", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      yield* Effect.gen(function* () {
+        const bots = yield* ProjectBots.ProjectBots;
+        const registry = yield* ProjectBotRegistry.ProjectBotRegistry;
+        const repository = yield* Repository.ProjectBotRepository;
+
+        // Cancelled while the insert is still pending, so nothing reached the database.
+        const fiber = yield* bots.create(owner, botInput()).pipe(Effect.forkChild);
+        yield* Deferred.await(started);
+        yield* Fiber.interrupt(fiber);
+        yield* Deferred.succeed(release, undefined);
+
+        expect(yield* repository.listBots()).toHaveLength(0);
+        expect(yield* registry.projectBots(projectA)).toHaveLength(0);
+        expect((yield* bots.snapshot(projectA)).events).toHaveLength(0);
+
+        const created = yield* bots.create(owner, botInput());
+        const after = yield* bots.snapshot(projectA);
+        expect(after.bots.map((entry) => entry.botId)).toEqual([created.botId]);
+        expect(after.events.map((entry) => entry.kind)).toEqual(["created"]);
+        expect(yield* repository.listBots()).toHaveLength(1);
+      }).pipe(Effect.provide(layerWith(stalledInserts(started, release))));
+    }),
   );
 
   it.effect("a write cancelled after it commits leaves memory on the row's notes", () =>

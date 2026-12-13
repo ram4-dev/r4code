@@ -85,7 +85,10 @@ export class ProjectBotRegistry extends Context.Service<
     /** The bot whose run started this thread. */
     readonly botForThread: (threadId: ThreadId) => Effect.Effect<Option.Option<ProjectBot>>;
     readonly isBotThread: (threadId: ThreadId) => Effect.Effect<boolean>;
-    /** Creates the bot's row and event together, then stores the row. */
+    /**
+     * Creates the bot's row and event together, then stores the row. The write and the cache update
+     * are one uninterruptible section; a cancelled create reconciles memory from the row.
+     */
     readonly insert: (
       bot: ProjectBot,
       event: Repository.NewProjectBotEvent,
@@ -211,8 +214,20 @@ export const make = Effect.gen(function* () {
 
   const insert: ProjectBotRegistry["Service"]["insert"] = Effect.fn("ProjectBotRegistry.insert")(
     function* (next, event) {
-      yield* repository.upsertBot(toRecord(next), event);
-      yield* remember(next);
+      yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          yield* restore(
+            repository
+              .upsertBot(toRecord(next), event)
+              .pipe(
+                Effect.onInterrupt(() =>
+                  refresh(next.botId).pipe(Effect.ignoreCause({ log: true })),
+                ),
+              ),
+          );
+          yield* remember(next);
+        }),
+      );
     },
   );
 

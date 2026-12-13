@@ -23,6 +23,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
@@ -51,6 +52,7 @@ class Threads extends Context.Service<
     readonly projectOf: Map<ThreadId, ProjectId>;
     readonly ends: Map<ThreadId, Deferred.Deferred<string>>;
     readonly interrupted: Array<ThreadId>;
+    readonly unreadableShells: ReadonlySet<ThreadId>;
   }
 >()("t3/bots/ProjectBots.test/Threads") {}
 
@@ -63,17 +65,19 @@ const endOf = (threads: Threads["Service"], threadId: ThreadId) => {
   return end;
 };
 
-const layerThreads = Layer.effect(
-  Threads,
-  Effect.gen(function* () {
-    return Threads.of({
-      launched: yield* Queue.unbounded<ThreadLaunch.ThreadLaunchInput>(),
-      projectOf: new Map(),
-      ends: new Map(),
-      interrupted: [],
-    });
-  }),
-);
+const layerThreads = (unreadableShells: ReadonlySet<ThreadId> = new Set()) =>
+  Layer.effect(
+    Threads,
+    Effect.gen(function* () {
+      return Threads.of({
+        launched: yield* Queue.unbounded<ThreadLaunch.ThreadLaunchInput>(),
+        projectOf: new Map(),
+        ends: new Map(),
+        interrupted: [],
+        unreadableShells,
+      });
+    }),
+  );
 
 const layerThreadServices = Layer.unwrap(
   Effect.gen(function* () {
@@ -107,7 +111,10 @@ const layerThreadServices = Layer.unwrap(
               .filter(([, projectId]) => projectId === input.projectId)
               .map(([id]) => ({ id, projectId: input.projectId, title: "bot run" }) as never),
           ),
-        getThreadShell: (threadId) => Effect.succeed(shell(threadId)),
+        getThreadShell: (threadId) =>
+          threads.unreadableShells.has(threadId)
+            ? Effect.die(`the shell of ${threadId} could not be read`)
+            : Effect.succeed(shell(threadId)),
         getProjectThreadRecords: () => Effect.succeed({ runs: [] } as never),
         waitForThread: (input) =>
           Deferred.await(endOf(threads, input.threadId)).pipe(
@@ -129,6 +136,7 @@ const layerThreadServices = Layer.unwrap(
 
 const layerWith = (
   repository: Layer.Layer<Repository.ProjectBotRepository, never, SqlClient.SqlClient>,
+  unreadableShells: ReadonlySet<ThreadId> = new Set(),
 ) =>
   Layer.effect(ProjectBoard.ProjectBoard, ProjectBoard.make).pipe(
     Layer.provideMerge(BoardRepository.layer),
@@ -149,7 +157,7 @@ const layerWith = (
       }),
     ),
     Layer.provide(layerThreadServices),
-    Layer.provideMerge(layerThreads),
+    Layer.provideMerge(layerThreads(unreadableShells)),
     Layer.provideMerge(SqlitePersistence.layerMemory),
     Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-project-bots-test-" })),
   );
@@ -606,6 +614,125 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
       const written = yield* bots.updateNotes(restartedThread, "Bea prefers small diffs.");
       expect([written.notes, written.notesVersion]).toEqual(["Bea prefers small diffs.", 2]);
     }).pipe(Effect.provide(layerWith(layerSeeded(seed))));
+  });
+
+  it.effect("a run a restart cannot recover does not keep the others from starting", () => {
+    const at = "2026-12-09T00:00:00.000Z";
+    const unreadable = ThreadId.make("thread:unreadable-run");
+    const relaunched = ThreadId.make("thread:relaunched-run");
+    const queuedThread = ThreadId.make("bot-run-queued");
+    const brokenRun = ProjectBotRunId.make("bot-run:broken");
+    const wholeRun = ProjectBotRunId.make("bot-run:whole");
+    const queuedRun = ProjectBotRunId.make("bot-run:queued");
+    const warnings: string[] = [];
+    const logger = Logger.make((entry) => {
+      warnings.push(Logger.formatLogFmt.log(entry));
+    });
+
+    const seed = (repository: Repository.ProjectBotRepository["Service"]) =>
+      Effect.gen(function* () {
+        const seeded = (botId: string, name: string): ProjectBot => ({
+          ...botInput({ name }),
+          botId: ProjectBotId.make(botId),
+          notes: "",
+          notesVersion: 0,
+          status: "active",
+          createdAt: DateTime.makeUnsafe(at),
+          updatedAt: DateTime.makeUnsafe(at),
+        });
+        const event = (
+          bot: ProjectBot,
+          kind: ProjectBotEventKind,
+          runId: ProjectBotRunId | null = null,
+        ): Repository.NewProjectBotEvent => ({
+          botId: bot.botId,
+          botName: bot.name,
+          projectId: projectA,
+          kind,
+          actor: BOARD_OWNER_PARTICIPANT_ID,
+          actorName: "Owner",
+          runId,
+          detail: null,
+          at,
+        });
+        const addBot = (bot: ProjectBot) =>
+          repository.upsertBot(
+            {
+              botId: bot.botId,
+              projectId: bot.projectId,
+              name: bot.name,
+              settingsJson: ProjectBotRegistry.settingsJsonOf(bot),
+              notes: bot.notes,
+              notesVersion: bot.notesVersion,
+              status: bot.status,
+              createdAt: at,
+              updatedAt: at,
+            },
+            event(bot, "created"),
+          );
+        const addRun = (bot: ProjectBot, runId: ProjectBotRunId, prompt: string) =>
+          repository.insertRun(
+            {
+              runId,
+              botId: bot.botId,
+              projectId: projectA,
+              postId: null,
+              invokedBy: BOARD_OWNER_PARTICIPANT_ID,
+              invokedByName: "Owner",
+              requestedByMemberId: null,
+              hop: 0,
+              prompt,
+              createdBy: "user",
+              queuedAt: at,
+            },
+            event(bot, "invoked", runId),
+          );
+        const startRun = (bot: ProjectBot, runId: ProjectBotRunId, threadId: ThreadId) =>
+          repository.transitionRun({
+            runId,
+            from: "queued",
+            to: "running",
+            threadId,
+            notesVersion: bot.notesVersion,
+            startedAt: at,
+            event: event(bot, "run_started", runId),
+          });
+
+        const broken = seeded("bot-broken", "Broken Bot");
+        const whole = seeded("bot-whole", "Whole Bot");
+        const waiting = seeded("bot-waiting", "Waiting Bot");
+        for (const bot of [broken, whole, waiting]) yield* addBot(bot);
+        yield* addRun(broken, brokenRun, "Review the broken diff.");
+        yield* startRun(broken, brokenRun, unreadable);
+        yield* addRun(whole, wholeRun, "Review the whole diff.");
+        yield* startRun(whole, wholeRun, relaunched);
+        yield* addRun(waiting, queuedRun, "Triage the queue.");
+      }).pipe(Effect.orDie);
+
+    return Effect.gen(function* () {
+      const threads = yield* Threads;
+      const launches = [yield* Queue.take(threads.launched), yield* Queue.take(threads.launched)];
+      expect(launches.map((launch) => launch.threadId).toSorted()).toEqual(
+        [relaunched, queuedThread].toSorted(),
+      );
+      expect(
+        launches.find((launch) => launch.threadId === relaunched)?.initialMessage?.text,
+      ).toContain("Review the whole diff.");
+      expect(
+        launches.find((launch) => launch.threadId === queuedThread)?.initialMessage?.text,
+      ).toContain("Triage the queue.");
+      expect(
+        warnings.filter(
+          (line) => line.includes("Bot run recovery failed") && line.includes(brokenRun),
+        ),
+      ).toHaveLength(1);
+    }).pipe(
+      Effect.provide(
+        layerWith(layerSeeded(seed), new Set([unreadable])).pipe(
+          Layer.provideMerge(Logger.layer([logger], { mergeWithExisting: false })),
+        ),
+      ),
+    );
   });
 
   it.effect(

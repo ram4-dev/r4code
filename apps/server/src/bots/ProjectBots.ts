@@ -661,12 +661,11 @@ export const make = Effect.gen(function* () {
   // launch), then fill every active bot's free slots. The runs are read before the service exists,
   // so a run a new mention starts meanwhile is never taken for one a restart cut short.
   const restarted = yield* repository.runsWithStatus("running").pipe(Effect.orDie);
-  yield* Effect.gen(function* () {
-    for (const run of restarted) {
+  const recoverRun = Effect.fn("ProjectBots.recoverRun")(
+    function* (run: Repository.ProjectBotRunRecord) {
       const found = yield* registry.bot(run.botId);
       if (Option.isNone(found) || run.threadId === null) {
-        yield* settleRun(run, "failed", "The run was lost in a restart.");
-        continue;
+        return yield* settleRun(run, "failed", "The run was lost in a restart.");
       }
       const threadId = run.threadId;
       yield* registry.bindThread(threadId, run.botId);
@@ -693,9 +692,27 @@ export const make = Effect.gen(function* () {
               )
             : watch(run, threadId);
       yield* resume.pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(scope));
-    }
-    const bots = yield* repository.listBots();
-    yield* Effect.forEach(bots, (bot) => pump(bot.botId), { discard: true });
+    },
+    (effect, run) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Bot run recovery failed", { runId: run.runId, cause }),
+        ),
+      ),
+  );
+  yield* Effect.gen(function* () {
+    for (const run of restarted) yield* recoverRun(run);
+    const bots = yield* repository.listBots().pipe(Effect.orElseSucceed(() => []));
+    yield* Effect.forEach(
+      bots,
+      (bot) =>
+        pump(bot.botId).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Bot run pump failed", { botId: bot.botId, cause }),
+          ),
+        ),
+      { discard: true },
+    );
   }).pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(scope));
 
   return ProjectBots.of({ snapshot, subscribe, create, update, setStatus, invoke, updateNotes });

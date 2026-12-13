@@ -49,7 +49,7 @@ export type ThreadCallRef = typeof ThreadCallRef.Type;
 /**
  * `hangup`: someone hung up. `provider-closed` / `provider-error`: the provider ended it.
  * `disconnected`: no client followed the call for the reconnect window. `access-revoked`: the
- * member who started it lost the thread. `thread-deleted`: the thread was deleted.
+ * member who started it lost the thread.
  */
 export const ThreadCallEndReason = Schema.Literals([
   "hangup",
@@ -57,7 +57,6 @@ export const ThreadCallEndReason = Schema.Literals([
   "provider-error",
   "disconnected",
   "access-revoked",
-  "thread-deleted",
 ]);
 export type ThreadCallEndReason = typeof ThreadCallEndReason.Type;
 

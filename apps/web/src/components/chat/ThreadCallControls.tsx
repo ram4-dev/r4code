@@ -36,8 +36,6 @@ function SettledDetail({ state }: { readonly state: Settled }) {
       return <T>The call ended while you were offline.</T>;
     case "access-revoked":
       return <T>You lost access to this thread.</T>;
-    case "thread-deleted":
-      return <T>The thread was deleted.</T>;
     case "voice-unconfigured":
       return <T>Add an OpenAI key in Settings → Voice to call this agent.</T>;
     case "provider-closed":

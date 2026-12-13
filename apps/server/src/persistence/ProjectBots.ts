@@ -161,6 +161,11 @@ export class ProjectBotRepository extends Context.Service<
       readonly endedAt?: string;
       readonly event: NewProjectBotEvent;
     }) => Effect.Effect<boolean, PersistenceSqlError>;
+    /** Pins a running run's notes to the version its next write was given. */
+    readonly setRunNotesVersion: (
+      runId: ProjectBotRunId,
+      notesVersion: number,
+    ) => Effect.Effect<void, PersistenceSqlError>;
     /**
      * Replaces the notes a run read: the write lands only while they still carry the run's
      * version, and the run moves on to the version it produced.
@@ -467,6 +472,15 @@ export const make = Effect.gen(function* () {
       )
       .pipe(Effect.mapError(failed("transitionRun")));
 
+  const setRunNotesVersion: ProjectBotRepository["Service"]["setRunNotesVersion"] = (
+    runId,
+    notesVersion,
+  ) =>
+    sql`
+      UPDATE project_bot_runs SET notes_version = ${notesVersion}
+      WHERE run_id = ${runId} AND status = 'running'
+    `.pipe(Effect.asVoid, Effect.mapError(failed("setRunNotesVersion")));
+
   const appendEvent: ProjectBotRepository["Service"]["appendEvent"] = (event) =>
     insertEvent(event).pipe(Effect.asVoid, Effect.mapError(failed("appendEvent")));
 
@@ -510,6 +524,7 @@ export const make = Effect.gen(function* () {
     runThreads,
     openRunThreads,
     transitionRun,
+    setRunNotesVersion,
     writeRunNotes,
     appendEvent,
     recentRuns,

@@ -151,6 +151,21 @@ it.effect("lets a bot's run organize only its own thread", () =>
 );
 
 it.effect.each([
+  {
+    tool: "unlink_pull_requests",
+    params: { threadId: ownerThread, states: ["open"] },
+  },
+  { tool: "link_issue", params: { threadId: ownerThread, url: "https://example.test/issues/1" } },
+])("keeps a bot's run from pointing $tool at another thread", ({ tool, params }) =>
+  Effect.gen(function* () {
+    const failure = yield* call(botThread, tool, params).pipe(Effect.flip);
+    expect(failure.code).toBe("capability_denied");
+    yield* call(botThread, tool, { ...params, threadId: botThread });
+    yield* call(ownerThread, tool, params);
+  }),
+);
+
+it.effect.each([
   { tool: "watch_pull_request", params: { threadId: ownerThread } },
   { tool: "watch_pull_request", params: { threadId: botThread } },
   { tool: "watch_pull_request", params: {} },

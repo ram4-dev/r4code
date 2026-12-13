@@ -159,6 +159,19 @@ const layer = layerWith(Repository.layer);
 /** The repository alone, so rows can be written before the registry is built. */
 const layerRepository = Repository.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
 
+/** Rows written before the service starts, as a restart finds them. */
+const layerSeeded = (
+  seed: (repository: Repository.ProjectBotRepository["Service"]) => Effect.Effect<void>,
+) =>
+  Layer.effect(
+    Repository.ProjectBotRepository,
+    Effect.gen(function* () {
+      const repository = yield* Repository.ProjectBotRepository;
+      yield* seed(repository);
+      return repository;
+    }),
+  ).pipe(Layer.provide(Repository.layer));
+
 /** The repository whose patch write commits, then blocks until the test interrupts the fiber. */
 const blockedPatches = (committed: Deferred.Deferred<void>, release: Deferred.Deferred<void>) =>
   Layer.effect(
@@ -483,6 +496,93 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
       ).toBe("The bot runs only the mentions it was woken by.");
     }).pipe(Effect.provide(layerRepository)),
   );
+
+  it.effect("a relaunch after a crash writes the notes its prompt showed", () => {
+    const restartedThread = ThreadId.make("thread:restarted-run");
+    const restartedRunId = ProjectBotRunId.make("bot-run:restarted");
+    const at = "2026-12-09T00:00:00.000Z";
+    const seed = (repository: Repository.ProjectBotRepository["Service"]) =>
+      Effect.gen(function* () {
+        const bot: ProjectBot = {
+          ...botInput(),
+          botId: ProjectBotId.make("bot-restarted"),
+          notes: "",
+          notesVersion: 0,
+          status: "active",
+          createdAt: DateTime.makeUnsafe(at),
+          updatedAt: DateTime.makeUnsafe(at),
+        };
+        const event = (kind: ProjectBotEventKind): Repository.NewProjectBotEvent => ({
+          botId: bot.botId,
+          botName: bot.name,
+          projectId: projectA,
+          kind,
+          actor: BOARD_OWNER_PARTICIPANT_ID,
+          actorName: "Owner",
+          runId: kind === "created" ? null : restartedRunId,
+          detail: null,
+          at,
+        });
+        yield* repository.upsertBot(
+          {
+            botId: bot.botId,
+            projectId: bot.projectId,
+            name: bot.name,
+            settingsJson: ProjectBotRegistry.settingsJsonOf(bot),
+            notes: bot.notes,
+            notesVersion: bot.notesVersion,
+            status: bot.status,
+            createdAt: at,
+            updatedAt: at,
+          },
+          event("created"),
+        );
+        yield* repository.insertRun(
+          {
+            runId: restartedRunId,
+            botId: bot.botId,
+            projectId: projectA,
+            postId: null,
+            invokedBy: BOARD_OWNER_PARTICIPANT_ID,
+            invokedByName: "Owner",
+            requestedByMemberId: null,
+            hop: 0,
+            prompt: "Review the diff.",
+            createdBy: "user",
+            queuedAt: at,
+          },
+          event("invoked"),
+        );
+        yield* repository.transitionRun({
+          runId: restartedRunId,
+          from: "queued",
+          to: "running",
+          threadId: restartedThread,
+          notesVersion: bot.notesVersion,
+          startedAt: at,
+          event: event("run_started"),
+        });
+        // The owner edits while the crash left the run running before its thread existed.
+        yield* repository.writeBotPatch({
+          botId: bot.botId,
+          notes: "Only small diffs.",
+          expectedNotesVersion: bot.notesVersion,
+          updatedAt: at,
+          event: event("notes_updated"),
+        });
+      }).pipe(Effect.orDie);
+
+    return Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const threads = yield* Threads;
+      const launch = yield* Queue.take(threads.launched);
+      expect(launch.threadId).toBe(restartedThread);
+      expect(launch.initialMessage?.text).toContain("Only small diffs.");
+
+      const written = yield* bots.updateNotes(restartedThread, "Bea prefers small diffs.");
+      expect([written.notes, written.notesVersion]).toEqual(["Bea prefers small diffs.", 2]);
+    }).pipe(Effect.provide(layerWith(layerSeeded(seed))));
+  });
 
   it.effect(
     "pausing keeps the queue, lets a started run finish, and resuming starts the next",

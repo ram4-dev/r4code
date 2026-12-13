@@ -87,6 +87,12 @@ const BOT_OWN_THREAD_TOOLS = new Set([
   "t3_thread_update",
   "t3_thread_organize",
   "t3_workflow_stop",
+  "link_pull_request",
+  "link_pull_requests",
+  "unlink_pull_request",
+  "unlink_pull_requests",
+  "link_issue",
+  "unlink_issue",
 ]);
 
 const outsideProject = (what: string, reason = SHARED_REASON) =>

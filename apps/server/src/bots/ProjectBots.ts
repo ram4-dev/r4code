@@ -666,7 +666,17 @@ export const make = Effect.gen(function* () {
       const shell = yield* threads.getThreadShell(threadId);
       const resume =
         shell === null && found.value.status === "active"
-          ? launchRun(found.value, run, threadId)
+          ? repository
+              .setRunNotesVersion(run.runId, found.value.notesVersion)
+              .pipe(
+                Effect.andThen(
+                  launchRun(
+                    found.value,
+                    { ...run, notesVersion: found.value.notesVersion },
+                    threadId,
+                  ),
+                ),
+              )
           : shell === null
             ? settleRun(
                 run,

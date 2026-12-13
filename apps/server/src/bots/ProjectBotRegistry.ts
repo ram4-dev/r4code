@@ -85,6 +85,22 @@ export class ProjectBotRegistry extends Context.Service<
       bot: ProjectBot,
       event: Repository.NewProjectBotEvent,
     ) => Effect.Effect<void, PersistenceSqlError>;
+    /**
+     * Writes the bot's name, settings and status, then stores the row as written: the notes and
+     * version in memory stay whatever the row has, never the caller's copy.
+     */
+    readonly writeSettings: (
+      bot: ProjectBot,
+      event: Repository.NewProjectBotEvent,
+    ) => Effect.Effect<ProjectBot, PersistenceSqlError>;
+    /** Writes an owner's notes edit, which only lands while the row still carries its version. */
+    readonly writeNotes: (
+      bot: ProjectBot,
+      expectedNotesVersion: number,
+      event: Repository.NewProjectBotEvent,
+    ) => Effect.Effect<ProjectBot, PersistenceSqlError | Repository.ProjectBotNotesConflict>;
+    /** Stores the bot's row as it is now, for when a write's outcome is uncertain. */
+    readonly refresh: (botId: ProjectBotId) => Effect.Effect<void, PersistenceSqlError>;
     /** Stores a bot whose row and event are already written. */
     readonly remember: (bot: ProjectBot) => Effect.Effect<void>;
     /** Call once the run's thread is stored, before the thread is launched. */
@@ -198,6 +214,32 @@ export const make = Effect.gen(function* () {
       publishChange(next.projectId),
     );
 
+  const writeSettings: ProjectBotRegistry["Service"]["writeSettings"] = Effect.fn(
+    "ProjectBotRegistry.writeSettings",
+  )(function* (next, event) {
+    const stored = fromRecord(yield* repository.updateBotSettings(toRecord(next), event));
+    yield* remember(stored);
+    return stored;
+  });
+
+  const writeNotes: ProjectBotRegistry["Service"]["writeNotes"] = Effect.fn(
+    "ProjectBotRegistry.writeNotes",
+  )(function* (next, expectedNotesVersion, event) {
+    const stored = fromRecord(
+      yield* repository.updateBotNotes(toRecord(next), expectedNotesVersion, event),
+    );
+    yield* remember(stored);
+    return stored;
+  });
+
+  const refresh: ProjectBotRegistry["Service"]["refresh"] = Effect.fn("ProjectBotRegistry.refresh")(
+    function* (botId) {
+      const record = yield* repository.getBot(botId);
+      if (record === undefined) return;
+      yield* remember(fromRecord(record));
+    },
+  );
+
   const bindThread: ProjectBotRegistry["Service"]["bindThread"] = (threadId, botId) =>
     Ref.update(threads, (all) => new Map(all).set(threadId, botId));
 
@@ -220,6 +262,9 @@ export const make = Effect.gen(function* () {
     botForThread,
     isBotThread,
     write,
+    writeSettings,
+    writeNotes,
+    refresh,
     remember,
     bindThread,
     beginRun,

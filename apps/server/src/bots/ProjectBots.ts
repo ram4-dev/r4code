@@ -461,16 +461,13 @@ export const make = Effect.gen(function* () {
           const current = yield* projectBot(input.projectId, input.botId);
           if (current.status === "archived")
             return yield* new ProjectBotError({ reason: "archived" });
-          if (input.notes !== undefined && (input.notesVersion ?? 0) !== current.notesVersion) {
+          const notes = input.notes;
+          if (notes !== undefined && (input.notesVersion ?? 0) !== current.notesVersion) {
             return yield* new ProjectBotError({ reason: "notes_conflict" });
           }
           yield* assertNameFree(input.projectId, input.name, input.botId);
           const at = yield* DateTime.now;
-          const notesWrite =
-            input.notes === undefined
-              ? { notes: current.notes, notesVersion: current.notesVersion }
-              : { notes: input.notes, notesVersion: current.notesVersion + 1 };
-          const bot: ProjectBot = {
+          const next: ProjectBot = {
             ...current,
             name: input.name.trim(),
             instructions: input.instructions,
@@ -480,13 +477,22 @@ export const make = Effect.gen(function* () {
             toolOverrides: input.toolOverrides,
             credentialRefs: [...new Set(input.credentialRefs)],
             maxConcurrentRuns: input.maxConcurrentRuns,
-            ...notesWrite,
+            ...(notes === undefined ? {} : { notes, notesVersion: current.notesVersion + 1 }),
             updatedAt: at,
           };
-          yield* registry
-            .write(bot, event(bot, "updated", actor, DateTime.formatIso(at)))
-            .pipe(Effect.mapError(failed));
-          return bot;
+          const updated = event(next, "updated", actor, DateTime.formatIso(at));
+          const written =
+            notes === undefined
+              ? registry.writeSettings(next, updated)
+              : registry.writeNotes(next, current.notesVersion, updated).pipe(
+                  Effect.catchTags({
+                    ProjectBotNotesConflict: () =>
+                      Effect.fail(new ProjectBotError({ reason: "notes_conflict" })),
+                  }),
+                );
+          return yield* written.pipe(
+            Effect.mapError((error) => (error._tag === "ProjectBotError" ? error : failed())),
+          );
         }),
       );
       // A higher limit frees slots for the queue.
@@ -505,10 +511,10 @@ export const make = Effect.gen(function* () {
             yield* assertNameFree(current.projectId, current.name, current.botId);
           const at = yield* DateTime.now;
           const iso = DateTime.formatIso(at);
-          const bot: ProjectBot = { ...current, status: input.status, updatedAt: at };
+          const next: ProjectBot = { ...current, status: input.status, updatedAt: at };
           // The status flips first: from here no run of this bot starts, whatever path reaches it.
-          yield* registry
-            .write(bot, event(bot, statusEvent(current.status, input.status), actor, iso))
+          const bot = yield* registry
+            .writeSettings(next, event(next, statusEvent(current.status, input.status), actor, iso))
             .pipe(Effect.mapError(failed));
           return { bot, iso };
         }),
@@ -610,34 +616,53 @@ export const make = Effect.gen(function* () {
             return yield* new ProjectBotError({ reason: "archived" });
           }
           const at = yield* DateTime.now;
-          // The run replaces only the notes its prompt carried; the row and event commit together
-          // or not at all, and its own write moves its bound version on.
-          const written = yield* repository
-            .writeRunNotes({
-              botId: latest.value.botId,
-              runId: run.runId,
-              expectedNotesVersion: run.notesVersion,
-              notes,
-              at: DateTime.formatIso(at),
-              event: event(latest.value, "notes_updated", runActor(run), DateTime.formatIso(at), {
-                runId: run.runId,
-              }),
-            })
-            .pipe(
-              Effect.catchTags({
-                ProjectBotNotesConflict: () =>
-                  Effect.fail(new ProjectBotError({ reason: "notes_conflict" })),
-              }),
-              Effect.mapError((error) => (error._tag === "ProjectBotError" ? error : failed())),
-            );
-          const bot: ProjectBot = {
-            ...latest.value,
-            notes: written.notes,
-            notesVersion: written.notesVersion,
-            updatedAt: at,
-          };
-          yield* registry.remember(bot);
-          return bot;
+          const botId = latest.value.botId;
+          return yield* Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              // The run replaces only the notes its prompt carried; the row and event commit
+              // together or not at all, and its own write moves its bound version on. An
+              // interrupt can leave the commit uncertain, so memory is read back from the row.
+              const written = yield* restore(
+                repository
+                  .writeRunNotes({
+                    botId,
+                    runId: run.runId,
+                    expectedNotesVersion: run.notesVersion,
+                    notes,
+                    at: DateTime.formatIso(at),
+                    event: event(
+                      latest.value,
+                      "notes_updated",
+                      runActor(run),
+                      DateTime.formatIso(at),
+                      {
+                        runId: run.runId,
+                      },
+                    ),
+                  })
+                  .pipe(
+                    Effect.catchTags({
+                      ProjectBotNotesConflict: () =>
+                        Effect.fail(new ProjectBotError({ reason: "notes_conflict" })),
+                    }),
+                    Effect.mapError((error) =>
+                      error._tag === "ProjectBotError" ? error : failed(),
+                    ),
+                    Effect.onInterrupt(() =>
+                      registry.refresh(botId).pipe(Effect.ignoreCause({ log: true })),
+                    ),
+                  ),
+              );
+              const bot: ProjectBot = {
+                ...latest.value,
+                notes: written.notes,
+                notesVersion: written.notesVersion,
+                updatedAt: at,
+              };
+              yield* registry.remember(bot);
+              return bot;
+            }),
+          );
         }),
       );
     },

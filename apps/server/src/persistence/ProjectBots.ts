@@ -86,11 +86,31 @@ export class ProjectBotRepository extends Context.Service<
   ProjectBotRepository,
   {
     readonly listBots: () => Effect.Effect<ReadonlyArray<ProjectBotRecord>, PersistenceSqlError>;
-    /** Writes the bot and its event together. */
+    /** Creates the bot and its event together; an existing row is never rewritten. */
     readonly upsertBot: (
       bot: ProjectBotRecord,
       event: NewProjectBotEvent,
     ) => Effect.Effect<void, PersistenceSqlError>;
+    readonly getBot: (
+      botId: ProjectBotId,
+    ) => Effect.Effect<ProjectBotRecord | undefined, PersistenceSqlError>;
+    /**
+     * Writes a bot's name, settings and status with its event, leaving its notes and version as
+     * the row has them, and returns the row as stored.
+     */
+    readonly updateBotSettings: (
+      bot: ProjectBotRecord,
+      event: NewProjectBotEvent,
+    ) => Effect.Effect<ProjectBotRecord, PersistenceSqlError>;
+    /**
+     * Writes a bot the owner edited, notes included. The notes land only while they still carry
+     * the version the editor saw; the record's settings and status go with them.
+     */
+    readonly updateBotNotes: (
+      bot: ProjectBotRecord,
+      expectedNotesVersion: number,
+      event: NewProjectBotEvent,
+    ) => Effect.Effect<ProjectBotRecord, ProjectBotNotesConflict | PersistenceSqlError>;
     /**
      * Queues a run and its `invoked` event together. A post that already queued a run of this bot
      * returns that run with `created: false`.
@@ -285,18 +305,67 @@ export const make = Effect.gen(function* () {
               ${bot.botId}, ${bot.projectId}, ${bot.name}, ${bot.settingsJson}, ${bot.notes},
               ${bot.notesVersion}, ${bot.status}, ${bot.createdAt}, ${bot.updatedAt}
             )
-            ON CONFLICT (bot_id) DO UPDATE SET
-              name = excluded.name,
-              settings_json = excluded.settings_json,
-              notes = excluded.notes,
-              notes_version = excluded.notes_version,
-              status = excluded.status,
-              updated_at = excluded.updated_at
           `;
           yield* insertEvent(event);
         }),
       )
       .pipe(Effect.mapError(failed("upsertBot")));
+
+  const getBot: ProjectBotRepository["Service"]["getBot"] = (botId) =>
+    sql<BotRow>`SELECT * FROM project_bots WHERE bot_id = ${botId}`.pipe(
+      Effect.map((rows) => (rows[0] === undefined ? undefined : toBot(rows[0]))),
+      Effect.mapError(failed("getBot")),
+    );
+
+  const updateBotSettings: ProjectBotRepository["Service"]["updateBotSettings"] = (bot, event) =>
+    sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const rows = yield* sql<BotRow>`
+            UPDATE project_bots SET
+              name = ${bot.name},
+              settings_json = ${bot.settingsJson},
+              status = ${bot.status},
+              updated_at = ${bot.updatedAt}
+            WHERE bot_id = ${bot.botId}
+            RETURNING *
+          `;
+          yield* insertEvent(event);
+          return toBot(rows[0]!);
+        }),
+      )
+      .pipe(Effect.mapError(failed("updateBotSettings")));
+
+  const updateBotNotes: ProjectBotRepository["Service"]["updateBotNotes"] = (
+    bot,
+    expectedNotesVersion,
+    event,
+  ) =>
+    sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const rows = yield* sql<BotRow>`
+            UPDATE project_bots SET
+              name = ${bot.name},
+              settings_json = ${bot.settingsJson},
+              notes = ${bot.notes},
+              notes_version = notes_version + 1,
+              status = ${bot.status},
+              updated_at = ${bot.updatedAt}
+            WHERE bot_id = ${bot.botId} AND notes_version = ${expectedNotesVersion}
+            RETURNING *
+          `;
+          const row = rows[0];
+          if (row === undefined) return yield* new ProjectBotNotesConflict();
+          yield* insertEvent(event);
+          return toBot(row);
+        }),
+      )
+      .pipe(
+        Effect.mapError((error) =>
+          error._tag === "ProjectBotNotesConflict" ? error : failed("updateBotNotes")(error),
+        ),
+      );
 
   const getRun: ProjectBotRepository["Service"]["getRun"] = (runId) =>
     sql<RunRow>`SELECT * FROM project_bot_runs WHERE run_id = ${runId}`.pipe(
@@ -439,6 +508,9 @@ export const make = Effect.gen(function* () {
   return {
     listBots,
     upsertBot,
+    getBot,
+    updateBotSettings,
+    updateBotNotes,
     insertRun,
     getRun,
     runForThread,

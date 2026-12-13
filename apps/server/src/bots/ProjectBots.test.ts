@@ -15,10 +15,12 @@ import {
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
 import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
@@ -27,6 +29,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as BoardRepository from "../persistence/ProjectBoard.ts";
+import * as Repository from "../persistence/ProjectBots.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectBotRegistry from "./ProjectBotRegistry.ts";
 import * as ProjectBots from "./ProjectBots.ts";
@@ -118,26 +121,34 @@ const layerThreadServices = Layer.unwrap(
   }),
 );
 
-const layer = Layer.effect(ProjectBoard.ProjectBoard, ProjectBoard.make).pipe(
-  Layer.provideMerge(BoardRepository.layer),
-  Layer.provideMerge(ProjectBots.layer),
-  Layer.provideMerge(ProjectBotRegistry.layer),
-  Layer.provideMerge(ProjectMemberGrants.layerGrants),
-  Layer.provide(
-    Layer.mock(ProjectStore.ProjectStoreV2)({
-      getShell: (projectId) =>
-        Effect.succeed(
-          projectId === projectA || projectId === projectB
-            ? Option.some({ id: projectId, title: `Project ${projectId}` } as never)
-            : Option.none(),
-        ),
-    }),
-  ),
-  Layer.provide(layerThreadServices),
-  Layer.provideMerge(layerThreads),
-  Layer.provideMerge(SqlitePersistence.layerMemory),
-  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-project-bots-test-" })),
-);
+const layerWith = (
+  repository: Layer.Layer<Repository.ProjectBotRepository, never, SqlClient.SqlClient>,
+) =>
+  Layer.effect(ProjectBoard.ProjectBoard, ProjectBoard.make).pipe(
+    Layer.provideMerge(BoardRepository.layer),
+    Layer.provideMerge(ProjectBots.layer),
+    Layer.provideMerge(
+      Layer.effect(ProjectBotRegistry.ProjectBotRegistry, ProjectBotRegistry.make),
+    ),
+    Layer.provideMerge(repository),
+    Layer.provideMerge(ProjectMemberGrants.layerGrants),
+    Layer.provide(
+      Layer.mock(ProjectStore.ProjectStoreV2)({
+        getShell: (projectId) =>
+          Effect.succeed(
+            projectId === projectA || projectId === projectB
+              ? Option.some({ id: projectId, title: `Project ${projectId}` } as never)
+              : Option.none(),
+          ),
+      }),
+    ),
+    Layer.provide(layerThreadServices),
+    Layer.provideMerge(layerThreads),
+    Layer.provideMerge(SqlitePersistence.layerMemory),
+    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-project-bots-test-" })),
+  );
+
+const layer = layerWith(Repository.layer);
 
 const botInput = (overrides: Partial<ProjectBotCreateInput> = {}): ProjectBotCreateInput => ({
   projectId: projectA,
@@ -571,6 +582,144 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
 
       const after = yield* bots.snapshot(projectA);
       expect([after.bots[0]!.notes, after.bots[0]!.notesVersion]).toEqual(["Only small diffs.", 2]);
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("a write cancelled after it commits leaves memory on the row's notes", () =>
+    Effect.gen(function* () {
+      const committed = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      yield* Effect.gen(function* () {
+        const bots = yield* ProjectBots.ProjectBots;
+        const threads = yield* Threads;
+        const registry = yield* ProjectBotRegistry.ProjectBotRegistry;
+        const repository = yield* Repository.ProjectBotRepository;
+        const bot = yield* bots.create(owner, botInput());
+        yield* mention({ kind: "owner" }, post("c1", bot.botId));
+        const threadId = (yield* Queue.take(threads.launched)).threadId!;
+
+        // Cancelled once the real transaction has committed, so only the cache update is left.
+        const fiber = yield* bots
+          .updateNotes(threadId, "Bea prefers small diffs.")
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(committed);
+        yield* Fiber.interrupt(fiber);
+
+        const row = yield* repository.getBot(bot.botId);
+        expect(row).toMatchObject({ notes: "Bea prefers small diffs.", notesVersion: 1 });
+        const remembered = Option.getOrThrow(yield* registry.bot(bot.botId));
+        expect([remembered.notes, remembered.notesVersion]).toEqual([
+          row!.notes,
+          row!.notesVersion,
+        ]);
+
+        const saved = yield* bots.update(owner, {
+          ...botInput({ maxConcurrentRuns: 2 }),
+          botId: bot.botId,
+        });
+        expect([saved.notes, saved.notesVersion]).toEqual(["Bea prefers small diffs.", 1]);
+        expect(yield* repository.getBot(bot.botId)).toMatchObject({
+          notes: "Bea prefers small diffs.",
+          notesVersion: 1,
+        });
+      }).pipe(
+        Effect.provide(
+          layerWith(
+            Layer.effect(
+              Repository.ProjectBotRepository,
+              Effect.map(Repository.ProjectBotRepository, (repository) =>
+                Repository.ProjectBotRepository.of({
+                  ...repository,
+                  writeRunNotes: (input) =>
+                    repository.writeRunNotes(input).pipe(
+                      Effect.tap(() => Deferred.succeed(committed, undefined)),
+                      Effect.tap(() => Deferred.await(release)),
+                    ),
+                }),
+              ),
+            ).pipe(Layer.provide(Repository.layer)),
+          ),
+        ),
+      );
+    }),
+  );
+
+  it.effect("a settings save after an out-of-band notes write keeps the newer notes", () =>
+    Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const threads = yield* Threads;
+      const registry = yield* ProjectBotRegistry.ProjectBotRegistry;
+      const repository = yield* Repository.ProjectBotRepository;
+      const bot = yield* bots.create(owner, botInput());
+      yield* mention({ kind: "owner" }, post("n2", bot.botId));
+      const threadId = (yield* Queue.take(threads.launched)).threadId!;
+      const run = yield* repository.runForThread(threadId);
+      if (run === undefined) return yield* Effect.die("the mention queued no run");
+      const at = "2026-12-09T00:00:01.000Z";
+      // The row moves on without the live cache seeing it: the notes a cache write must not undo.
+      yield* repository.writeRunNotes({
+        botId: bot.botId,
+        runId: run.runId,
+        expectedNotesVersion: run.notesVersion,
+        notes: "Bea prefers small diffs.",
+        at,
+        event: {
+          botId: bot.botId,
+          botName: bot.name,
+          projectId: projectA,
+          kind: "notes_updated",
+          actor: boardBotParticipantId(bot.botId),
+          actorName: bot.name,
+          runId: run.runId,
+          detail: null,
+          at,
+        },
+      });
+      expect(Option.getOrThrow(yield* registry.bot(bot.botId)).notes).toBe("");
+
+      const saved = yield* bots.update(owner, {
+        ...botInput({ maxConcurrentRuns: 2 }),
+        botId: bot.botId,
+      });
+      expect([saved.notes, saved.notesVersion]).toEqual(["Bea prefers small diffs.", 1]);
+      expect(yield* repository.getBot(bot.botId)).toMatchObject({
+        notes: "Bea prefers small diffs.",
+        notesVersion: 1,
+      });
+      expect(Option.getOrThrow(yield* registry.bot(bot.botId))).toMatchObject({
+        notes: "Bea prefers small diffs.",
+        notesVersion: 1,
+      });
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("a stale run's refused write changes no row, version, memory or event", () =>
+    Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const threads = yield* Threads;
+      const registry = yield* ProjectBotRegistry.ProjectBotRegistry;
+      const repository = yield* Repository.ProjectBotRepository;
+      const bot = yield* bots.create(owner, botInput({ maxConcurrentRuns: 2 }));
+      yield* mention({ kind: "owner" }, post("x1", bot.botId));
+      yield* mention({ kind: "owner" }, post("x2", bot.botId));
+      const first = (yield* Queue.take(threads.launched)).threadId!;
+      const second = (yield* Queue.take(threads.launched)).threadId!;
+      yield* bots.updateNotes(first, "The board uses lowercase titles.");
+      const events = (yield* bots.snapshot(projectA)).events.filter(
+        (entry) => entry.kind === "notes_updated",
+      ).length;
+
+      const refused = yield* bots
+        .updateNotes(second, "Reviews need a pull-request link.")
+        .pipe(Effect.flip);
+      expect(refused.reason).toBe("notes_conflict");
+
+      const row = yield* repository.getBot(bot.botId);
+      expect(row).toMatchObject({ notes: "The board uses lowercase titles.", notesVersion: 1 });
+      const remembered = Option.getOrThrow(yield* registry.bot(bot.botId));
+      expect([remembered.notes, remembered.notesVersion]).toEqual([row!.notes, row!.notesVersion]);
+      const after = yield* bots.snapshot(projectA);
+      expect(after.events.filter((entry) => entry.kind === "notes_updated")).toHaveLength(events);
     }).pipe(Effect.provide(layer)),
   );
 });

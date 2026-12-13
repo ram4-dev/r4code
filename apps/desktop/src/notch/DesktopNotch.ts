@@ -1,0 +1,160 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
+
+import * as Electron from "electron";
+
+import type { NotchLayout, NotchPanelState } from "@t3tools/contracts";
+
+import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import { getDesktopUrl } from "../electron/ElectronProtocol.ts";
+import * as ElectronWindow from "../electron/ElectronWindow.ts";
+import { NOTCH_LOCK_CHANGED_CHANNEL } from "../ipc/channels.ts";
+import {
+  NOTCH_PANEL_DEFAULT_CONTENT_HEIGHT,
+  notchMenuBarHeight,
+  notchPanelGeometry,
+} from "./notchPanelBounds.ts";
+
+export class DesktopNotch extends Context.Service<
+  DesktopNotch,
+  {
+    /** Whether this platform has a notch; everywhere but macOS every call is a no-op. */
+    readonly supported: boolean;
+    readonly setPanel: (state: NotchPanelState) => Effect.Effect<void>;
+    readonly showPanel: (visible: boolean) => Effect.Effect<void>;
+    readonly layout: Effect.Effect<NotchLayout | null>;
+    readonly locked: Effect.Effect<boolean>;
+  }
+>()("@t3tools/desktop/notch/DesktopNotch") {}
+
+/** @public */
+export const make = Effect.gen(function* () {
+  const platform = yield* HostProcess.Platform;
+  const environment = yield* DesktopEnvironment.DesktopEnvironment;
+  const electronWindow = yield* ElectronWindow.ElectronWindow;
+  const supported = platform === "darwin";
+  const lockedRef = yield* Ref.make(false);
+  let panel: Electron.BrowserWindow | null = null;
+
+  const livePanel = (): Electron.BrowserWindow | null =>
+    panel !== null && !panel.isDestroyed() ? panel : null;
+
+  const createPanel = Effect.fn("desktop.notch.createPanel")(function* (contentHeight: number) {
+    const { x, y, width, height } = notchPanelGeometry(
+      Electron.screen.getPrimaryDisplay(),
+      contentHeight,
+    );
+    const window = yield* electronWindow.create(
+      {
+        x,
+        y,
+        width,
+        height,
+        // Electron has no notch API, so the window is a transparent canvas over the menu bar.
+        frame: false,
+        transparent: true,
+        backgroundColor: "#00000000",
+        resizable: false,
+        movable: false,
+        minimizable: false,
+        maximizable: false,
+        fullscreenable: false,
+        skipTaskbar: true,
+        hasShadow: false,
+        show: false,
+        alwaysOnTop: true,
+        webPreferences: {
+          preload: environment.preloadPath,
+          contextIsolation: true,
+          sandbox: true,
+          nodeIntegration: false,
+          backgroundThrottling: false,
+        },
+      },
+      { auxiliary: true },
+    );
+    window.setAlwaysOnTop(true, "screen-saver");
+    window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    panel = window;
+    window.once("closed", () => {
+      if (panel === window) panel = null;
+    });
+    yield* Effect.promise(() =>
+      window.loadURL(`${getDesktopUrl(environment.isDevelopment)}#/notch`),
+    ).pipe(
+      Effect.catchCause((cause) => Effect.logWarning("Could not load the notch renderer", cause)),
+    );
+    return window;
+  });
+
+  const openPanel = (contentHeight: number) =>
+    createPanel(contentHeight).pipe(
+      Effect.tapError((error) => Effect.logWarning("Could not create the notch panel", error)),
+      Effect.orElseSucceed((): Electron.BrowserWindow | null => null),
+    );
+
+  if (supported) {
+    const runSync = Effect.runSyncWith(yield* Effect.context());
+    const broadcast = (locked: boolean) => {
+      runSync(Ref.set(lockedRef, locked));
+      const window = livePanel();
+      if (window !== null) window.webContents.send(NOTCH_LOCK_CHANGED_CHANNEL, locked);
+    };
+    const onLocked = () => broadcast(true);
+    const onUnlocked = () => broadcast(false);
+    // powerMonitor exists only after `ready`; subscribing late keeps startup unblocked.
+    const installLockListeners = () => {
+      Electron.powerMonitor.on("lock-screen", onLocked);
+      Electron.powerMonitor.on("unlock-screen", onUnlocked);
+    };
+    if (Electron.app.isReady()) installLockListeners();
+    else Electron.app.once("ready", installLockListeners);
+  }
+
+  return DesktopNotch.of({
+    supported,
+    setPanel: Effect.fn("desktop.notch.setPanel")(function* (state) {
+      if (!supported) return;
+      const current = livePanel();
+      if (!state.visible) {
+        current?.hide();
+        return;
+      }
+      // The renderer reports the total height it draws, menu bar padding included, and the
+      // geometry adds the menu bar itself, so subtract it before measuring the content.
+      const display = Electron.screen.getPrimaryDisplay();
+      const contentHeight = Math.max(0, state.height - notchMenuBarHeight(display));
+      const window = current ?? (yield* openPanel(contentHeight));
+      if (window === null) return;
+      // 0 is the main window asking to show before the panel measured; keep its current bounds.
+      if (state.height > 0) window.setBounds(notchPanelGeometry(display, contentHeight));
+      // showInactive: the panel appears without taking focus from the app the user is typing in.
+      window.showInactive();
+    }),
+    showPanel: Effect.fn("desktop.notch.showPanel")(function* (visible) {
+      if (!supported) return;
+      const current = livePanel();
+      if (!visible) {
+        current?.hide();
+        return;
+      }
+      // The height belongs to the renderer's measurement, so opening only reveals the default.
+      const window = current ?? (yield* openPanel(NOTCH_PANEL_DEFAULT_CONTENT_HEIGHT));
+      window?.showInactive();
+    }),
+    layout: Effect.sync(() => {
+      if (!supported) return null;
+      const display = Electron.screen.getPrimaryDisplay();
+      return {
+        menuBarHeight: notchMenuBarHeight(display),
+        width: notchPanelGeometry(display, 0).width,
+      };
+    }),
+    locked: Ref.get(lockedRef),
+  });
+});
+
+export const layer = Layer.effect(DesktopNotch, make);

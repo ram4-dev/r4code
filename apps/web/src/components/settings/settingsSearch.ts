@@ -817,6 +817,30 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("notification sound alert completion input approval desktop")],
   },
   {
+    id: "notch-decisions",
+    title: msg("Notch decisions"),
+    to: "/settings/general",
+    searchTerms: [msg("macos notch answer question decision menu bar")],
+  },
+  {
+    id: "notch-decision-surface",
+    title: msg("Where decisions appear"),
+    to: "/settings/general",
+    searchTerms: [msg("notch notification surface")],
+  },
+  {
+    id: "notch-decision-silence",
+    title: msg("Keep decisions quiet"),
+    to: "/settings/general",
+    searchTerms: [msg("notch silence silent collapsed")],
+  },
+  {
+    id: "notch-decision-expiry",
+    title: msg("Hide after"),
+    to: "/settings/general",
+    searchTerms: [msg("notch expiry timeout minutes")],
+  },
+  {
     id: "in-app-notifications",
     title: msg("In-app notifications"),
     to: "/settings/general",

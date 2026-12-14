@@ -819,8 +819,7 @@ describe("orchestrator MCP toolkit", () => {
         );
         expect(statusAgain.isError).not.toBe(true);
         // A task wait reads result transfers and runs from the child; the parent's stay unread.
-        // The dispatch edge also reads the calling run's provenance for this write.
-        expect(runReads).toHaveLength(runReadsBeforeStatus + 2);
+        expect(runReads).toHaveLength(runReadsBeforeStatus + 1);
         expect(transferReads).toHaveLength(transferReadsBeforeStatus + 1);
         expect(
           threadRecordReads

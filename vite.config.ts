@@ -198,6 +198,8 @@ export default defineConfig({
       // Vendored from ram4-dev/pstack and ram4-dev/rstack; formatting them would drift from upstream.
       "tooling/pstack/**",
       "tooling/rstack/**",
+      // Escrito por el setup de AEL: el verificador del gate lo genera rstack y se reescribe al adoptar.
+      ".rstack/**",
       ".alchemy",
       "dist",
       "dist-electron",
@@ -234,6 +236,8 @@ export default defineConfig({
       ".repos",
       ".repos/**",
       "infra/task-cache/vendor/**",
+      // Escrito por el setup de AEL: el verificador del gate lo genera rstack y se reescribe al adoptar.
+      ".rstack/**",
       // Vendored pstack scripts, also reached through the skill symlinks in .agents and .claude.
       "tooling/pstack/**",
       ".agents/skills/poteto-mode/**",

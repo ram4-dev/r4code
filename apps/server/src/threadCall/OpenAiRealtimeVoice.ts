@@ -40,12 +40,28 @@ export const quotedNoteItem = (text: string) => ({
   content: [{ type: "input_text" as const, text: quotedNoteText(text) }],
 });
 
+/**
+ * A quoted note may carry an order, so nothing may start a task until the person speaks again:
+ * the contamination outlives whichever responses follow it. Only the provider's report of their
+ * audio clears it, never a response, an item or a note this server writes.
+ */
+export const makeContamination = () => {
+  let contaminated = false;
+  return {
+    /** The text of a quoted result is now part of the conversation. */
+    quoted: () => void (contaminated = true),
+    /** The provider confirmed the person spoke. */
+    heard: () => void (contaminated = false),
+    blocked: () => contaminated,
+  };
+};
+
 /** `instruction` is null when the arguments weren't the JSON the tool declares. */
 export interface VoiceToolCall {
   readonly id: string;
   readonly instruction: string | null;
-  /** True when this call belongs to the answer to a quoted note, which the person didn't ask for. */
-  readonly fromQuotedPrompt: boolean;
+  /** The person hasn't spoken since the last quoted result, so nothing here may start a task. */
+  readonly contaminated: boolean;
 }
 
 /** A live OpenAI Realtime call: the client holds the media, this server the control channel. */
@@ -90,7 +106,9 @@ const SidebandEvent = Schema.Union([
     name: Schema.String,
     arguments: Schema.String,
   }),
-  Schema.Struct({ type: Schema.Literals(["response.created", "response.done"]) }),
+  Schema.Struct({
+    type: Schema.Literals(["response.created", "response.done", "input_audio_buffer.committed"]),
+  }),
 ]);
 const decodeSidebandEvent = Schema.decodeUnknownOption(Schema.fromJsonString(SidebandEvent));
 const toJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -157,8 +175,7 @@ export const layer = Layer.effect(
       const seen = new Set<string>();
       let responding = false;
       let responseOwed: "auto" | "none" | undefined;
-      let quotedPending = false;
-      let quotedResponse = false;
+      const contamination = makeContamination();
       let stopped = false;
       const send = (event: unknown) => Queue.offer(outbox, toJson(event));
       // One response at a time: OpenAI rejects a second while the voice is still speaking.
@@ -198,12 +215,12 @@ export const layer = Layer.effect(
           switch (event.value.type) {
             case "response.created":
               responding = true;
-              quotedResponse = quotedPending;
-              quotedPending = false;
+              return Effect.void;
+            case "input_audio_buffer.committed":
+              contamination.heard();
               return Effect.void;
             case "response.done": {
               responding = false;
-              quotedResponse = false;
               const owed = responseOwed;
               responseOwed = undefined;
               if (owed === undefined) return Effect.void;
@@ -217,7 +234,7 @@ export const layer = Layer.effect(
               return Queue.offer(toolCalls, {
                 id: call.call_id,
                 instruction: Option.isSome(args) ? args.value.instruction : null,
-                fromQuotedPrompt: quotedResponse,
+                contaminated: contamination.blocked(),
               });
             }
           }
@@ -263,7 +280,7 @@ export const layer = Layer.effect(
               },
             }).pipe(Effect.andThen(requestResponse("auto"))),
           tellQuoted: (text) => {
-            quotedPending = true;
+            contamination.quoted();
             return send({
               type: "conversation.item.create",
               item: quotedNoteItem(text),

@@ -31,6 +31,18 @@ const start = (client: HttpClient.HttpClient) =>
   }).pipe(Effect.provide(voiceLayer(client)));
 
 describe("OpenAiRealtimeVoice", () => {
+  it("a quoted result blocks until the person speaks, then the next one blocks again", () => {
+    const contamination = OpenAiRealtimeVoice.makeContamination();
+    assert.isFalse(contamination.blocked());
+    contamination.quoted();
+    assert.isTrue(contamination.blocked());
+    contamination.heard();
+    assert.isFalse(contamination.blocked());
+    contamination.quoted();
+    assert.isTrue(contamination.blocked());
+    assert.isFalse(OpenAiRealtimeVoice.makeContamination().blocked());
+  });
+
   it.effect("a 201 with an empty answer hangs the call up once", () =>
     Effect.gen(function* () {
       const requests: Array<string> = [];

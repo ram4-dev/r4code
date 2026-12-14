@@ -55,6 +55,8 @@ const TASK_INSTRUCTION_MAX_LENGTH = 8000;
 const TASK_RESULT_MAX_LENGTH = 4000;
 // Waits end when the run does; slices this short notice a run that stopped to ask for approval.
 const TASK_WAIT_SLICE_MS = 15_000;
+/** A subscription that ended or failed is retried this soon, so one that fails at once can't spin. */
+const DELETED_RETRY_DELAY = "1 second";
 
 interface CallEntry {
   readonly callId: string;
@@ -123,12 +125,18 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const scope = yield* Effect.scope;
   const calls = new Map<ThreadId, CallEntry>();
+  // A call is only reachable through `entry.call`, which it gets once it finishes negotiating, so
+  // the finalizer says the service is closing: a call that arrives later stops itself instead.
+  let closing = false;
 
   // Calls end by leaving this map, so one finalizer for the service scope covers whichever are
   // still live when it closes instead of one finalizer per call.
-  yield* Effect.addFinalizer(() =>
-    Effect.forEach(calls.values(), (entry) => entry.call?.stop ?? Effect.void, { discard: true }),
-  );
+  yield* Effect.addFinalizer(() => {
+    closing = true;
+    return Effect.forEach(calls.values(), (entry) => entry.call?.stop ?? Effect.void, {
+      discard: true,
+    });
+  });
 
   const fail = (threadId: ThreadId, reason: ThreadCallError["reason"]) =>
     new ThreadCallError({ threadId, reason });
@@ -197,14 +205,30 @@ const make = Effect.gen(function* () {
     }
   });
 
-  /** Completes once the thread is deleted after `afterSequence`. */
-  const deletedAfter = (threadId: ThreadId, afterSequence: number) =>
-    threads.streamStoredEventsFrom({ threadId, afterSequence }).pipe(
-      Stream.filter(({ event }) => event.type === "thread.deleted"),
-      Stream.take(1),
-      Stream.runDrain,
-      Effect.ignore,
-    );
+  /** Completes once the thread is deleted after `afterSequence`; a subscription that fails is retried. */
+  const deletedAfter = Effect.fn("ThreadCallService.deletedAfter")(function* (
+    threadId: ThreadId,
+    afterSequence: number,
+  ) {
+    let last = afterSequence;
+    while (true) {
+      const deleted = yield* threads.streamStoredEventsFrom({ threadId, afterSequence: last }).pipe(
+        Stream.tap((stored) =>
+          Effect.sync(() => {
+            last = stored.sequence;
+          }),
+        ),
+        Stream.filter(({ event }) => event.type === "thread.deleted"),
+        Stream.runHead,
+        Effect.orElseSucceed(() => Option.none()),
+      );
+      if (Option.isSome(deleted)) return;
+      // A stream that ended or failed says nothing about the thread; only reading it does.
+      const records = yield* threads.getThreadRecords(threadId, []).pipe(Effect.option);
+      if (Option.isSome(records) && records.value.thread.deletedAt != null) return;
+      yield* Effect.sleep(DELETED_RETRY_DELAY);
+    }
+  });
 
   const setTask = (entry: CallEntry, task: ThreadCallTask) =>
     SubscriptionRef.update(entry.tasks, (tasks) =>
@@ -285,10 +309,10 @@ const make = Effect.gen(function* () {
   ) {
     const refuse = (reason: string) =>
       session.reply(call.id, toJson({ status: "not_sent", reason }));
-    // A quoted result may contain an order; only the person speaking can start a task.
-    if (call.fromQuotedPrompt) {
+    // A quoted result may contain an order; only the person speaking since then can start a task.
+    if (call.contaminated) {
       return yield* refuse(
-        "Not sent: only a request the person makes out loud can start a task. Ask them what they want.",
+        "Not sent: the person hasn't asked for anything since the last result. Wait for them to ask.",
       );
     }
     const instruction = call.instruction?.trim() ?? "";
@@ -490,11 +514,11 @@ const make = Effect.gen(function* () {
             }),
           ),
         );
-        entry.call = negotiated.call;
-        if (Deferred.isDoneUnsafe(entry.ended)) {
+        if (closing || Deferred.isDoneUnsafe(entry.ended)) {
           yield* negotiated.call.stop;
           return yield* fail(input.threadId, "not-found");
         }
+        entry.call = negotiated.call;
         yield* negotiated.call.closed.pipe(
           Effect.flatMap((closed) =>
             end(entry, closed === "error" ? "provider-error" : "provider-closed"),

@@ -557,13 +557,15 @@ ael.Decision("bot_notes_use_versioned_writes") {
 
 ael.Decision("workflow_answers_name_their_asking") {
     title = "Workflow answers name their asking"
-    statement = "A workflow answer names the asking it answers, so one valid answer wins and a same-session retry succeeds."
-    description = "Introduced by r4code#8 and implemented in PR #35 with migration 135. The workflows.answer call accepts the question's askedAt from web and notch; a stale asking, late answer, or losing answer fails with WorkflowInputError, while a session retrying its own winning answer with the same content succeeds from a receipt keyed by (run, name, askedAt) that stores the session and a SHA-256 digest of the canonical fields. A caller omitting askedAt keeps the legacy signal path for older clients, and workflows remain owner-only."
-    rationale = "Two clients or a reconnect can answer one question at once; without the asking version a pending answer could wake whatever question reuses the name next, and without a content receipt a retry after a lost reply looks like a rival answer."
+    statement = "A workflow answer names the asking it answers, and the asking's receipt tracks the claim in force so a same-session retry succeeds without answering again."
+    description = "Introduced by r4code#8 and implemented in PR #35 with migration 135; r4code#43 keeps the receipt aligned with the claim in force across a wait reopen. The workflows.answer call accepts the question's askedAt from web and notch; a stale asking, late answer, or losing answer fails with WorkflowInputError, while a session retrying the claim in force with the same content succeeds from a receipt keyed by (run, name, askedAt) that stores the session and a SHA-256 digest of the canonical fields. The question codec decodes a claimed value after the claim: a value that passes the JSON Schema but fails the codec reopens the wait with the same opened_at and clears that asking's receipt, so no receipt of the rejected claim survives the reopen. While the asking is reopened, a retry of the rejected answer is a new claim that the codec rejects again and reopens; once another answer is claimed and accepted, the rejected answer's retry fails with WorkflowInputError and the accepted claim's retry succeeds. A caller omitting askedAt keeps the legacy signal path for older clients, and workflows remain owner-only."
+    rationale = "Two clients or a reconnect can answer one question at once; without the asking version a pending answer could wake whatever question reuses the name next, and without a content receipt a retry after a lost reply looks like a rival answer. A claim that the question codec rejects was never applied, so its receipt would acknowledge the wrong answer and refuse the one that did apply; clearing only the reopened asking's receipt keeps older askings' retries intact."
     rejected_alternatives = {
         accept_latest_answer = "Last-writer-wins lets a late answer to an already answered or re-asked question change the outcome or answer a future wait."
         drop_duplicate_silently = "Returning success for a losing answer or dropping a stale one hides that the person's answer did not apply, so refused answers raise a clear error."
         store_answer_text_as_receipt = "Keeping the full answer would retain user content; the receipt stores only the session and a SHA-256 digest of the canonical given fields."
+        keep_rejected_answer_receipt = "Keeping the receipt of a claim that failed the question codec would let that rejected answer's retry be acknowledged while the accepted answer's retry is refused, inverting which answer the asking accepted."
+        replace_receipt_on_conflict = "Replacing an existing receipt when a new claim conflicts would hide a reopen that failed to clear its asking's receipt; two claims for one asking are a bug, not an update to the current answer."
     }
     governs = [ref.component("server"), ref.component("contracts"), ref.component("web"), ref.component("desktop")]
 }
@@ -641,10 +643,10 @@ ael.Invariant("bot_answer_requires_human") {
 
 ael.Invariant("workflow_answer_has_single_winner") {
     title = "Workflow answer has single winner"
-    statement = "At most one answer wins a workflow asking, and a retry of that same session's answer succeeds without answering again."
+    statement = "At most one claim is recorded for a workflow asking, and the asking's receipt matches only the claim in force, so the winning session's retry succeeds without answering again."
     category = "consistency"
     scope = [ref.component("server")]
-    description = "The claim compares the asking's opened_at and writes one receipt keyed by run, name, and askedAt with the session and content digest; stale, late, and losing answers fail with WorkflowInputError (r4code#8/PR #35)."
+    description = "The claim compares the asking's opened_at and writes one receipt keyed by run, name, and askedAt with the session and content digest. A claimed value that fails the question codec reopens the wait with the same opened_at and clears that asking's receipt; while reopened a retry of the rejected answer is a new claim that the codec rejects again, and once another answer is accepted the rejected retry fails with WorkflowInputError while the accepted one's retry succeeds. Stale, late, and losing answers fail with WorkflowInputError (r4code#8/PR #35, r4code#43)."
 }
 
 ael.Invariant("runtime_answer_delivery_tracked") {
@@ -708,12 +710,12 @@ ael.State(ref.component("server"), "bot_run_window") {
 
 ael.State(ref.component("server"), "workflow_answer_receipts") {
     title = "Workflow answer receipts"
-    statement = "Records one content digest and session for each winning workflow answer, keyed by run, wait name, and asking time."
+    statement = "Records one content digest and session for the claim in force of a workflow asking, keyed by run, wait name, and asking time."
     form = "store"
     persistence = "disk"
     access = "owner_only"
     concurrency = "single_owner"
-    description = "Table workflow_answer_receipts from migration 135 (r4code#35); a same-session retry with the same canonical content matches the receipt, while stale, late, or losing answers never write one."
+    description = "Table workflow_answer_receipts from migration 135 (r4code#35); a same-session retry with the same canonical content matches the receipt of the claim in force, while stale, late, or losing answers write none. When a claimed value fails the question codec the reopened wait clears the receipt for its asking, the next claim writes its own, and a conflicting insert never replaces an existing receipt (r4code#43)."
     preserves = [ref.invariant("workflow_answer_has_single_winner")]
 }
 
@@ -774,8 +776,8 @@ ael.Operation(ref.component("server"), "respond_runtime_request") {
 
 ael.Operation(ref.component("server"), "answer_workflow_question") {
     title = "Answer a workflow question"
-    statement = "Answers the current workflow question once per asking and records a content receipt for idempotent retries."
-    description = "A provided askedAt must match the open wait's opened_at, the answer is claimed in one update, and a receipt keyed by (run, name, askedAt) stores the session and content SHA-256 so the winning session's retry succeeds while stale, late, or losing answers fail with WorkflowInputError; a missing askedAt keeps the legacy signal path (r4code#8/PR #35)."
+    statement = "Answers the current workflow question once per asking and records a content receipt for the claim in force so its idempotent retries succeed."
+    description = "A provided askedAt must match the open wait's opened_at, the answer is claimed in one update, and a receipt keyed by (run, name, askedAt) stores the session and content SHA-256 so a same-session retry of the claim in force succeeds while stale, late, or losing answers fail with WorkflowInputError. A claimed value that passes JSON Schema but fails the question codec is rejected after the claim: the wait reopens with the same opened_at and clears that asking's receipt; while reopened a retry of the rejected answer is a new claim rejected again, and once another answer is accepted the rejected retry fails with WorkflowInputError while the accepted one's retry succeeds (r4code#8/PR #35, r4code#43); a missing askedAt keeps the legacy signal path."
     writes = [ref.component("server").state("workflow_answer_receipts")]
     preserves = [ref.invariant("workflow_answer_has_single_winner")]
 }

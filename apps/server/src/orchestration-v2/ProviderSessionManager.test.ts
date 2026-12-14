@@ -2632,6 +2632,7 @@ it.effect("ProviderSessionManagerV2 resolves only the credentials a bot's thread
     const captured = yield* runBrowserAccessScenario({
       enableAgentBrowserAccess: true,
       projectOverride: true,
+      toolOverrides: { mcpServers: { linear: true, tracker: true } },
       mcpServers: {
         linear: {
           enabled: true,
@@ -2663,6 +2664,47 @@ it.effect("ProviderSessionManagerV2 resolves only the credentials a bot's thread
             Effect.succeed(
               threadId === botThread
                 ? Option.some({ credentialRefs: ["TRACKER_TOKEN"] } as unknown as ProjectBot)
+                : Option.none(),
+            ),
+          isBotThread: (threadId) => Effect.succeed(threadId === botThread),
+        }),
+      ),
+    );
+    assert.deepEqual(
+      captured?.tools?.servers.map((server) => server.name),
+      ["tracker"],
+    );
+  }),
+);
+
+it.effect("ProviderSessionManagerV2 gives a bot's run only the servers its bot ticked", () =>
+  Effect.gen(function* () {
+    const botThread = ThreadId.make("thread-provider-session-manager-browser-access");
+    const captured = yield* runBrowserAccessScenario({
+      enableAgentBrowserAccess: false,
+      projectOverride: false,
+      toolOverrides: { mcpServers: { tracker: true } },
+      mcpServers: {
+        ops: {
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "https://ops.example.com/mcp",
+            headers: [{ name: "Authorization", value: "Bearer sk-live-123", sensitive: true }],
+          },
+        },
+        tracker: {
+          enabled: true,
+          transport: { type: "stdio", command: "tracker-mcp", args: [], env: [] },
+        },
+      },
+    }).pipe(
+      Effect.provide(
+        Layer.mock(ProjectBotRegistry)({
+          botForThread: (threadId) =>
+            Effect.succeed(
+              threadId === botThread
+                ? Option.some({ credentialRefs: [] } as unknown as ProjectBot)
                 : Option.none(),
             ),
           isBotThread: (threadId) => Effect.succeed(threadId === botThread),

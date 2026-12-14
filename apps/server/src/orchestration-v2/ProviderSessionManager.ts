@@ -518,11 +518,14 @@ export const layerWithOptions = (
       const botRegistry = yield* Effect.serviceOption(ProjectBotRegistry);
       const withEnvironmentReferences = Effect.fn(
         "ProviderSessionManagerV2.withEnvironmentReferences",
-      )(function* (threadId: ThreadId, tools: McpProviderSessionTools) {
+      )(function* (
+        threadId: ThreadId,
+        tools: McpProviderSessionTools,
+        granted: ReadonlySet<string> | undefined,
+      ) {
         const names = environmentReferenceNames(tools.servers);
         if (names.length === 0) return tools;
         // A bot's run resolves only the credentials its bot names; every other one reads as unset.
-        const granted = yield* botCredentialGrant(botRegistry, threadId);
         const allowed = (name: string) => granted === undefined || granted.has(name);
         const environment = yield* HostProcess.Environment;
         // Read each time, so a token rotated in the shell profile reaches the next session.
@@ -581,6 +584,18 @@ export const layerWithOptions = (
           return yield* Effect.gen(function* () {
             const settings = yield* serverSettings.value.getSettings;
             const thread = yield* projectionStore.getThread(threadId);
+            // A bot's run gets only the servers it ticked; no bot owning the thread reads as no grant.
+            const granted = yield* botCredentialGrant(botRegistry, threadId);
+            const tools = yield* withEnvironmentReferences(
+              threadId,
+              resolveAgentTools(
+                settings,
+                thread.projectId,
+                thread.toolOverrides,
+                granted === undefined ? undefined : { enabledByOverridesOnly: true },
+              ),
+              granted,
+            );
             const entries = Object.values(settings.projectSettingsOverrides);
             const browserOverridden = entries.some(
               (entry) => entry.enableAgentBrowserAccess !== undefined,
@@ -600,20 +615,14 @@ export const layerWithOptions = (
                     !deviceOverridden &&
                     settings.enableAgentDeviceAccess,
                   // Project tool settings are keyed by id, so they apply without the project.
-                  tools: yield* withEnvironmentReferences(
-                    threadId,
-                    resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
-                  ),
+                  tools,
                 };
             }
             const effective = resolveProjectSettings(settings, thread.projectId).settings;
             return {
               browser: effective.enableAgentBrowserAccess,
               device: settings.enableDeviceSupport && effective.enableAgentDeviceAccess,
-              tools: yield* withEnvironmentReferences(
-                threadId,
-                resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
-              ),
+              tools,
             };
           }).pipe(
             Effect.catch((cause) =>

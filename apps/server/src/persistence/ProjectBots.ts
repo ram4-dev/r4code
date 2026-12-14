@@ -159,6 +159,8 @@ export class ProjectBotRepository extends Context.Service<
       readonly notesVersion?: number;
       readonly startedAt?: string;
       readonly endedAt?: string;
+      /** The move lands only while the run's bot is still active. */
+      readonly requireActiveBot?: boolean;
       readonly event: NewProjectBotEvent;
     }) => Effect.Effect<boolean, PersistenceSqlError>;
     /** Pins a running run's notes to the version its next write was given. */
@@ -463,6 +465,14 @@ export const make = Effect.gen(function* () {
               started_at = COALESCE(${input.startedAt ?? null}, started_at),
               ended_at = COALESCE(${input.endedAt ?? null}, ended_at)
             WHERE run_id = ${input.runId} AND status = ${input.from}
+            ${
+              input.requireActiveBot === true
+                ? sql`AND EXISTS (
+                    SELECT 1 FROM project_bots
+                    WHERE bot_id = project_bot_runs.bot_id AND status = 'active'
+                  )`
+                : sql``
+            }
             RETURNING run_id
           `;
           if (updated.length === 0) return false;

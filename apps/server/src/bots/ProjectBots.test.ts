@@ -252,6 +252,27 @@ const stalledInserts = (started: Deferred.Deferred<void>, release: Deferred.Defe
     ),
   ).pipe(Layer.provide(Repository.layer));
 
+/** The repository whose queued->running move waits, so the bot can change before the run starts. */
+const stalledStartTransition = (
+  starting: Deferred.Deferred<void>,
+  release: Deferred.Deferred<void>,
+) =>
+  Layer.effect(
+    Repository.ProjectBotRepository,
+    Effect.map(Repository.ProjectBotRepository, (repository) =>
+      Repository.ProjectBotRepository.of({
+        ...repository,
+        transitionRun: (input) =>
+          input.from === "queued" && input.to === "running"
+            ? Deferred.succeed(starting, undefined).pipe(
+                Effect.andThen(Deferred.await(release)),
+                Effect.andThen(repository.transitionRun(input)),
+              )
+            : repository.transitionRun(input),
+      }),
+    ),
+  ).pipe(Layer.provide(Repository.layer));
+
 const botInput = (overrides: Partial<ProjectBotCreateInput> = {}): ProjectBotCreateInput => ({
   projectId: projectA,
   name: "Review Bot",
@@ -766,6 +787,44 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         const second = yield* Queue.take(threads.launched);
         expect(second.initialMessage?.text).toContain("look at q2");
       }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("a pause between the bot read and the run's start leaves the mention queued", () =>
+    Effect.gen(function* () {
+      const starting = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      yield* Effect.gen(function* () {
+        const bots = yield* ProjectBots.ProjectBots;
+        const threads = yield* Threads;
+        const bot = yield* bots.create(owner, botInput());
+
+        // The pump read the active bot and waits to start the run; the pause lands before the move.
+        const mentioning = yield* mention({ kind: "owner" }, post("z1", bot.botId)).pipe(
+          Effect.forkChild,
+        );
+        yield* Deferred.await(starting);
+        yield* bots.setStatus(owner, {
+          projectId: projectA,
+          botId: bot.botId,
+          status: "paused",
+        });
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(mentioning);
+
+        const paused = yield* bots.snapshot(projectA);
+        expect(paused.runs.map((run) => run.status)).toEqual(["queued"]);
+        expect(paused.events.some((entry) => entry.kind === "run_started")).toBe(false);
+        expect(yield* Queue.size(threads.launched)).toBe(0);
+
+        yield* bots.setStatus(owner, {
+          projectId: projectA,
+          botId: bot.botId,
+          status: "active",
+        });
+        const launch = yield* Queue.take(threads.launched);
+        expect(launch.initialMessage?.text).toContain("look at z1");
+      }).pipe(Effect.provide(layerWith(stalledStartTransition(starting, release))));
+    }),
   );
 
   it.effect("archiving drops the queue and interrupts runs; a mention then reaches nobody", () =>

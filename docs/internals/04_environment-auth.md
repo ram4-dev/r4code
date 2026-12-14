@@ -63,7 +63,9 @@ model.
   owns that acts for whoever mentioned it (`requestedByMemberId`), so a mention cannot raise
   access. The bot's status and project are checked at the same provider start as members, and its
   threads are confined to their project through MCP whether or not the project is shared. Its
-  credentials are host environment variable names; a bot thread's MCP servers resolve only those.
+  credentials are host environment variable names, and its session carries only the MCP servers
+  its own switches turn on: a project server the bot never ticked is left out, whatever its
+  credential.
   These limits follow the bot's own threads only, so its runs may not start, message or drive
   other threads, tasks or workflows, watch a pull request, change their harness, or change the
   environment

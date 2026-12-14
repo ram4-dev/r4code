@@ -398,6 +398,7 @@ export const make = Effect.gen(function* () {
               runId: run.runId,
               from: "queued",
               to: "running",
+              requireActiveBot: true,
               threadId,
               // What the prompt this run is given shows, so its rewrite can tell it apart from a
               // later one.

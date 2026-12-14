@@ -527,6 +527,99 @@ it.effect(
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+// A reload reads the folder before it has an engine to hand out, so a call made while it reads
+// must not run on the engine it is about to replace.
+it.effect("a call made while a reload reads the folder runs on the engine that comes out", () =>
+  Effect.gen(function* () {
+    const changed = yield* Queue.unbounded<FileSystem.WatchEvent>();
+    const reading = yield* Deferred.make<void>();
+    const gate = yield* Deferred.make<void>();
+    let park = false;
+    const { runtime } = yield* setup((fileSystem) => ({
+      ...fileSystem,
+      watch: () => Stream.fromQueue(changed),
+      readDirectory: (directory) =>
+        Effect.suspend(() =>
+          park
+            ? Effect.gen(function* () {
+                park = false;
+                yield* Deferred.succeed(reading, undefined);
+                yield* Deferred.await(gate);
+                return yield* fileSystem.readDirectory(directory);
+              })
+            : fileSystem.readDirectory(directory),
+        ),
+    }));
+    yield* Effect.gen(function* () {
+      const workflows = yield* Workflows.Workflows;
+      const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      const saving = yield* Effect.forkChild(
+        Effect.suspend(() => {
+          park = true;
+          return definitions.save("greet.ts", greet("hello"));
+        }),
+      );
+      yield* Deferred.await(reading);
+      const started = yield* Effect.forkChild(
+        workflows.start("greet", {}, { idempotencyKey: "g" }),
+      );
+      yield* Deferred.succeed(gate, undefined);
+      const run = yield* Fiber.join(started);
+      assert.equal(
+        (yield* workflows.waitFor(run.runId, (row) => row.status === "completed")).result,
+        "hello",
+      );
+      assert.deepStrictEqual(yield* Fiber.join(saving), { changed: true, problems: [] });
+    }).pipe(
+      Effect.provide(runtime),
+      Effect.scoped,
+      Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+// A call cut off just as it takes its turn of the reload lock must give the turn back: otherwise
+// every later call and reload waits for good. The scheduler may yield the caller between claiming
+// the turn and counting the call, and its budget decides at which operation that lands.
+it.effect("an interrupted call does not keep the reload lock", () =>
+  Effect.gen(function* () {
+    const { runtime } = yield* setup(undefined, () =>
+      Layer.succeed(Workflows.Workflows, Workflows.disabled),
+    );
+    yield* Effect.gen(function* () {
+      const workflows = yield* Workflows.Workflows;
+      const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      for (let used = 1700; used < 2048; used += 1) {
+        for (let yields = 0; yields < 3; yields += 1) {
+          const call = yield* Effect.forkChild(
+            Effect.withFiber((fiber) => {
+              (fiber as unknown as { currentOpCount: number }).currentOpCount = used;
+              return workflows.list();
+            }),
+          );
+          for (let held = 0; held < yields; held += 1) yield* Effect.yieldNow;
+          yield* Fiber.interrupt(call);
+          const listed = yield* workflows
+            .list()
+            .pipe(Effect.timeoutOption("500 millis"), TestClock.withLive);
+          assert.isTrue(
+            Option.isSome(listed),
+            `a call is still stuck after interrupting at ${used}/${yields}`,
+          );
+        }
+      }
+      const saved = yield* definitions
+        .save("greet.ts", greet("hello"))
+        .pipe(Effect.timeoutOption("2 seconds"), TestClock.withLive);
+      assert.isTrue(Option.isSome(saved), "a save is still stuck after an interrupted call");
+    }).pipe(
+      Effect.provide(runtime),
+      Effect.scoped,
+      Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("with no engine up, a change still keeps a version a waiting run needs", () =>
   Effect.gen(function* () {
     const changed = yield* Queue.unbounded<FileSystem.WatchEvent>();

@@ -35,6 +35,7 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   RunId,
+  RuntimeRequestId,
   WS_METHODS,
   WsRpcGroup,
   WsServerRefreshProvidersRpc,
@@ -3137,5 +3138,59 @@ it.effect("a thread no bot owns still takes client messages", () => {
     assert.equal(dispatched.length, 1);
     // The server-only marker is not part of what a client can send.
     assert.equal("serverTurn" in (dispatched[0] as object), false);
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped);
+});
+
+it.effect("a bot's run thread still takes the answer to its own request", () => {
+  const dispatched: Array<OrchestrationV2Command> = [];
+  return Effect.gen(function* () {
+    const client = yield* makeBotThreadCommandClient(dispatched);
+    const dispatch = client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand];
+    const answer = yield* dispatch({
+      type: "runtime-request.respond",
+      commandId: CommandId.make("command:bot-answer"),
+      threadId: botRunThreadId,
+      requestId: RuntimeRequestId.make("request:bot-approval"),
+      decision: "accept",
+    });
+    assert.equal(answer.sequence, 1);
+    assert.deepEqual(
+      dispatched.map((command) => command.type),
+      ["runtime-request.respond"],
+    );
+    // An answer starts no turn, but every command that would start or change one is refused.
+    const refused = yield* Effect.all([
+      dispatch(
+        botThreadMessage(botRunThreadId, {
+          commandId: CommandId.make("command:bot-answer-dispatch"),
+        }),
+      ).pipe(Effect.flip),
+      dispatch({
+        type: "queued-run.start",
+        commandId: CommandId.make("command:bot-answer-queued-start"),
+        threadId: botRunThreadId,
+        runId: RunId.make("run:bot-1"),
+      }).pipe(Effect.flip),
+      dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make("command:bot-answer-resume"),
+        threadId: botRunThreadId,
+      }).pipe(Effect.flip),
+      dispatch({
+        type: "queued-message.promote-to-steer",
+        commandId: CommandId.make("command:bot-answer-steer"),
+        threadId: botRunThreadId,
+        queuedRunId: RunId.make("run:bot-queued"),
+        targetRunId: RunId.make("run:bot-1"),
+      }).pipe(Effect.flip),
+    ]);
+    assert.deepEqual(
+      refused.map((error) => (error as { readonly message?: string }).message),
+      Array.from({ length: 4 }, () => ProjectBotRegistry.BOT_THREAD_TAKES_NO_MESSAGES),
+    );
+    assert.deepEqual(
+      dispatched.map((command) => command.type),
+      ["runtime-request.respond"],
+    );
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped);
 });

@@ -98,6 +98,9 @@ export class ProjectBots extends Context.Service<
 
 const failed = () => new ProjectBotError({ reason: "failed" });
 
+/** Why a run is dropped where the derived thread id already names a thread a bot did not start. */
+export const BOT_RUN_THREAD_TAKEN = "The bot's thread already existed, so this run did not start.";
+
 /** Bots are managed by the environment's owner; members only read and mention them. */
 export const OWNER_ACTOR: ProjectBotActor = { id: BOARD_OWNER_PARTICIPANT_ID, name: "Owner" };
 
@@ -345,13 +348,15 @@ export const make = Effect.gen(function* () {
     (effect, _bot, run, threadId) =>
       effect.pipe(
         Effect.matchEffect({
-          onFailure: (error) =>
-            settleRun(run, "failed", "The bot's thread could not be started.").pipe(
-              Effect.andThen(
-                Effect.logWarning("Bot run launch failed", { runId: run.runId, error }),
-              ),
-              Effect.andThen(Effect.suspend(() => pump(run.botId))),
-            ),
+          onFailure: Effect.fn("ProjectBots.launchRunFailure")(function* (error) {
+            // The thread was created by someone else between the check and the launch, so
+            // nothing may keep pointing it at this bot.
+            yield* registry.unbindThread(threadId);
+            yield* repository.clearRunThread(run.runId).pipe(Effect.ignoreCause({ log: true }));
+            yield* settleRun(run, "failed", "The bot's thread could not be started.");
+            yield* Effect.logWarning("Bot run launch failed", { runId: run.runId, error });
+            yield* Effect.suspend(() => pump(run.botId));
+          }),
           onSuccess: () => watch(run, threadId),
         }),
       ),
@@ -392,6 +397,27 @@ export const make = Effect.gen(function* () {
               continue;
             }
             const threadId = ThreadId.make(`bot-run-${run.runId.replace(/^bot-run:/, "")}`);
+            // A member can derive this id and create the thread first; only a thread the run
+            // creates may become the bot's, so an existing one drops the run instead.
+            const taken = yield* threads.getThreadShell(threadId).pipe(
+              Effect.map((shell) => shell !== null),
+              Effect.orElseSucceed(() => true),
+            );
+            if (taken) {
+              yield* repository.transitionRun({
+                runId: run.runId,
+                from: "queued",
+                to: "cancelled",
+                detail: BOT_RUN_THREAD_TAKEN,
+                endedAt: at,
+                event: event(bot, "run_ended", runActor(run), at, {
+                  runId: run.runId,
+                  detail: BOT_RUN_THREAD_TAKEN,
+                }),
+              });
+              yield* changed(bot.projectId);
+              continue;
+            }
             const moved = yield* repository.transitionRun({
               runId: run.runId,
               from: "queued",
@@ -636,7 +662,10 @@ export const make = Effect.gen(function* () {
         return yield* new ProjectBotError({ reason: "not_a_bot" });
       }
       const run = yield* repository.runForThread(threadId).pipe(Effect.mapError(failed));
-      if (run === undefined) return yield* new ProjectBotError({ reason: "not_a_bot" });
+      // A settled run keeps its thread bound, but only a live run may rewrite the bot's notes.
+      if (run === undefined || run.status !== "running") {
+        return yield* new ProjectBotError({ reason: "not_a_bot" });
+      }
       return yield* writing(
         Effect.gen(function* () {
           const latest = yield* registry.bot(current.botId);

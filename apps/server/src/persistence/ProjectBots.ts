@@ -175,6 +175,8 @@ export class ProjectBotRepository extends Context.Service<
       runId: ProjectBotRunId,
       notesVersion: number,
     ) => Effect.Effect<void, PersistenceSqlError>;
+    /** Forgets the thread a run would have used, once its launch failed. */
+    readonly clearRunThread: (runId: ProjectBotRunId) => Effect.Effect<void, PersistenceSqlError>;
     /**
      * Replaces the notes a run read: the write lands only while they still carry the run's
      * version, and the run moves on to the version it produced.
@@ -508,6 +510,12 @@ export const make = Effect.gen(function* () {
       WHERE run_id = ${runId} AND status = 'running'
     `.pipe(Effect.asVoid, Effect.mapError(failed("setRunNotesVersion")));
 
+  const clearRunThread: ProjectBotRepository["Service"]["clearRunThread"] = (runId) =>
+    sql`
+      UPDATE project_bot_runs SET thread_id = NULL
+      WHERE run_id = ${runId}
+    `.pipe(Effect.asVoid, Effect.mapError(failed("clearRunThread")));
+
   const appendEvent: ProjectBotRepository["Service"]["appendEvent"] = (event) =>
     insertEvent(event).pipe(Effect.asVoid, Effect.mapError(failed("appendEvent")));
 
@@ -552,6 +560,7 @@ export const make = Effect.gen(function* () {
     openRunThreads,
     transitionRun,
     setRunNotesVersion,
+    clearRunThread,
     writeRunNotes,
     appendEvent,
     recentRuns,

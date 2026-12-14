@@ -115,6 +115,8 @@ export class ProjectBotRegistry extends Context.Service<
     ) => Effect.Effect<ProjectBot, PersistenceSqlError | Repository.ProjectBotNotesConflict>;
     /** Call once the run's thread is stored, before the thread is launched. */
     readonly bindThread: (threadId: ThreadId, botId: ProjectBotId) => Effect.Effect<void>;
+    /** Forgets a thread whose launch failed, so it stays a thread no bot owns. */
+    readonly unbindThread: (threadId: ThreadId) => Effect.Effect<void>;
     /** Opens the run of this thread for the turn its message starts, before they launch. */
     readonly beginRun: (threadId: ThreadId, messageId: MessageId) => Effect.Effect<void>;
     /** Closes it once the run settles; later turns in the thread belong to no run. */
@@ -289,6 +291,13 @@ export const make = Effect.gen(function* () {
   const bindThread: ProjectBotRegistry["Service"]["bindThread"] = (threadId, botId) =>
     Ref.update(threads, (all) => new Map(all).set(threadId, botId));
 
+  const unbindThread: ProjectBotRegistry["Service"]["unbindThread"] = (threadId) =>
+    Ref.update(threads, (all) => {
+      const next = new Map(all);
+      next.delete(threadId);
+      return next;
+    });
+
   const beginRun: ProjectBotRegistry["Service"]["beginRun"] = (threadId, messageId) =>
     Ref.update(openRuns, (all) => new Map(all).set(threadId, messageId));
 
@@ -310,6 +319,7 @@ export const make = Effect.gen(function* () {
     insert,
     commit,
     bindThread,
+    unbindThread,
     beginRun,
     endRun,
     admitsRunTurn,

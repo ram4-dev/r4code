@@ -921,8 +921,7 @@ export const layer: Layer.Layer<
             serverStarted: run.serverStarted === true,
             continuesRun:
               run.restartContinuationOfRunId !== undefined ||
-              run.usageLimitContinuationOfRunId !== undefined ||
-              message.notification !== undefined,
+              run.usageLimitContinuationOfRunId !== undefined,
           },
           projection.thread.projectId,
           admitsPausedBot,

@@ -1566,7 +1566,6 @@ const clientTurnThreadId = (command: OrchestrationV2Command): ThreadId | undefin
     case "queued-run.start":
     case "queue.resume":
     case "queued-message.promote-to-steer":
-    case "runtime-request.respond":
       return command.threadId;
     default:
       return undefined;
@@ -1575,7 +1574,8 @@ const clientTurnThreadId = (command: OrchestrationV2Command): ThreadId | undefin
 
 /**
  * A bot's run thread takes no client turns: its run is the bot's only work, and a mention on the
- * board is how more work arrives. Refused before anything is enqueued, so no run is created.
+ * board is how more work arrives. Refused before anything is enqueued, so no run is created. An
+ * answer to one of the run's own requests starts no turn, so it is left to reach the thread.
  */
 const refuseBotThreadTurn = (
   command: OrchestrationV2Command,

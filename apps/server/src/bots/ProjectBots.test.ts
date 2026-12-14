@@ -55,6 +55,8 @@ class Threads extends Context.Service<
     readonly interrupted: Array<ThreadId>;
     readonly activeRuns: Set<ThreadId>;
     readonly unreadableShells: ReadonlySet<ThreadId>;
+    readonly existingThreads: (threadId: ThreadId) => boolean;
+    readonly failingLaunches: (threadId: ThreadId) => boolean;
   }
 >()("t3/bots/ProjectBots.test/Threads") {}
 
@@ -67,7 +69,11 @@ const endOf = (threads: Threads["Service"], threadId: ThreadId) => {
   return end;
 };
 
-const layerThreads = (unreadableShells: ReadonlySet<ThreadId> = new Set()) =>
+const layerThreads = (
+  unreadableShells: ReadonlySet<ThreadId> = new Set(),
+  existingThreads: (threadId: ThreadId) => boolean = () => false,
+  failingLaunches: (threadId: ThreadId) => boolean = () => false,
+) =>
   Layer.effect(
     Threads,
     Effect.gen(function* () {
@@ -78,6 +84,8 @@ const layerThreads = (unreadableShells: ReadonlySet<ThreadId> = new Set()) =>
         interrupted: [],
         activeRuns: new Set(),
         unreadableShells,
+        existingThreads,
+        failingLaunches,
       });
     }),
   );
@@ -88,7 +96,16 @@ const layerThreadServices = Layer.unwrap(
     const shell = (threadId: ThreadId) => {
       const projectId = threads.projectOf.get(threadId);
       return projectId === undefined
-        ? null
+        ? threads.existingThreads(threadId)
+          ? ({
+              id: threadId,
+              projectId: projectA,
+              title: "member thread",
+              archivedAt: null,
+              deletedAt: null,
+              activeRunId: null,
+            } as never)
+          : null
         : ({
             id: threadId,
             projectId,
@@ -101,11 +118,13 @@ const layerThreadServices = Layer.unwrap(
     return Layer.mergeAll(
       Layer.mock(ThreadLaunch.ThreadLaunchService)({
         launch: (input) =>
-          Effect.gen(function* () {
-            threads.projectOf.set(input.threadId!, input.projectId);
-            yield* Queue.offer(threads.launched, input);
-            return { threadId: input.threadId! } as never;
-          }),
+          threads.failingLaunches(input.threadId!)
+            ? Effect.fail(new Error(`the launch of ${input.threadId} failed`) as never)
+            : Effect.gen(function* () {
+                threads.projectOf.set(input.threadId!, input.projectId);
+                yield* Queue.offer(threads.launched, input);
+                return { threadId: input.threadId! } as never;
+              }),
       }),
       Layer.mock(ThreadManagement.ThreadManagementService)({
         listProjectThreads: (input) =>
@@ -141,6 +160,8 @@ const layerThreadServices = Layer.unwrap(
 const layerWith = (
   repository: Layer.Layer<Repository.ProjectBotRepository, never, SqlClient.SqlClient>,
   unreadableShells: ReadonlySet<ThreadId> = new Set(),
+  existingThreads: (threadId: ThreadId) => boolean = () => false,
+  failingLaunches: (threadId: ThreadId) => boolean = () => false,
 ) =>
   Layer.effect(ProjectBoard.ProjectBoard, ProjectBoard.make).pipe(
     Layer.provideMerge(BoardRepository.layer),
@@ -161,7 +182,7 @@ const layerWith = (
       }),
     ),
     Layer.provide(layerThreadServices),
-    Layer.provideMerge(layerThreads(unreadableShells)),
+    Layer.provideMerge(layerThreads(unreadableShells, existingThreads, failingLaunches)),
     Layer.provideMerge(SqlitePersistence.layerMemory),
     Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-project-bots-test-" })),
   );
@@ -1052,6 +1073,82 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
       yield* Deferred.succeed(release, undefined);
     }).pipe(Effect.provide(layerWith(heldSettle(settled, release))));
   });
+
+  it.effect("a run never starts on a thread that already existed", () =>
+    Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const threads = yield* Threads;
+      const registry = yield* ProjectBotRegistry.ProjectBotRegistry;
+      yield* editor("bea");
+      const bot = yield* bots.create(owner, botInput());
+      yield* mention({ kind: "member", memberId: "bea" }, post("taken1", bot.botId));
+
+      const ended = yield* once(projectA, (snapshot) => snapshot.runs.length > 0);
+      const run = ended.runs[0]!;
+      const threadId = ThreadId.make(`bot-run-${run.runId.replace(/^bot-run:/, "")}`);
+      expect(run.status).toBe("cancelled");
+      expect(run.threadId).toBeNull();
+      expect(run.detail).toBe(ProjectBots.BOT_RUN_THREAD_TAKEN);
+      expect(ended.events.find((entry) => entry.kind === "run_ended")?.detail).toBe(
+        ProjectBots.BOT_RUN_THREAD_TAKEN,
+      );
+      expect(yield* registry.isBotThread(threadId)).toBe(false);
+      expect(Option.isNone(yield* registry.botForThread(threadId))).toBe(true);
+      expect(yield* Queue.size(threads.launched)).toBe(0);
+    }).pipe(
+      Effect.provide(
+        layerWith(Repository.layer, new Set(), (threadId) => threadId.startsWith("bot-run-")),
+      ),
+    ),
+  );
+
+  it.effect("a failed launch leaves the run without a thread and the thread unbound", () =>
+    Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const threads = yield* Threads;
+      const registry = yield* ProjectBotRegistry.ProjectBotRegistry;
+      const repository = yield* Repository.ProjectBotRepository;
+      yield* editor("bea");
+      const bot = yield* bots.create(owner, botInput());
+      yield* mention({ kind: "member", memberId: "bea" }, post("failing1", bot.botId));
+
+      const ended = yield* once(projectA, (snapshot) => snapshot.runs[0]?.status === "failed");
+      const run = ended.runs[0]!;
+      const threadId = ThreadId.make(`bot-run-${run.runId.replace(/^bot-run:/, "")}`);
+      expect(run.threadId).toBeNull();
+      expect((yield* repository.getRun(ProjectBotRunId.make(run.runId)))?.threadId).toBeNull();
+      expect(yield* repository.runForThread(threadId)).toBeUndefined();
+      expect(yield* registry.isBotThread(threadId)).toBe(false);
+      expect(Option.isNone(yield* registry.botForThread(threadId))).toBe(true);
+      expect(yield* Queue.size(threads.launched)).toBe(0);
+    }).pipe(
+      Effect.provide(
+        layerWith(
+          Repository.layer,
+          new Set(),
+          () => false,
+          () => true,
+        ),
+      ),
+    ),
+  );
+
+  it.effect("a run that already settled cannot rewrite the bot's notes", () =>
+    Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const threads = yield* Threads;
+      const bot = yield* bots.create(owner, botInput());
+      yield* mention({ kind: "owner" }, post("settled-notes", bot.botId));
+      const threadId = (yield* Queue.take(threads.launched)).threadId!;
+      yield* Deferred.succeed(endOf(threads, threadId), "completed");
+      const ended = yield* once(projectA, (snapshot) => snapshot.runs[0]?.status === "completed");
+
+      const refused = yield* bots.updateNotes(threadId, "remembered").pipe(Effect.flip);
+      expect(refused.reason).toBe("not_a_bot");
+      expect(ended.bots[0]?.notes).toBe("");
+      expect(ended.bots[0]?.notesVersion).toBe(0);
+    }).pipe(Effect.provide(layer)),
+  );
 
   it.effect("an archived bot interrupts a settled run's thread while its turn still runs", () =>
     Effect.gen(function* () {

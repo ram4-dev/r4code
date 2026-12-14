@@ -130,8 +130,8 @@ const wakePostId = (messageId: string, threadId: ThreadId) => {
     : undefined;
 };
 
-/** Covers a store still starting or a busy database; the deterministic message id keeps retries single. */
-const wakeRetry = { schedule: Schedule.exponential("200 millis"), times: 3 } as const;
+/** Covers a store still starting or a busy database; the deterministic wake id keeps retries single. */
+const deliveryRetry = { schedule: Schedule.exponential("200 millis"), times: 3 } as const;
 
 /** @public */
 export const make = Effect.gen(function* () {
@@ -330,39 +330,73 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.as("woken" as const));
   });
 
-  const deliver = (postId: BoardPostId) =>
+  const deliver = (postId: BoardPostId, followUp = true): Effect.Effect<void> =>
     Effect.suspend(() => {
       const running = delivering.get(postId);
-      if (running !== undefined) return Deferred.await(running);
+      if (running !== undefined) {
+        return Deferred.await(running).pipe(
+          Effect.flatMap(() => (followUp ? deliver(postId, false) : Effect.void)),
+        );
+      }
       const done = Deferred.makeUnsafe<void>();
       delivering.set(postId, done);
       return Effect.gen(function* () {
-        const stored = yield* repository.get(postId).pipe(Effect.mapError(failed));
+        const attempted = <A>(
+          message: string,
+          effect: Effect.Effect<A, ProjectBoardError>,
+        ): Effect.Effect<Option.Option<A>> =>
+          effect.pipe(
+            Effect.retry(deliveryRetry),
+            Effect.asSome,
+            Effect.catch((error) =>
+              Effect.logWarning(message, { postId, error }).pipe(Effect.as(Option.none<A>())),
+            ),
+          );
+        const stored = Option.flatten(
+          yield* attempted(
+            "Board delivery could not read the post",
+            repository.get(postId).pipe(Effect.mapError(failed)),
+          ),
+        );
         if (Option.isNone(stored)) return;
         const post = stored.value;
         const pending = post.deliveries.filter((delivery) => delivery.status === "pending");
         if (pending.length === 0) return;
-        const project = yield* projects.getShell(post.projectId).pipe(Effect.mapError(failed));
-        const projectTitle = Option.match(project, {
+        const project = yield* attempted(
+          "Board delivery could not read the project",
+          projects.getShell(post.projectId).pipe(Effect.mapError(failed)),
+        );
+        if (Option.isNone(project)) return;
+        const shell = project.value;
+        const projectTitle = Option.match(shell, {
           onNone: () => post.projectId as string,
-          onSome: (shell) => shell.title,
+          onSome: (found) => found.title,
         });
         for (const delivery of pending) {
-          const status = Option.isNone(project)
+          const status = Option.isNone(shell)
             ? ("refused" as const)
             : yield* wake(post, delivery.recipient, projectTitle).pipe(
-                Effect.retry(wakeRetry),
+                Effect.retry(deliveryRetry),
                 Effect.catch((error) =>
                   Effect.logWarning("Board wake failed", { postId, error }).pipe(
                     Effect.as("failed" as const),
                   ),
                 ),
               );
-          yield* repository
-            .setDeliveryStatus({ postId, recipient: delivery.recipient, status })
-            .pipe(Effect.mapError(failed));
+          const recorded = yield* attempted(
+            "Board delivery could not record its status",
+            repository
+              .setDeliveryStatus({ postId, recipient: delivery.recipient, status })
+              .pipe(Effect.mapError(failed)),
+          );
+          if (Option.isNone(recorded)) continue;
         }
-        const updated = yield* repository.get(postId).pipe(Effect.mapError(failed));
+        const updated = Option.flatten(
+          yield* attempted(
+            "Board delivery could not read the updated post",
+            repository.get(postId).pipe(Effect.mapError(failed)),
+          ),
+        );
         if (Option.isSome(updated)) yield* publish(updated.value);
       }).pipe(
         Effect.ensuring(
@@ -461,15 +495,13 @@ export const make = Effect.gen(function* () {
               deliveries,
             })
             .pipe(Effect.mapError(failed));
-          if (stored.created) {
-            yield* publish(stored.post);
-            if (stored.post.deliveries.some((delivery) => delivery.status === "pending")) {
-              yield* deliver(stored.post.postId).pipe(
-                Effect.ignoreCause({ log: true }),
-                Effect.interruptible,
-                Effect.forkIn(scope),
-              );
-            }
+          if (stored.created) yield* publish(stored.post);
+          if (stored.post.deliveries.some((delivery) => delivery.status === "pending")) {
+            yield* deliver(stored.post.postId).pipe(
+              Effect.ignoreCause({ log: true }),
+              Effect.interruptible,
+              Effect.forkIn(scope),
+            );
           }
           return stored;
         }),
@@ -532,7 +564,7 @@ export const make = Effect.gen(function* () {
     "ProjectBoard.deliverPending",
   )(function* () {
     const pending = yield* repository.pendingPostIds().pipe(Effect.mapError(failed));
-    yield* Effect.forEach(pending, deliver, { discard: true });
+    yield* Effect.forEach(pending, (postId) => deliver(postId), { discard: true });
   });
 
   yield* deliverPending().pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(scope));

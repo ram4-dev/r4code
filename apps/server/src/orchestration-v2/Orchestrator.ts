@@ -134,6 +134,11 @@ import * as Stream from "effect/Stream";
 
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
+import {
+  BOT_ANSWER_OTHER_MEMBER,
+  BOT_ANSWER_RUN_ENDED,
+  ProjectBotRegistry,
+} from "../bots/ProjectBotRegistry.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import {
   isCheckpointRestoreIsolated,
@@ -451,6 +456,19 @@ export interface OrchestratorV2DispatchResult {
   readonly replayed?: true;
 }
 
+/**
+ * Whether the server starts this command's turn itself. Only server code passes it, never a
+ * command a client decodes, and it is recorded on the run as `serverStarted`.
+ */
+export interface OrchestratorV2DispatchOptions {
+  readonly serverStartedTurn?: true;
+  /**
+   * The owner answers a run, or rewrites a queued run's words, from a verified owner session;
+   * only server code passes it.
+   */
+  readonly ownerAnswer?: true;
+}
+
 export interface OrchestratorV2Shape {
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
@@ -482,6 +500,7 @@ export interface OrchestratorV2Shape {
   readonly awaitRestartContinuation: (run: OrchestrationV2Run) => Effect.Effect<void>;
   readonly dispatch: (
     command: DispatchCommand,
+    options?: OrchestratorV2DispatchOptions,
   ) => Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error>;
   /**
    * Settles the queued, preparing and starting runs of a member who may no longer run their
@@ -5090,6 +5109,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
           events,
           effects,
+          undefined,
         );
       }
       for (const run of automaticQueuedRuns) {
@@ -7781,6 +7801,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     dispatched: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    serverStartedTurn?: true,
   ) {
     yield* ensureWithinTurnInputLimit(dispatched, dispatched.text);
     const keepRunIds = [
@@ -8861,6 +8882,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.usageLimitContinuationOfRunId === undefined
           ? {}
           : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
+        ...(serverStartedTurn === true ? { serverStarted: true as const } : {}),
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
         ...(freshContext ? { freshContext: true } : {}),
         ...output,
@@ -9294,6 +9316,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.usageLimitContinuationOfRunId === undefined
           ? {}
           : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
+        ...(serverStartedTurn === true ? { serverStarted: true as const } : {}),
         ...(dispatchMode.type === "defer_start" && dispatchMode.workspaceStrategy !== undefined
           ? { workspacePreparation: dispatchMode.workspaceStrategy }
           : {}),
@@ -10162,6 +10185,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.usageLimitContinuationOfRunId === undefined
         ? {}
         : { usageLimitContinuationOfRunId: command.usageLimitContinuationOfRunId }),
+      ...(serverStartedTurn === true ? { serverStarted: true as const } : {}),
       ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
       ...wakeWorkStartedAt(projection, command),
       ...output,
@@ -12462,6 +12486,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command: Extract<OrchestrationV2Command, { readonly type: "runtime-request.respond" }>,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+      ownerAnswer: true | undefined,
     ) {
       const context = yield* projectionStore
         .getRuntimeResponseContext(command.threadId, command.requestId)
@@ -12491,6 +12516,39 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           cause: runtimeRequest.responseCapability.reason,
         });
+      }
+      const bots = yield* Effect.serviceOption(ProjectBotRegistry);
+      const bot = Option.isSome(bots)
+        ? yield* bots.value.botForThread(command.threadId)
+        : Option.none();
+      const botRunOpen =
+        Option.isSome(bots) && Option.isSome(bot)
+          ? yield* bots.value.openRunTurn(command.threadId)
+          : Option.none<MessageId>();
+      const botAnswerer =
+        Option.isSome(bots) && Option.isSome(bot)
+          ? yield* bots.value.openRunAnswerer(command.threadId)
+          : Option.none<{ readonly requestedByMemberId: string | null }>();
+      // A cancel closes a request; anything else is an answer and needs the run still open.
+      if (Option.isSome(bot) && command.decision !== "cancel") {
+        if (Option.isNone(botRunOpen) || Option.isNone(botAnswerer)) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: BOT_ANSWER_RUN_ENDED,
+          });
+        }
+        // The actor is identified positively: the member the run acts for, or a verified owner answer.
+        const byRunMember =
+          command.requestedByMemberId !== undefined &&
+          command.requestedByMemberId === botAnswerer.value.requestedByMemberId;
+        if (!byRunMember && ownerAnswer !== true) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: BOT_ANSWER_OTHER_MEMBER,
+          });
+        }
       }
       if (
         command.feedback !== undefined &&
@@ -12846,7 +12904,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? {}
             : { requestedByMemberId: command.requestedByMemberId }),
         };
-        yield* dispatchMessage(answer, events, effects);
+        if (Option.isSome(bots) && Option.isSome(bot)) {
+          yield* bots.value.admitServerTurn(command.threadId, answer.messageId);
+        }
+        yield* dispatchMessage(answer, events, effects, Option.isSome(bot) ? true : undefined);
         // A restart or a maintenance turn can turn the steer into a new turn, and only a steer
         // effect confirms delivery later.
         const steered = (yield* Ref.get(effects)).some(
@@ -13036,6 +13097,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
         events,
         effects,
+        undefined,
       );
     },
   );
@@ -13565,6 +13627,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     command: Extract<OrchestrationV2Command, { readonly type: "queued-run.edit" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    ownerAnswer: true | undefined,
   ) {
     if (command.text.trim().length === 0) {
       return yield* new OrchestratorDispatchError({
@@ -13643,14 +13706,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.modelSelection === undefined
         ? queuedRun
         : { ...queuedRun, modelSelection, providerInstanceId: modelSelection.instanceId };
-    // The edited words are the editor's: a member's run starts only while they may run it, and
-    // the owner's edit makes it the owner's.
-    if (updatedRun.requestedByMemberId !== command.requestedByMemberId) {
+    // A stamp changes only when the edit carries its own member, or the owner wrote the words. An
+    // agent's edit carries neither, so the run and its message keep the member's stamp and that
+    // member's rule still gates the run.
+    const editedStamp = (current: string | undefined) =>
+      command.requestedByMemberId !== undefined
+        ? command.requestedByMemberId
+        : ownerAnswer === true
+          ? undefined
+          : current;
+    const editedRunMember = editedStamp(updatedRun.requestedByMemberId);
+    if (updatedRun.requestedByMemberId !== editedRunMember) {
       const { requestedByMemberId: _previousEditor, ...edited } = updatedRun;
       updatedRun =
-        command.requestedByMemberId === undefined
+        editedRunMember === undefined
           ? edited
-          : { ...edited, requestedByMemberId: command.requestedByMemberId };
+          : { ...edited, requestedByMemberId: editedRunMember };
     }
     if (
       updatedRun.steerWhenReadyRunId !== undefined &&
@@ -13676,6 +13747,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const editedAttachments =
       command.attachments === undefined ? {} : { attachments: command.attachments };
+    const editedMessageMember = editedStamp(queuedMessage.requestedByMemberId);
     const { followsThreadSelection: _followsThreadSelection, ...pinnedMessage } = queuedMessage;
     const { requestedByMemberId: _previousSender, ...editedMessage } =
       command.modelSelection === undefined ? queuedMessage : pinnedMessage;
@@ -13691,9 +13763,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         text: command.text,
         ...editedAttachments,
         ...(command.context ? { context: command.context } : {}),
-        ...(command.requestedByMemberId === undefined
-          ? {}
-          : { requestedByMemberId: command.requestedByMemberId }),
+        ...(editedMessageMember === undefined ? {} : { requestedByMemberId: editedMessageMember }),
         updatedAt: now,
       }),
     });
@@ -17256,6 +17326,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     command: DispatchCommand,
     cascadeIds: ReadonlyArray<ThreadId>,
     pendingRestartStop: PendingRestartStop | undefined,
+    serverStartedTurn: true | undefined,
+    ownerAnswer: true | undefined,
   ): Effect.fn.Return<
     {
       readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
@@ -17292,6 +17364,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             withoutGuestAttribution(initialMessage),
             events,
             effects,
+            serverStartedTurn,
           );
         }
         break;
@@ -17486,7 +17559,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         yield* dispatchThreadMutation(command, events, effects);
         if (continuation !== undefined) {
-          cancelUnsettledEffects = yield* dispatchMessage(continuation, events, effects);
+          cancelUnsettledEffects = yield* dispatchMessage(
+            continuation,
+            events,
+            effects,
+            serverStartedTurn,
+          );
           yield* recordSubagentFollowup(continuation, events).pipe(mapDispatchError(command));
         }
         break;
@@ -17525,7 +17603,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 text: guestSend.text,
                 context: { version: 1 as const, records: [], guest: guestSend.guest },
               };
-        cancelUnsettledEffects = yield* dispatchMessage(dispatched, events, effects);
+        cancelUnsettledEffects = yield* dispatchMessage(
+          dispatched,
+          events,
+          effects,
+          serverStartedTurn,
+        );
         yield* recordSubagentFollowup(dispatched, events).pipe(mapDispatchError(command));
         break;
       }
@@ -17545,7 +17628,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchPreparedRunRetry(command, events);
         break;
       case "runtime-request.respond":
-        yield* dispatchRuntimeRequestRespond(command, events, effects);
+        yield* dispatchRuntimeRequestRespond(command, events, effects, ownerAnswer);
         break;
       case "thread.user-input.dismiss":
         yield* dispatchThreadUserInputDismiss(command, events, effects);
@@ -17727,7 +17810,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchQueuedRunCancel(command, events);
         break;
       case "queued-run.edit":
-        yield* dispatchQueuedRunEdit(command, events, effects);
+        yield* dispatchQueuedRunEdit(command, events, effects, ownerAnswer);
         break;
       case "run.output.submit":
         yield* dispatchRunOutputSubmit(command, events);
@@ -17870,6 +17953,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     cascadeIds: ReadonlyArray<ThreadId> = [],
     cancelledTask?: OrchestrationV2Subagent,
     pendingRestartStop?: PendingRestartStop,
+    serverStartedTurn?: true,
+    ownerAnswer?: true,
   ): Effect.fn.Return<OrchestratorV2DispatchResult, OrchestratorV2Error> {
     yield* Effect.annotateCurrentSpan({
       "orchestration_v2.command_id": command.commandId,
@@ -17922,7 +18007,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
 
-    const plan = yield* dispatchOnce(command, cascadeIds, pendingRestartStop).pipe(
+    const plan = yield* dispatchOnce(
+      command,
+      cascadeIds,
+      pendingRestartStop,
+      serverStartedTurn,
+      ownerAnswer,
+    ).pipe(
       Effect.tap((planned) => refuseAboveRuntimeModeCeiling(command, planned.events)),
       Effect.filterOrFail(
         (planned) =>
@@ -18183,7 +18274,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
 
   // dispatchCommandWithReceipt owns the dispatch span; this wrapper selects the thread locks.
-  const dispatchWithReceipt = Effect.fnUntraced(function* (command: DispatchCommand) {
+  const dispatchWithReceipt = Effect.fnUntraced(function* (
+    command: DispatchCommand,
+    options?: OrchestratorV2DispatchOptions,
+  ) {
     // The latest stable run is the one with a checkpoint. Wait for a just-completed run's capture,
     // outside the locks its commit takes, so a fork right after a turn starts from that turn.
     if (
@@ -18201,7 +18295,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const dispatch = threadDispatch.withLock(
       commandThreadId(command),
-      dispatchWithReceiptEffect(command),
+      dispatchWithReceiptEffect(
+        command,
+        [],
+        undefined,
+        undefined,
+        options?.serverStartedTurn,
+        options?.ownerAnswer,
+      ),
     );
     if (command.type === "thread.create" && command.importedNativeThread !== undefined) {
       // Separate app thread locks cannot serialize the check and write of a shared provider ID.

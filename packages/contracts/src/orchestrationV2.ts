@@ -918,6 +918,11 @@ export const OrchestrationV2Run = Schema.Struct({
   restartContinuationOfRunId: Schema.optional(RunId),
   manualContinuationOfRunId: Schema.optional(RunId),
   usageLimitContinuationOfRunId: Schema.optional(RunId),
+  /**
+   * The server started this run's turn itself: a launch, a restart, a retry after a limit, or a
+   * notice. Only the server's own dispatch sets it; no command a client decodes carries it.
+   */
+  serverStarted: Schema.optional(Schema.Literal(true)),
   delegatedTaskId: Schema.optional(NodeId),
   workStartedAt: Schema.optional(Schema.DateTimeUtc),
   restartCancelledBackgroundWork: Schema.optional(

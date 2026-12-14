@@ -1,7 +1,12 @@
 import { type ChatAttachment, MessageId, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as AssetSigner from "../../../assets/AssetSigner.ts";
 import * as PendingUploadOwners from "../../../assets/PendingUploadOwners.ts";
+import {
+  BOT_THREAD_TAKES_NO_MESSAGES,
+  ProjectBotRegistry,
+} from "../../../bots/ProjectBotRegistry.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as Upload from "../../../assets/AttachmentUpload.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
@@ -36,6 +41,7 @@ export const layer = McpToolAccess.toLayer(
   Effect.gen(function* () {
     const assetSigner = yield* AssetSigner.AssetSigner;
     const uploadOwners = yield* PendingUploadOwners.PendingUploadOwners;
+    const bots = yield* Effect.serviceOption(ProjectBotRegistry);
     return {
       // A pending upload belongs to its caller until a send claims it, so
       // linked callers may stage the uploads their own sends need.
@@ -81,6 +87,13 @@ export const layer = McpToolAccess.toLayer(
         (input) =>
           Effect.gen(function* () {
             const { caller, projection } = yield* readThread(input.threadId, ["messages"]);
+            // A bot's run thread takes no messages, so it takes none of these either.
+            if (Option.isSome(bots) && (yield* bots.value.isBotThread(projection.thread.id))) {
+              return yield* new OrchestratorMcpFailure({
+                code: "capability_denied",
+                message: BOT_THREAD_TAKES_NO_MESSAGES,
+              });
+            }
             if (projection.thread.archivedAt !== null)
               return yield* new OrchestratorMcpFailure({
                 code: "invalid_request",

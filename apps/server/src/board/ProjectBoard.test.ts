@@ -21,7 +21,10 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
+import * as ProjectBotRegistry from "../bots/ProjectBotRegistry.ts";
+import * as ProjectBots from "../bots/ProjectBots.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Repository from "../persistence/ProjectBoard.ts";
@@ -43,7 +46,10 @@ const activeRuns = new Map<ThreadId, { userMessageId: string; requestedByMemberI
 
 const layerBoard = Layer.effect(ProjectBoard.ProjectBoard, ProjectBoard.make).pipe(
   Layer.provideMerge(Repository.layer),
+  Layer.provideMerge(ProjectBots.layer),
+  Layer.provideMerge(ProjectBotRegistry.layer),
   Layer.provideMerge(ProjectMemberGrants.layerGrants),
+  Layer.provide(Layer.mock(ThreadLaunch.ThreadLaunchService)({})),
   Layer.provide(
     Layer.mock(ProjectStore.ProjectStoreV2)({
       getShell: (projectId) =>

@@ -283,18 +283,25 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       Effect.gen(function* () {
         const requestId = yield* required(input.requestId, "requestId");
         const answers = yield* required(input.answers, "answers");
-        const { threads, projection } = yield* readQuestion({
+        const { scope, threads, projection } = yield* readQuestion({
           threadId: input.threadId,
           requestId,
         });
+        // Answering a run is a person's act. An agent's thread never answers, whatever turn it
+        // ran: only a client with no thread of its own is the owner's, so only it says so.
         const result = yield* threads
-          .dispatch({
-            type: "runtime-request.respond",
-            threadId: projection.thread.id,
-            commandId: yield* newCommandId(),
-            requestId,
-            answers,
-          })
+          .dispatch(
+            {
+              type: "runtime-request.respond",
+              threadId: projection.thread.id,
+              commandId: yield* newCommandId(),
+              requestId,
+              answers,
+            },
+            scope.thread === undefined && scope.client !== undefined
+              ? { ownerAnswer: true }
+              : undefined,
+          )
           .pipe(Effect.mapError(dispatchFailure));
         return { sequence: result.sequence };
       }),

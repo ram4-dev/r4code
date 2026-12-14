@@ -13,6 +13,7 @@ import * as Stream from "effect/Stream";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import * as ProjectBotRegistry from "../bots/ProjectBotRegistry.ts";
 import type * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import { isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
@@ -133,6 +134,7 @@ export const layer = Layer.effectDiscard(
 
     const dispatchContinuation = Effect.fn("ProviderContinuationService.dispatchContinuation")(
       function* (request: ProviderContinuationRequests.ProviderContinuationRequest) {
+        const bots = yield* Effect.serviceOption(ProjectBotRegistry.ProjectBotRegistry);
         const projection = yield* threads.getThreadRecords(
           request.threadId,
           ["messages", "runs", "providerTurns"],
@@ -243,25 +245,44 @@ export const layer = Layer.effectDiscard(
             threadId: request.threadId,
             ordinal: projection.messages.length + 1,
           }));
+        // A continuation continues the bot's own run, so it belongs to that run's window while the
+        // window is open; once the run settled there is nothing left to continue.
+        if (
+          Option.isSome(bots) &&
+          Option.isSome(yield* bots.value.botForThread(request.threadId))
+        ) {
+          if (Option.isNone(yield* bots.value.openRunTurn(request.threadId))) {
+            yield* Effect.logInfo("orchestration-v2.provider-continuation.run-window-closed", {
+              threadId: request.threadId,
+              providerThreadId: request.providerThreadId,
+            });
+            return;
+          }
+          yield* bots.value.admitServerTurn(request.threadId, messageId);
+        }
         const commandId = CommandId.make(`provider-continuation:${messageId}`);
         const dispatch = threads
-          .dispatch({
-            type: "message.dispatch",
-            commandId,
-            threadId: request.threadId,
-            messageId,
-            text: request.detail ?? CONTINUATION_MESSAGE_TEXT,
-            notification: request.notification ?? {
-              source: { kind: "background_task" },
-              outcome: "updated",
-              summary: "Background activity updated",
+          .dispatch(
+            {
+              type: "message.dispatch",
+              commandId,
+              threadId: request.threadId,
+              messageId,
+              text: request.detail ?? CONTINUATION_MESSAGE_TEXT,
+              notification: request.notification ?? {
+                source: { kind: "background_task" },
+                outcome: "updated",
+                summary: "Background activity updated",
+              },
+              attachments: [],
+              dispatchMode: { type: "queue_after_active" },
+              createdBy: "agent",
+              // Only buffered wakes use creationSource "provider"; Claude would drain an empty buffer instead of prompting message_text.
+              creationSource: request.delivery === "message_text" ? "server" : "provider",
             },
-            attachments: [],
-            dispatchMode: { type: "queue_after_active" },
-            createdBy: "agent",
-            // Only buffered wakes use creationSource "provider"; Claude would drain an empty buffer instead of prompting message_text.
-            creationSource: request.delivery === "message_text" ? "server" : "provider",
-          })
+            // The provider's notice continues the bot's own run, not a client's turn.
+            { serverStartedTurn: true },
+          )
           .pipe(Effect.tap((dispatched) => releaseIfNeverStarted(request, messageId, dispatched)));
         // Catch after dispatchIfCurrent so adapters see raw failures first; clearIfCurrent is idempotent and covers others.
         const logInstanceDisabled = (

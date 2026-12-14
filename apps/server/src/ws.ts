@@ -307,6 +307,8 @@ import * as ProjectMemberRpc from "./auth/ProjectMemberRpc.ts";
 import * as ProjectMemberGrants from "./auth/ProjectMemberGrants.ts";
 import * as ProjectMembers from "./auth/ProjectMembers.ts";
 import * as ProjectBoard from "./board/ProjectBoard.ts";
+import * as ProjectBots from "./bots/ProjectBots.ts";
+import { BOT_THREAD_TAKES_NO_MESSAGES, ProjectBotRegistry } from "./bots/ProjectBotRegistry.ts";
 import * as ThreadCallService from "./threadCall/ThreadCallService.ts";
 import { failEnvironmentAuthInvalid, failEnvironmentInternal } from "./auth/http.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
@@ -1556,6 +1558,72 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
   },
 );
 
+/** Client commands that would start or change a turn in the thread they name. */
+const clientTurnThreadId = (command: OrchestrationV2Command): ThreadId | undefined => {
+  switch (command.type) {
+    case "message.dispatch":
+    case "queued-run.edit":
+    case "queued-run.start":
+    case "queue.resume":
+    case "queued-message.promote-to-steer":
+      return command.threadId;
+    default:
+      return undefined;
+  }
+};
+
+/**
+ * A bot's run thread takes no client turns: its run is the bot's only work, and a mention on the
+ * board is how more work arrives. Refused before anything is enqueued, so no run is created. An
+ * answer to one of the run's own requests starts no turn, so it is left to reach the thread.
+ */
+const refuseBotThreadTurn = (
+  command: OrchestrationV2Command,
+  registry: Option.Option<ProjectBotRegistry["Service"]>,
+): Effect.Effect<void, OrchestrationV2DispatchCommandError> => {
+  if (Option.isNone(registry)) return Effect.void;
+  const threadId = clientTurnThreadId(command);
+  if (threadId === undefined) return Effect.void;
+  return registry.value.isBotThread(threadId).pipe(
+    Effect.flatMap((owned) =>
+      owned
+        ? Effect.fail(
+            new OrchestrationV2DispatchCommandError({
+              commandId: command.commandId,
+              commandType: command.type,
+              message: BOT_THREAD_TAKES_NO_MESSAGES,
+            }),
+          )
+        : Effect.void,
+    ),
+  );
+};
+
+/**
+ * A run's requests are answered only by the person it acts for and the owner, and only while it
+ * runs. Refused before the command is enqueued, so no answer is recorded.
+ */
+const refuseBotAnswer = (
+  command: OrchestrationV2Command,
+  projectBots: ProjectBots.ProjectBots["Service"],
+  actor: { readonly kind: "owner" } | { readonly kind: "member"; readonly memberId: string },
+): Effect.Effect<void, OrchestrationV2DispatchCommandError> => {
+  if (command.type !== "runtime-request.respond") return Effect.void;
+  return projectBots.answerRefusal(command.threadId, actor).pipe(
+    Effect.flatMap((refusal) =>
+      Option.isSome(refusal)
+        ? Effect.fail(
+            new OrchestrationV2DispatchCommandError({
+              commandId: command.commandId,
+              commandType: command.type,
+              message: refusal.value,
+            }),
+          )
+        : Effect.void,
+    ),
+  );
+};
+
 export const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
@@ -1728,11 +1796,14 @@ export const layerWsRpc = (
       const peerLinks = yield* PeerLinks.PeerLinks;
       const projectMembers = yield* ProjectMembers.ProjectMembersAdmin;
       const projectBoard = yield* ProjectBoard.ProjectBoard;
-      // Only the session decides who a post is from.
-      const boardAuthor: ProjectBoard.BoardAuthor =
+      const projectBots = yield* ProjectBots.ProjectBots;
+      // The bots' threads are known here without the orchestrator: no turn starts in one.
+      const botRegistry = yield* Effect.serviceOption(ProjectBotRegistry);
+      // Only the session decides who a post is from, and a session is never an agent.
+      const boardAuthor =
         memberAccess === undefined
-          ? { kind: "owner" }
-          : { kind: "member", memberId: memberAccess.memberId };
+          ? { kind: "owner" as const }
+          : { kind: "member" as const, memberId: memberAccess.memberId };
       const threadCalls = yield* ThreadCallService.ThreadCallService;
       const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
       const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
@@ -2229,6 +2300,14 @@ export const layerWsRpc = (
           Effect.map(projectBoard.post(boardAuthor, input), (post) => ({ post })),
         [WS_METHODS.projectBoardParticipants]: (input) =>
           projectBoard.participants(boardAuthor, input),
+        [WS_METHODS.projectBotsSubscribe]: (input) => projectBots.subscribe(input.projectId),
+        // Members never reach these: the member rules leave bot management to the owner.
+        [WS_METHODS.projectBotsCreate]: (input) =>
+          Effect.map(projectBots.create(ProjectBots.OWNER_ACTOR, input), (bot) => ({ bot })),
+        [WS_METHODS.projectBotsUpdate]: (input) =>
+          Effect.map(projectBots.update(ProjectBots.OWNER_ACTOR, input), (bot) => ({ bot })),
+        [WS_METHODS.projectBotsSetStatus]: (input) =>
+          Effect.map(projectBots.setStatus(ProjectBots.OWNER_ACTOR, input), (bot) => ({ bot })),
         [WS_METHODS.threadCallStart]: (input) => threadCalls.start(input, boardAuthor),
         [WS_METHODS.threadCallWatch]: (input) => threadCalls.watch(input, boardAuthor),
         [WS_METHODS.threadCallHangup]: (input) => threadCalls.hangup(input, boardAuthor),
@@ -2250,6 +2329,8 @@ export const layerWsRpc = (
               ? { "orchestration_v2.source_thread_id": command.sourceThreadId }
               : {}),
           }).pipe(
+            Effect.andThen(refuseBotThreadTurn(command, botRegistry)),
+            Effect.andThen(refuseBotAnswer(command, projectBots, boardAuthor)),
             Effect.andThen(
               startup
                 .enqueueCommand(
@@ -2268,6 +2349,13 @@ export const layerWsRpc = (
                           managesProviders:
                             currentSession.scopes.includes(AuthProvidersManageScope),
                         },
+                        // Only the owner's own session answers a run or rewrites a queued run as
+                        // the owner; a member stamps their id.
+                        (command.type === "runtime-request.respond" ||
+                          command.type === "queued-run.edit") &&
+                          memberAccess === undefined
+                          ? { ownerAnswer: true }
+                          : undefined,
                       )
                   ).pipe(Effect.provide(intakeContext)),
                 )
@@ -4303,6 +4391,7 @@ export const layer = Layer.unwrap(
     const peerLinks = yield* PeerLinks.PeerLinks;
     const projectMembers = yield* ProjectMembers.ProjectMembersAdmin;
     const projectBoard = yield* ProjectBoard.ProjectBoard;
+    const projectBots = yield* ProjectBots.ProjectBots;
     const threadCalls = yield* ThreadCallService.ThreadCallService;
     const memberGrants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
@@ -4440,6 +4529,7 @@ export const layer = Layer.unwrap(
                 Layer.mergeAll(
                   Layer.succeed(ProjectMembers.ProjectMembersAdmin, projectMembers),
                   Layer.succeed(ProjectBoard.ProjectBoard, projectBoard),
+                  Layer.succeed(ProjectBots.ProjectBots, projectBots),
                   Layer.succeed(ThreadCallService.ThreadCallService, threadCalls),
                 ),
               ),

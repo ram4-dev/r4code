@@ -35,6 +35,8 @@ import {
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2RuntimeRequest,
   ProjectId,
+  type ProjectBot,
+  ProjectBotId,
   type PullRequestDetail,
   type PullRequestComment,
   PullRequestOperationError,
@@ -116,6 +118,11 @@ import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import * as ThreadLaunchService from "./ThreadLaunchService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
+import {
+  BOT_ANSWER_OTHER_MEMBER,
+  BOT_ANSWER_RUN_ENDED,
+  ProjectBotRegistry,
+} from "../bots/ProjectBotRegistry.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const layerPlatformTest = Layer.mergeAll(
@@ -2691,6 +2698,463 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       assert.equal((yield* orchestrator.getThreadProjection(threadId)).messages.length, 1);
     }),
   );
+
+  it.effect("a bot answers its async question inside its run and never after it", () => {
+    const threadId = ThreadId.make("runtime-bot-question");
+    const endedThreadId = ThreadId.make("runtime-bot-question-ended");
+    const otherMemberThreadId = ThreadId.make("runtime-bot-question-other-member");
+    const projectId = ProjectId.make("runtime-bot-question-project");
+    const botFixture: ProjectBot = {
+      botId: ProjectBotId.make("bot1"),
+      projectId,
+      name: "Review Bot",
+      instructions: "",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      toolOverrides: {},
+      credentialRefs: [],
+      maxConcurrentRuns: 1,
+      notes: "",
+      notesVersion: 0,
+      status: "active",
+      createdAt: DateTime.makeUnsafe("2026-12-09T00:00:00.000Z"),
+      updatedAt: DateTime.makeUnsafe("2026-12-09T00:00:00.000Z"),
+    };
+    // The runs the bot opened; a thread missing here is one whose run already settled.
+    const openTurn = Ref.makeUnsafe<
+      ReadonlyMap<
+        ThreadId,
+        { readonly admitted: ReadonlySet<MessageId>; readonly requestedByMemberId: string | null }
+      >
+    >(
+      new Map([
+        [
+          threadId,
+          {
+            admitted: new Set([MessageId.make("bot-run:bot-question")]),
+            requestedByMemberId: "member:bea",
+          },
+        ],
+        [
+          endedThreadId,
+          {
+            admitted: new Set([MessageId.make("bot-run:bot-question-ended")]),
+            requestedByMemberId: null,
+          },
+        ],
+        [
+          otherMemberThreadId,
+          {
+            admitted: new Set([MessageId.make("bot-run:bot-question-other-member")]),
+            requestedByMemberId: "member:bea",
+          },
+        ],
+      ]),
+    );
+    const closeRun = (id: ThreadId) =>
+      Ref.update(openTurn, (all) => {
+        const next = new Map(all);
+        next.delete(id);
+        return next;
+      });
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      for (const id of [threadId, endedThreadId, otherMemberThreadId]) {
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`${id}-create`),
+          createdBy: "user",
+          creationSource: "web",
+          threadId: id,
+          projectId,
+          title: "Async question",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+        });
+      }
+
+      const { requestId } = yield* seedPendingQuestion(threadId, null, { type: "message" });
+      const answer = {
+        type: "runtime-request.respond" as const,
+        commandId: CommandId.make("runtime-bot-question-answer"),
+        threadId,
+        requestId,
+        answers: { color: "Blue", sizes: [], note: "" },
+      };
+      yield* orchestrator.dispatch(answer, { ownerAnswer: true });
+      const answered = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(
+        answered.runtimeRequests.find((request) => request.id === requestId)?.status,
+        "resolved",
+      );
+      assert.lengthOf(answered.messages, 1);
+      assert.equal(answered.messages[0]?.text, "Which color?\nBlue\n\nWhich sizes?\nNone selected");
+      assert.lengthOf(answered.runs, 1);
+      assert.equal(answered.runs[0]?.serverStarted, true);
+      assert.deepEqual(
+        (yield* outbox.listByCommandId(answer.commandId)).map((effect) => effect.request.type),
+        ["provider-turn.start"],
+      );
+      // The server itself admitted the answer's turn into the run it was answering for.
+      assert.deepEqual(
+        [...((yield* Ref.get(openTurn)).get(threadId)?.admitted ?? [])].sort(),
+        [
+          MessageId.make("bot-run:bot-question"),
+          MessageId.make(`async-answer:${requestId}`),
+        ].sort(),
+      );
+
+      // Another member cannot answer inside the run: the run asks only as the member it acts for.
+      const otherMemberQuestion = yield* seedPendingQuestion(otherMemberThreadId, null, {
+        type: "message",
+      });
+      const otherMemberCommandId = CommandId.make("runtime-bot-question-other-member");
+      const refusedOtherMember = yield* orchestrator
+        .dispatch({
+          type: "runtime-request.respond",
+          commandId: otherMemberCommandId,
+          threadId: otherMemberThreadId,
+          requestId: otherMemberQuestion.requestId,
+          answers: { color: "Blue", sizes: [], note: "" },
+          requestedByMemberId: "member:beto",
+        })
+        .pipe(Effect.flip);
+      assert.equal(refusedOtherMember.cause, BOT_ANSWER_OTHER_MEMBER);
+      const afterOtherMember = yield* orchestrator.getThreadProjection(otherMemberThreadId);
+      assert.equal(
+        afterOtherMember.runtimeRequests.find(
+          (request) => request.id === otherMemberQuestion.requestId,
+        )?.status,
+        "pending",
+      );
+      assert.isEmpty(afterOtherMember.messages);
+      assert.deepEqual(yield* outbox.listByCommandId(otherMemberCommandId), []);
+
+      // After the run settles the same answer is refused before anything is recorded or started.
+      yield* closeRun(endedThreadId);
+      const ended = yield* seedPendingQuestion(endedThreadId, null, { type: "message" });
+      const endedCommandId = CommandId.make("runtime-bot-question-ended-answer");
+      const refused = yield* orchestrator
+        .dispatch(
+          {
+            type: "runtime-request.respond",
+            commandId: endedCommandId,
+            threadId: endedThreadId,
+            requestId: ended.requestId,
+            answers: { color: "Blue", sizes: [], note: "" },
+          },
+          { ownerAnswer: true },
+        )
+        .pipe(Effect.flip);
+      assert.equal(refused.cause, BOT_ANSWER_RUN_ENDED);
+      const afterEnd = yield* orchestrator.getThreadProjection(endedThreadId);
+      assert.equal(
+        afterEnd.runtimeRequests.find((request) => request.id === ended.requestId)?.status,
+        "pending",
+      );
+      assert.isEmpty(afterEnd.messages);
+      assert.deepEqual(yield* outbox.listByCommandId(endedCommandId), []);
+    }).pipe(
+      Effect.provide(
+        Layer.fresh(layerTest).pipe(
+          Layer.provideMerge(
+            Layer.mock(ProjectBotRegistry)({
+              botForThread: (id) =>
+                Effect.succeed(
+                  id === threadId || id === endedThreadId || id === otherMemberThreadId
+                    ? Option.some(botFixture)
+                    : Option.none(),
+                ),
+              isBotThread: (id) =>
+                Effect.succeed(
+                  id === threadId || id === endedThreadId || id === otherMemberThreadId,
+                ),
+              openRunTurn: (id) =>
+                Ref.get(openTurn).pipe(
+                  Effect.map((all) =>
+                    Option.fromNullishOr(all.get(id)?.admitted.values().next().value),
+                  ),
+                ),
+              openRunAnswerer: (id) =>
+                Ref.get(openTurn).pipe(
+                  Effect.map((all) => {
+                    const window = all.get(id);
+                    return window === undefined
+                      ? Option.none()
+                      : Option.some({ requestedByMemberId: window.requestedByMemberId });
+                  }),
+                ),
+              admitServerTurn: (id, messageId) =>
+                Ref.update(openTurn, (all) => {
+                  const window = all.get(id);
+                  return window === undefined
+                    ? all
+                    : new Map(all).set(id, {
+                        ...window,
+                        admitted: new Set(window.admitted).add(messageId),
+                      });
+                }),
+              admitsRunTurn: (id, messageId) =>
+                Ref.get(openTurn).pipe(
+                  Effect.map((all) => all.get(id)?.admitted.has(messageId) === true),
+                ),
+              beginRun: () => Effect.void,
+              endRun: () => Effect.void,
+            }),
+          ),
+        ),
+      ),
+    );
+  });
+
+  it.effect("a bot's live run takes an answer only from the owner's verified session", () => {
+    const threadId = ThreadId.make("runtime-bot-owner-run");
+    const projectId = ProjectId.make("runtime-bot-owner-run-project");
+    const botFixture: ProjectBot = {
+      botId: ProjectBotId.make("bot1"),
+      projectId,
+      name: "Review Bot",
+      instructions: "",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      toolOverrides: {},
+      credentialRefs: [],
+      maxConcurrentRuns: 1,
+      notes: "",
+      notesVersion: 0,
+      status: "active",
+      createdAt: DateTime.makeUnsafe("2026-12-09T00:00:00.000Z"),
+      updatedAt: DateTime.makeUnsafe("2026-12-09T00:00:00.000Z"),
+    };
+    // The bot's open run acts for no member: the owner started it.
+    const openTurn = Ref.makeUnsafe<
+      ReadonlyMap<
+        ThreadId,
+        { readonly admitted: ReadonlySet<MessageId>; readonly requestedByMemberId: string | null }
+      >
+    >(
+      new Map([
+        [
+          threadId,
+          {
+            admitted: new Set([MessageId.make("bot-run:bot-owner-run")]),
+            requestedByMemberId: null,
+          },
+        ],
+      ]),
+    );
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("runtime-bot-owner-run-create"),
+        createdBy: "user",
+        creationSource: "web",
+        threadId,
+        projectId,
+        title: "Bot run",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+      });
+      // The turn already running is the owner's own: its message carries no member.
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("runtime-bot-owner-run-first"),
+        threadId,
+        messageId: MessageId.make("runtime-bot-owner-run-first"),
+        text: "Start the review.",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      const started = yield* orchestrator.getThreadProjection(threadId);
+      const run = started.runs[0]!;
+      const providerThread = started.providerThreads[0]!;
+      const providerSession = {
+        id: providerThread.providerSessionId!,
+        driver,
+        providerInstanceId: modelSelection.instanceId,
+        status: "running" as const,
+        cwd: process.cwd(),
+        model: modelSelection.model,
+        capabilities: CodexProviderCapabilitiesV2,
+        createdAt: now,
+        updatedAt: now,
+        lastError: null,
+      };
+      const providerTurn = {
+        id: ProviderTurnId.make("runtime-bot-owner-run-turn"),
+        providerThreadId: providerThread.id,
+        nodeId: run.rootNodeId!,
+        runAttemptId: run.activeAttemptId,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: "running" as const,
+        startedAt: now,
+        completedAt: null,
+      };
+      yield* eventSink.write({
+        commandId: CommandId.make("runtime-bot-owner-run-running"),
+        events: [
+          {
+            id: EventId.make("runtime-bot-owner-run-run-event"),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status: "running", startedAt: now },
+          },
+          {
+            id: EventId.make("runtime-bot-owner-run-session-event"),
+            type: "provider-session.attached",
+            threadId,
+            occurredAt: now,
+            payload: providerSession,
+          },
+          {
+            id: EventId.make("runtime-bot-owner-run-turn-event"),
+            type: "provider-turn.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: providerTurn,
+          },
+        ],
+      });
+      const sessionSpy = vi.spyOn(sessions, "get").mockReturnValue(
+        Effect.succeedSome({
+          providerSession,
+        } as ProviderAdapter.ProviderAdapterV2SessionRuntime),
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => sessionSpy.mockRestore()));
+
+      const { requestId } = yield* seedPendingQuestion(threadId, run.id, { type: "message" });
+      const answers = { color: "Blue", sizes: [], note: "" };
+      const ownerMessageCount = started.messages.length;
+      assert.equal(started.messages[0]?.requestedByMemberId, undefined);
+
+      // A member the run does not act for is refused before its answer reaches the live turn.
+      const otherMemberId = CommandId.make("runtime-bot-owner-run-other-member");
+      const refusedOtherMember = yield* orchestrator
+        .dispatch({
+          type: "runtime-request.respond",
+          commandId: otherMemberId,
+          threadId,
+          requestId,
+          answers,
+          requestedByMemberId: "member:beto",
+        })
+        .pipe(Effect.flip);
+      assert.equal(refusedOtherMember.cause, BOT_ANSWER_OTHER_MEMBER);
+      const afterOtherMember = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(
+        afterOtherMember.runtimeRequests.find((request) => request.id === requestId)?.status,
+        "pending",
+      );
+      assert.lengthOf(afterOtherMember.messages, ownerMessageCount);
+      assert.deepEqual(yield* outbox.listByCommandId(otherMemberId), []);
+
+      // Naming no actor is the fail-closed default, and it is refused the same way.
+      const anonymousId = CommandId.make("runtime-bot-owner-run-anonymous");
+      const refusedAnonymous = yield* orchestrator
+        .dispatch({
+          type: "runtime-request.respond",
+          commandId: anonymousId,
+          threadId,
+          requestId,
+          answers,
+        })
+        .pipe(Effect.flip);
+      assert.equal(refusedAnonymous.cause, BOT_ANSWER_OTHER_MEMBER);
+      const afterAnonymous = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(
+        afterAnonymous.runtimeRequests.find((request) => request.id === requestId)?.status,
+        "pending",
+      );
+      assert.lengthOf(afterAnonymous.messages, ownerMessageCount);
+      assert.deepEqual(yield* outbox.listByCommandId(anonymousId), []);
+
+      // The owner answers their own turn, and the answer steers into it.
+      const ownerId = CommandId.make("runtime-bot-owner-run-owner");
+      yield* orchestrator.dispatch(
+        {
+          type: "runtime-request.respond",
+          commandId: ownerId,
+          threadId,
+          requestId,
+          answers,
+        },
+        { ownerAnswer: true },
+      );
+      const afterOwner = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(
+        afterOwner.runtimeRequests.find((request) => request.id === requestId)?.status,
+        "resolved",
+      );
+      assert.lengthOf(afterOwner.messages, ownerMessageCount + 1);
+      assert.deepEqual(
+        (yield* outbox.listByCommandId(ownerId)).map((effect) => effect.request.type),
+        ["provider-turn.steer"],
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.fresh(layerTest).pipe(
+          Layer.provideMerge(
+            Layer.mock(ProjectBotRegistry)({
+              botForThread: (id) =>
+                Effect.succeed(id === threadId ? Option.some(botFixture) : Option.none()),
+              isBotThread: (id) => Effect.succeed(id === threadId),
+              openRunTurn: (id) =>
+                Ref.get(openTurn).pipe(
+                  Effect.map((all) =>
+                    Option.fromNullishOr(all.get(id)?.admitted.values().next().value),
+                  ),
+                ),
+              openRunAnswerer: (id) =>
+                Ref.get(openTurn).pipe(
+                  Effect.map((all) => {
+                    const window = all.get(id);
+                    return window === undefined
+                      ? Option.none()
+                      : Option.some({ requestedByMemberId: window.requestedByMemberId });
+                  }),
+                ),
+              admitServerTurn: (id, messageId) =>
+                Ref.update(openTurn, (all) => {
+                  const window = all.get(id);
+                  return window === undefined
+                    ? all
+                    : new Map(all).set(id, {
+                        ...window,
+                        admitted: new Set(window.admitted).add(messageId),
+                      });
+                }),
+              admitsRunTurn: (id, messageId) =>
+                Ref.get(openTurn).pipe(
+                  Effect.map((all) => all.get(id)?.admitted.has(messageId) === true),
+                ),
+              beginRun: () => Effect.void,
+              endRun: () => Effect.void,
+            }),
+          ),
+        ),
+      ),
+    );
+  });
 
   it.effect.each(["departing"] as const)(
     "does not start a turn on the source if a question is answered while %s",
@@ -13450,13 +13914,16 @@ it.layer(layerMemberQueueTest)("a member's queued message", (it) => {
       const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
         (run) => run.status === "queued",
       )!;
-      yield* orchestrator.dispatch({
-        type: "queued-run.edit",
-        commandId: CommandId.make(`${threadId}:edit`),
-        threadId,
-        runId: queued.id,
-        text: "The owner's words",
-      });
+      yield* orchestrator.dispatch(
+        {
+          type: "queued-run.edit",
+          commandId: CommandId.make(`${threadId}:edit`),
+          threadId,
+          runId: queued.id,
+          text: "The owner's words",
+        },
+        { ownerAnswer: true },
+      );
       yield* orchestrator.dispatch({
         type: "queue.resume",
         commandId: CommandId.make(`${threadId}:resume`),
@@ -13470,6 +13937,104 @@ it.layer(layerMemberQueueTest)("a member's queued message", (it) => {
       );
       assert.isUndefined(
         after.messages.find((message) => message.id === queued.userMessageId)?.requestedByMemberId,
+      );
+    }),
+  );
+
+  const queueOneForMember = Effect.fn(function* (threadId: ThreadId) {
+    const { orchestrator, send, demote } = yield* setUpMemberThread(threadId);
+    yield* send("active", "defer_start");
+    yield* send("ana-queued", "queue_after_active", "ana");
+    yield* orchestrator.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make(`${threadId}:stop`),
+      threadId,
+    });
+    const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+      (run) => run.status === "queued",
+    )!;
+    return { orchestrator, queued, demote };
+  });
+
+  it.effect("keeps the member's stamp when an agent rewrites their queued message", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("agent-edit-thread");
+      const { orchestrator, queued } = yield* queueOneForMember(threadId);
+      // An agent's edit carries no member of its own, so it must not clear the member's stamp.
+      yield* orchestrator.dispatch({
+        type: "queued-run.edit",
+        commandId: CommandId.make(`${threadId}:edit`),
+        threadId,
+        runId: queued.id,
+        text: "An agent's words",
+      });
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        after.runs.map((run) => `${run.status}:${run.requestedByMemberId ?? "owner"}`),
+        ["interrupted:owner", "queued:ana"],
+      );
+      const message = after.messages.find((entry) => entry.id === queued.userMessageId);
+      assert.equal(message?.requestedByMemberId, "ana");
+      assert.equal(message?.text, "An agent's words");
+      assert.isUndefined(message?.senderThreadId);
+    }),
+  );
+
+  it.effect("is the owner's once the owner rewrites an agent-untouched queued message", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("owner-edit-agent-thread");
+      const { orchestrator, queued } = yield* queueOneForMember(threadId);
+      // The owner's own session says so out of band, and the words become the owner's.
+      yield* orchestrator.dispatch(
+        {
+          type: "queued-run.edit",
+          commandId: CommandId.make(`${threadId}:edit`),
+          threadId,
+          runId: queued.id,
+          text: "The owner's words",
+        },
+        { ownerAnswer: true },
+      );
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        after.runs.map((run) => `${run.status}:${run.requestedByMemberId ?? "owner"}`),
+        ["interrupted:owner", "queued:owner"],
+      );
+      assert.isUndefined(
+        after.messages.find((message) => message.id === queued.userMessageId)?.requestedByMemberId,
+      );
+    }),
+  );
+
+  it.effect("is cancelled at start after an agent rewrites a member who can no longer run", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("agent-edit-demoted-thread");
+      const { orchestrator, queued, demote } = yield* queueOneForMember(threadId);
+      yield* orchestrator.dispatch({
+        type: "queued-run.edit",
+        commandId: CommandId.make(`${threadId}:edit`),
+        threadId,
+        runId: queued.id,
+        text: "An agent's words",
+      });
+      yield* demote;
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make(`${threadId}:resume`),
+        threadId,
+      });
+
+      // The member's rule still gates the rewritten run: it never starts.
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        after.runs.map((run) => `${run.status}:${run.requestedByMemberId ?? "owner"}`),
+        ["interrupted:owner", "cancelled:ana"],
+      );
+      assert.equal(
+        after.messages.find((message) => message.id === queued.userMessageId)?.requestedByMemberId,
+        "ana",
       );
     }),
   );

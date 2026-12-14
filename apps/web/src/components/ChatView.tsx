@@ -1,6 +1,6 @@
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { useGT, useMessages, plural, part as gtPart } from "gt-react";
+import { useGT, useMessages, plural, part as gtPart, T } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
   draftRuntimeModeLimitsInstance,
@@ -291,6 +291,7 @@ import { collectInlineContextIds } from "../lib/composerContextReferences";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useKnownTerminalSessions, useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
+import { projectBotsEnvironment } from "../state/projectBots";
 import { filesystemEnvironment } from "../state/filesystem";
 import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
 import { useEnvironmentScope } from "~/state/session";
@@ -346,6 +347,7 @@ import type { MessagesTimelineHistoryControls } from "./chat/MessagesTimeline";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
+import { ReadOnlyComposerBar, ReadOnlyComposerLead } from "./chat/ReadOnlyComposerBar";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
@@ -2088,7 +2090,20 @@ export default function ChatView(props: ChatViewProps) {
     turnDiffSummaries.some((summary) => summary.repositories !== undefined);
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
   const showProviderSubagentBar = isProviderSubagent;
-  const composerMounted = !showProviderSubagentBar;
+  // A bot's run thread is read-only too: the bot is given work by mentioning it on its project board.
+  const botThreadProjectId = isServerThread ? (activeProject?.id ?? null) : null;
+  const botRuns = useEnvironmentQuery(
+    botThreadProjectId === null
+      ? null
+      : projectBotsEnvironment.snapshot({
+          environmentId,
+          input: { projectId: botThreadProjectId },
+        }),
+  ).data;
+  const botOwnsThread =
+    botThreadProjectId !== null &&
+    (botRuns?.runs.some((run) => run.threadId === threadId) ?? false);
+  const composerMounted = !showProviderSubagentBar && !botOwnsThread;
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
   // Providers can report dated model ids or aliases.
   const providerSubagentModelSlug = selectedProviderEntry
@@ -4153,6 +4168,18 @@ export default function ChatView(props: ChatViewProps) {
                                   ) : null
                                 }
                               />
+                            ) : null}
+                            {botOwnsThread ? (
+                              <ReadOnlyComposerBar>
+                                <ReadOnlyComposerLead>
+                                  <span className="min-w-0 text-sm text-muted-foreground">
+                                    <T>
+                                      This is a bot's thread. Mention the bot on the board to give
+                                      it more work.
+                                    </T>
+                                  </span>
+                                </ReadOnlyComposerLead>
+                              </ReadOnlyComposerBar>
                             ) : null}
                             {!composerMounted ? null : (
                               <ChatComposer

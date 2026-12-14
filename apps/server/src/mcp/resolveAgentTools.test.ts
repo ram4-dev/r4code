@@ -91,3 +91,89 @@ describe("listAgentTools", () => {
     ).toEqual(["github", "tracker"]);
   });
 });
+
+const sharedProject = {
+  ...settings,
+  projectSettingsOverrides: {
+    [projectId]: {
+      mcpServers: {
+        ops: {
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "https://ops.example.com/mcp",
+            headers: [{ name: "Authorization", value: "Bearer sk-live-123", sensitive: true }],
+          },
+        },
+        cal: {
+          enabled: true,
+          transport: {
+            type: "http",
+            url: "https://cal.example.com/mcp",
+            headers: [],
+            oauth: { clientId: "t3-code" },
+          },
+        },
+        tracker: {
+          enabled: true,
+          transport: { type: "stdio", command: "tracker-mcp", args: ["--loose"], env: [] },
+        },
+      },
+    },
+  },
+} satisfies ServerSettings;
+
+describe("resolveAgentTools for a bot's run", () => {
+  const overrides = { mcpServers: { tracker: true } };
+
+  it("keeps only the servers the bot ticked", () => {
+    expect(
+      resolveAgentTools(sharedProject, projectId, overrides, { enabledByOverridesOnly: true })
+        .servers,
+    ).toEqual([
+      {
+        name: "tracker",
+        transport: { type: "stdio", command: "tracker-mcp", args: ["--loose"], env: [] },
+      },
+    ]);
+  });
+
+  it("keeps a ticked server's stored secret", () => {
+    expect(
+      resolveAgentTools(
+        sharedProject,
+        projectId,
+        { mcpServers: { ops: true } },
+        { enabledByOverridesOnly: true },
+      ).servers,
+    ).toEqual([
+      {
+        name: "ops",
+        transport: {
+          type: "http",
+          url: "https://ops.example.com/mcp",
+          headers: [{ name: "Authorization", value: "Bearer sk-live-123", sensitive: true }],
+        },
+      },
+    ]);
+  });
+
+  it("admits no project server when the bot ticked none", () => {
+    expect(
+      resolveAgentTools(sharedProject, projectId, {}, { enabledByOverridesOnly: true }).servers,
+    ).toEqual([]);
+    expect(
+      resolveAgentTools(sharedProject, projectId, undefined, { enabledByOverridesOnly: true })
+        .servers,
+    ).toEqual([]);
+    expect(
+      resolveAgentTools(sharedProject, projectId, {}).servers.map((server) => server.name),
+    ).toEqual(["cal", "docs", "ops", "tracker"]);
+  });
+
+  it("leaves a thread no bot owns inheriting the whole project", () => {
+    expect(
+      resolveAgentTools(sharedProject, projectId, overrides).servers.map((server) => server.name),
+    ).toEqual(["cal", "docs", "ops", "tracker"]);
+  });
+});

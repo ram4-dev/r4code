@@ -58,7 +58,26 @@ model.
   sent as that member's words so the queued-run start check refuses it once they lose access. The
   chain is read from the run the answering agent is in (each wake queues its own run), never from
   the thread's last wake. Its member is the run's server-stamped one: message ids are
-  client-chosen, so a `board:` id only sets the hop. Fenced linked work cannot post.
+  client-chosen, so a `board:` id only sets the hop. Fenced linked work cannot post. A native bot is a
+  project principal, not a session: only the owner manages it, and each run is a thread the bot
+  owns that acts for whoever mentioned it (`requestedByMemberId`), so a mention cannot raise
+  access. The bot's status and project are checked at the same provider start as members, and its
+  threads are confined to their project through MCP whether or not the project is shared. Its
+  credentials are host environment variable names, and its session carries only the MCP servers
+  its own switches turn on: a project server the bot never ticked is left out, whatever its
+  credential.
+  These limits follow the bot's own threads only, so its runs may not start, message or drive
+  other threads, tasks or workflows, watch a pull request, change their harness, or change the
+  environment
+  ([sharedProjectConfinement.ts](../../apps/server/src/mcp/sharedProjectConfinement.ts)), and a
+  bot's board post wakes other bots but never an agent thread. A turn belongs to a run only while
+  that run is open: the run opens it before its thread launches and closes it when it settles, so
+  a later message in a finished bot thread starts no turn, and the run is the one place that
+  counts against the bot's limit. Notes carry a version for the same reason: a setting edit never
+  sends them back, and an explicit notes edit carries the version it read, so a stale editor gets
+  `notes_conflict` instead of overwriting what a run wrote. A run's own rewrite is bound to the
+  version its prompt carried: it lands only while that version is still current, moves the run to
+  the version it produced, and otherwise is refused without writing.
 - **GitHub recipes publish as the server, never as the agent.** A webhook task with a `github`
   recipe ([GitHubRecipes.ts](../../apps/server/src/scheduledTasks/GitHubRecipes.ts)) reads the
   pull request and publishes its review or failure issue with the server's own GitHub credential,

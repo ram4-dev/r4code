@@ -131,6 +131,7 @@ export const withQueuedAttachmentsOnSignOutText = Effect.fn(
 export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(function* (
   incoming: OrchestrationV2Command,
   sender: { readonly managesProviders: boolean },
+  options?: Orchestrator.OrchestratorV2DispatchOptions,
 ) {
   const command =
     incoming.type === "message.dispatch"
@@ -188,11 +189,14 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
       return { answers, attachmentsByQuestionId };
     }).pipe(Effect.onError(() => AttachmentClaims.releaseClaimedAttachments(claimedPaths)));
     return yield* threads
-      .dispatch({
-        ...command,
-        answers: prepared.answers,
-        attachmentsByQuestionId: prepared.attachmentsByQuestionId,
-      })
+      .dispatch(
+        {
+          ...command,
+          answers: prepared.answers,
+          attachmentsByQuestionId: prepared.attachmentsByQuestionId,
+        },
+        options,
+      )
       .pipe(
         Effect.tap((result) => {
           // Replayed receipts refer to the first answer; release this attempt's unused copies only with a resolved item.
@@ -226,7 +230,7 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
     command.type !== "message.dispatch" &&
     (command.type !== "queued-run.edit" || command.attachments === undefined)
   )
-    return yield* threads.dispatch(command);
+    return yield* threads.dispatch(command, options);
   // An accepted edit's retry replays its receipt even if a later cleanup removed its files.
   if (command.type === "queued-run.edit" && !(yield* threads.hasReceipt(command.commandId))) {
     const config = yield* ServerConfig.ServerConfig;
@@ -250,19 +254,22 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
     attachments: command.attachments ?? [],
   });
   return yield* threads
-    .dispatch({
-      ...command,
-      attachments: claimed.attachments,
-      ...(command.context
-        ? {
-            context: remapComposerContextAttachments(
-              command.context,
-              command.attachments ?? [],
-              claimed.attachments,
-            ),
-          }
-        : {}),
-    })
+    .dispatch(
+      {
+        ...command,
+        attachments: claimed.attachments,
+        ...(command.context
+          ? {
+              context: remapComposerContextAttachments(
+                command.context,
+                command.attachments ?? [],
+                claimed.attachments,
+              ),
+            }
+          : {}),
+      },
+      options,
+    )
     .pipe(
       Effect.tap((result) =>
         releaseUnusedClaims(

@@ -15,6 +15,11 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 
 import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
 
+export interface ResolveAgentToolsOptions {
+  /** A bot's run: only the servers its overrides turn on, whatever the project enables. */
+  readonly enabledByOverridesOnly?: boolean;
+}
+
 /**
  * A thread's tools from secret-materialized settings: project overrides, then
  * the thread's own, disabled servers dropped. The fingerprint covers the full
@@ -24,13 +29,16 @@ export function resolveAgentTools(
   settings: ServerSettings,
   projectId: ProjectId | null,
   threadOverrides?: ThreadToolOverrides,
+  options?: ResolveAgentToolsOptions,
 ): McpProviderSessionTools {
   const effective = applyThreadToolOverrides(
     resolveProjectSettings(settings, projectId).settings,
     threadOverrides,
   );
+  const ticked =
+    options?.enabledByOverridesOnly === true ? (threadOverrides?.mcpServers ?? {}) : undefined;
   const servers: ResolvedMcpServer[] = Object.entries(effective.mcpServers)
-    .filter(([, server]) => server.enabled)
+    .filter(([name, server]) => server.enabled && (ticked === undefined || ticked[name] === true))
     .map(([name, server]) => ({ name, transport: server.transport }))
     .toSorted((left, right) => left.name.localeCompare(right.name));
   return agentTools(servers, effective.disabledSkills);

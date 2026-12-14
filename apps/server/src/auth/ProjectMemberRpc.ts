@@ -74,6 +74,7 @@ const MEMBER_RPC_RULES: Readonly<Record<string, MemberRpcRule>> = {
   [WS_METHODS.projectBoardRead]: project,
   [WS_METHODS.projectBoardParticipants]: project,
   [WS_METHODS.projectBoardPost]: project,
+  [WS_METHODS.projectBotsSubscribe]: project,
   [WS_METHODS.threadCallStart]: thread,
   [WS_METHODS.threadCallWatch]: thread,
   [WS_METHODS.threadCallHangup]: thread,

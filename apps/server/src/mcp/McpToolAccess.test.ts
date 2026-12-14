@@ -1,27 +1,62 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import {
+  BoardPostId,
+  BOARD_OWNER_PARTICIPANT_ID,
+  boardBotParticipantId,
+  type BoardPost,
+  type BoardPostInput,
   EnvironmentId,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadShell,
+  type ProjectBot,
+  ProjectBotId,
+  ProjectId,
   ProviderInstanceId,
+  RunId,
   ProviderInteractionMode,
   RuntimeMode,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
+import * as ProjectBoard from "../board/ProjectBoard.ts";
+import * as ProjectBotRegistry from "../bots/ProjectBotRegistry.ts";
+import * as ProjectBots from "../bots/ProjectBots.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
+import * as BoardHandlers from "./toolkits/board/handlers.ts";
+import { BoardToolkit } from "./toolkits/board/tools.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as PeerLinkRequests from "../peer/PeerLinkRequests.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as ThreadHandoff from "../peer/handoff/ThreadHandoff.ts";
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
+import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
+import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 
 const supervisedThreadId = ThreadId.make("thread:supervised");
 const planThreadId = ThreadId.make("thread:plan");
@@ -499,5 +534,407 @@ it.effect("refuses to build a thread-bound tool that outside clients would be of
     expect(Exit.isFailure(built) && Cause.pretty(built.cause)).toContain(
       "reads_as_caller acts as its calling thread",
     );
+  }),
+);
+
+const boardProjectId = ProjectId.make("project:mcp-board");
+const boardOtherProjectId = ProjectId.make("project:mcp-board-other");
+const boardApprovalThreadId = ThreadId.make("thread:board-approval");
+const boardPlanThreadId = ThreadId.make("thread:board-plan");
+const boardFullAccessThreadId = ThreadId.make("thread:board-full-access");
+const boardAt = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
+
+const boardThreads = new Map([
+  [
+    boardApprovalThreadId,
+    liveThreadShell(boardApprovalThreadId, { runtimeMode: "approval-required" }),
+  ],
+  [
+    boardPlanThreadId,
+    liveThreadShell(boardPlanThreadId, { runtimeMode: "auto", interactionMode: "plan" }),
+  ],
+  [boardFullAccessThreadId, liveThreadShell(boardFullAccessThreadId)],
+]);
+
+const boardBot = (
+  botId: string,
+  name: string,
+  modes: { readonly runtimeMode: RuntimeMode; readonly interactionMode: ProviderInteractionMode },
+  projectId = boardProjectId,
+): ProjectBot => ({
+  botId: ProjectBotId.make(botId),
+  projectId,
+  name,
+  instructions: "",
+  modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+  runtimeMode: modes.runtimeMode,
+  interactionMode: modes.interactionMode,
+  toolOverrides: {},
+  credentialRefs: [],
+  maxConcurrentRuns: 1,
+  notes: "",
+  notesVersion: 0,
+  status: "active",
+  createdAt: boardAt,
+  updatedAt: boardAt,
+});
+
+const reviewBot = boardBot("review-bot", "Review Bot", {
+  runtimeMode: "approval-required",
+  interactionMode: "default",
+});
+const planBot = boardBot("plan-bot", "Plan Bot", {
+  runtimeMode: "auto",
+  interactionMode: "plan",
+});
+const fullAccessBot = boardBot("full-access-bot", "Full Access Bot", {
+  runtimeMode: "full-access",
+  interactionMode: "default",
+});
+const foreignBot = boardBot(
+  "foreign-bot",
+  "Foreign Bot",
+  { runtimeMode: "full-access", interactionMode: "default" },
+  boardOtherProjectId,
+);
+const boardBots = new Map(
+  [reviewBot, planBot, fullAccessBot, foreignBot].map((bot) => [bot.botId, bot] as const),
+);
+
+const boardPosted = (input: BoardPostInput): BoardPost => ({
+  postId: BoardPostId.make("board-post:test"),
+  sequence: 1,
+  projectId: input.projectId,
+  clientPostId: input.clientPostId,
+  author: BOARD_OWNER_PARTICIPANT_ID,
+  authorName: "Owner",
+  text: input.text,
+  createdAt: boardAt,
+  hop: 0,
+  deliveries: [],
+});
+
+const decodeBoardOutcome = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Union([
+      Schema.Struct({ code: Schema.String, message: Schema.String }),
+      Schema.Struct({ post: Schema.Unknown }),
+    ]),
+  ),
+);
+
+const boardServer = (posted: Array<BoardPostInput>) =>
+  McpHttpServer.toolkitRegistration(BoardToolkit, BoardHandlers.layer).pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(NodeCrypto.layer),
+    Layer.provide(
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        getThreadShell: (threadId) => Effect.succeed(boardThreads.get(threadId) ?? null),
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(ProjectBoard.ProjectBoard)({
+        post: (_author, input) =>
+          Effect.sync(() => {
+            posted.push(input);
+            return boardPosted(input);
+          }),
+      }),
+    ),
+    Layer.provide(Layer.mock(ProjectBots.ProjectBots)({})),
+    Layer.provide(
+      Layer.mock(ProjectBotRegistry.ProjectBotRegistry)({
+        bot: (botId) => Effect.succeed(Option.fromNullishOr(boardBots.get(botId))),
+        // Not a bot's own run, so the confinement check leaves the call alone.
+        isBotThread: () => Effect.succeed(false),
+      }),
+    ),
+  );
+
+/** A real `t3_board_post`, answering with the failure code or whether the board took the post. */
+const callBoardPost = (
+  scope: McpInvocationContext.McpInvocationScope,
+  mentions: ReadonlyArray<string>,
+  posted: Array<BoardPostInput>,
+) =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const { content } = yield* server
+      .callTool({
+        name: "t3_board_post",
+        arguments: {
+          projectId: boardProjectId,
+          text: "Please review the diff.",
+          mentions,
+          clientRequestId: "mcp-board-post",
+        },
+      })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, mcpClient),
+      );
+    const outcome = yield* decodeBoardOutcome(
+      content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+    );
+    return "code" in outcome ? outcome : { posted: true as const };
+  }).pipe(Effect.provide(boardServer(posted)));
+
+it.effect.each([
+  [
+    "a full-access bot from an approval-required thread",
+    threadCaller(boardApprovalThreadId),
+    fullAccessBot,
+    "runtime_mode_escalation_denied",
+  ],
+  [
+    "a default-interaction bot from a plan thread",
+    threadCaller(boardPlanThreadId),
+    reviewBot,
+    "interaction_mode_escalation_denied",
+  ],
+  [
+    "a full-access bot from an approval-required client",
+    supervisedClient,
+    fullAccessBot,
+    "runtime_mode_escalation_denied",
+  ],
+] as const)("refuses %s", ([, scope, bot, code]) =>
+  Effect.gen(function* () {
+    const posted: Array<BoardPostInput> = [];
+    const outcome = yield* callBoardPost(scope, [boardBotParticipantId(bot.botId)], posted);
+    expect(outcome).toMatchObject({
+      code,
+      message: expect.stringContaining(`Bot "${bot.name}"`),
+    });
+    // The refusal comes before the post, so the mention never reaches the board.
+    expect(posted).toEqual([]);
+  }),
+);
+
+it.effect("names the bot's own modes in the refusal", () =>
+  Effect.gen(function* () {
+    const posted: Array<BoardPostInput> = [];
+    const outcome = yield* callBoardPost(
+      threadCaller(boardApprovalThreadId),
+      [boardBotParticipantId(fullAccessBot.botId)],
+      posted,
+    );
+    expect(outcome).toMatchObject({
+      message:
+        "Bot \"Full Access Bot\" runs in full-access/default, above this caller's approval-required/default limit. For linked calls, this limit is also capped by the link's approved access. This call does not create an approval request. Have the user act directly in the target thread through an authorized client.",
+    });
+  }),
+);
+
+it.effect.each([
+  ["an approval-required thread", threadCaller(boardApprovalThreadId), reviewBot],
+  ["a plan thread", threadCaller(boardPlanThreadId), planBot],
+  ["a full-access thread", threadCaller(boardFullAccessThreadId), fullAccessBot],
+  ["a supervised outside client", supervisedClient, reviewBot],
+  ["a full-access outside client", fullAccessClient, fullAccessBot],
+] as const)("lets %s mention a bot within its modes", ([, scope, bot]) =>
+  Effect.gen(function* () {
+    const posted: Array<BoardPostInput> = [];
+    const mention = boardBotParticipantId(bot.botId);
+    expect(yield* callBoardPost(scope, [mention], posted)).toEqual({ posted: true });
+    expect(posted.map((input) => input.mentions)).toEqual([[mention]]);
+  }),
+);
+
+it.effect.each([
+  ["a bot that does not exist", "bot:no-such-bot"],
+  ["a bot of another project", boardBotParticipantId(foreignBot.botId)],
+] as const)("leaves %s to the board's own refusal", ([, mention]) =>
+  Effect.gen(function* () {
+    const posted: Array<BoardPostInput> = [];
+    expect(yield* callBoardPost(threadCaller(boardApprovalThreadId), [mention], posted)).toEqual({
+      posted: true,
+    });
+    expect(posted.map((input) => input.mentions)).toEqual([[mention]]);
+  }),
+);
+
+const botSendThreadId = ThreadId.make("thread:bot-send");
+const botSendCallerThreadId = ThreadId.make("thread:bot-send-caller");
+const botSendProjectId = ProjectId.make("project:bot-send");
+const botSendInstanceId = ProviderInstanceId.make("codex");
+const botSendNow = DateTime.makeUnsafe("2026-12-01T00:00:00.000Z");
+
+const botSendThread = (
+  threadId: ThreadId,
+  activeRunId: RunId | null = null,
+): OrchestrationV2ThreadShell =>
+  ({
+    id: threadId,
+    projectId: botSendProjectId,
+    title: "Bot run",
+    createdBy: "user",
+    creationSource: "mcp",
+    modelSelection: { instanceId: botSendInstanceId, model: "gpt-5" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+    archivedAt: null,
+    deletedAt: null,
+    providerInstanceId: botSendInstanceId,
+    activeRunId,
+    pendingBackgroundTasks: [],
+    createdAt: botSendNow,
+    updatedAt: botSendNow,
+  }) as unknown as OrchestrationV2ThreadShell;
+
+const botSendProjection = (
+  threadId: ThreadId,
+  runs: ReadonlyArray<unknown>,
+): OrchestrationV2ThreadProjection =>
+  ({
+    thread: botSendThread(threadId),
+    runs,
+    providerThreads: [],
+    providerTurns: [],
+    runtimeRequests: [],
+    messages: [],
+    subagents: [],
+    turnItems: [],
+  }) as unknown as OrchestrationV2ThreadProjection;
+
+const botSendCallerRun = {
+  id: RunId.make("run:bot-send-caller"),
+  ordinal: 1,
+  status: "running",
+  modelSelection: { instanceId: botSendInstanceId, model: "gpt-5" },
+  providerInstanceId: botSendInstanceId,
+  requestedAt: botSendNow,
+  startedAt: botSendNow,
+  completedAt: null,
+};
+
+const botSendScope = (): McpInvocationContext.McpThreadInvocationScope => ({
+  environmentId: EnvironmentId.make("environment:bot-send"),
+  requestNamespace: "mcp-bot-send",
+  thread: {
+    threadId: botSendCallerThreadId,
+    providerSessionId: "session:bot-send",
+    providerInstanceId: botSendInstanceId,
+  },
+  client: undefined,
+  capabilities: new Set(["orchestration"]),
+  issuedAt: 1,
+});
+
+/** A real `t3_thread_send` whose environment has one bot's run thread; `sent` records its sends. */
+const botThreadSendServer = (sent: Array<unknown>) => {
+  const threads = Layer.mock(ThreadManagement.ThreadManagementService)({
+    getThreadRecords: (threadId) =>
+      Effect.succeed(
+        botSendProjection(threadId, threadId === botSendCallerThreadId ? [botSendCallerRun] : []),
+      ),
+    getThreadShell: (threadId) =>
+      Effect.succeed(
+        threadId === botSendThreadId
+          ? botSendThread(threadId)
+          : threadId === botSendCallerThreadId
+            ? botSendThread(threadId, botSendCallerRun.id)
+            : null,
+      ),
+    getProjectThreadRecords: (input) => Effect.succeed(botSendProjection(input.threadId, [])),
+    sendToThread: (input) =>
+      Effect.sync(() => {
+        sent.push(input);
+        return {
+          run: { id: "run:bot-sent", status: "queued" },
+          delivery: "started",
+        } as unknown as ThreadManagement.ThreadManagementSendResult;
+      }),
+  });
+  const remoteDelegation = Layer.mock(RemoteDelegation.RemoteDelegation)({});
+  const experiments = Layer.mergeAll(
+    Layer.mock(ThreadMetadataMcpService.ThreadMetadataMcpService)({}),
+    Layer.mock(PeerForwarding.PeerForwarding)({}),
+    Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
+    Layer.mock(ThreadHandoff.ThreadHandoff)({}),
+    Layer.mock(PeerLinks.PeerLinks)({}),
+  );
+  return McpHttpServer.toolkitRegistration(OrchestratorToolkit, OrchestratorHandlers.layer).pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(NodeCrypto.layer),
+    Layer.provide(experiments),
+    Layer.provide(threads),
+    Layer.provide(remoteDelegation),
+    Layer.provide(
+      OrchestratorMcpService.layer.pipe(
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(threads),
+        Layer.provide(remoteDelegation),
+        Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
+        Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+        Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
+        Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
+        Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
+        Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+        Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(
+          Layer.mock(ProjectBotRegistry.ProjectBotRegistry)({
+            isBotThread: (threadId) => Effect.succeed(threadId === botSendThreadId),
+          }),
+        ),
+      ),
+    ),
+  );
+};
+
+const decodeSendFailure = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ code: Schema.String, message: Schema.String })),
+);
+
+/** A real `t3_thread_send` call, returning what it answered and what reached thread intake. */
+const callBotThreadSend = (sent: Array<unknown>, args: Record<string, unknown>) =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const { content } = yield* server
+      .callTool({ name: "t3_thread_send", arguments: args })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, botSendScope()),
+        Effect.provideService(McpSchema.McpServerClient, mcpClient),
+      );
+    const text = content.map((part) => (part.type === "text" ? part.text : "")).join("");
+    return (yield* decodeSendFailure(text)) as { readonly code: string; readonly message: string };
+  }).pipe(Effect.provide(botThreadSendServer(sent)));
+
+it.effect("t3_thread_send never starts a turn in a bot's run thread", () =>
+  Effect.gen(function* () {
+    // The bot's run's own message id, and a steer beside it, are refused before anything is sent.
+    for (const args of [
+      { message: "Run it again.", clientRequestId: "bot-run:bot-run-1" },
+      { message: "Change course.", mode: "steer", clientRequestId: "bot-steer" },
+    ]) {
+      const sent: Array<unknown> = [];
+      const failure = yield* callBotThreadSend(sent, { threadId: botSendThreadId, ...args });
+      expect(failure).toEqual({
+        code: "capability_denied",
+        message: ProjectBotRegistry.BOT_THREAD_TAKES_NO_MESSAGES,
+      });
+      expect(sent).toEqual([]);
+    }
+  }),
+);
+
+it.effect("t3_thread_send's arguments carry no server-started marker", () =>
+  Effect.gen(function* () {
+    const sent: Array<unknown> = [];
+    const rejected = yield* callBotThreadSend(sent, {
+      threadId: botSendThreadId,
+      message: "Change course.",
+      mode: "steer",
+      clientRequestId: "bot-steer",
+      serverTurn: true,
+    }).pipe(Effect.flip);
+    // The tool refuses the argument outright, so it can never be mistaken for a server start.
+    expect(rejected).toMatchObject({ _tag: "InvalidParams" });
+    expect(String(rejected)).toContain("serverTurn");
+    expect(sent).toEqual([]);
   }),
 );

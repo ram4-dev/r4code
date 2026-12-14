@@ -2,8 +2,10 @@ import { CommandId, MessageId, type OrchestrationV2Command } from "@t3tools/cont
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import * as ProjectBotRegistry from "../bots/ProjectBotRegistry.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -106,6 +108,7 @@ const makeSweep = Effect.gen(function* () {
     if (yield* due.isIdle(nowMs)) return;
     const readVersion = yield* due.version;
     const preferences = yield* settings.getSettings;
+    const bots = yield* Effect.serviceOption(ProjectBotRegistry.ProjectBotRegistry);
     const candidates = yield* projections.getLimitRecoveryCandidates({
       now,
       autoResume: preferences.autoResumeLimitedThreads,
@@ -113,6 +116,14 @@ const makeSweep = Effect.gen(function* () {
     });
     let acted = false;
     for (const thread of candidates) {
+      // A bot's settled run has nothing left to resume, so its thread is not this sweep's work.
+      if (
+        Option.isSome(bots) &&
+        Option.isSome(yield* bots.value.botForThread(thread.id)) &&
+        Option.isNone(yield* bots.value.openRunTurn(thread.id))
+      ) {
+        continue;
+      }
       const command = limitRecoveryCommand(
         thread,
         preferences.autoResumeLimitedThreads,
@@ -129,7 +140,8 @@ const makeSweep = Effect.gen(function* () {
             limitRecovery: command.limitRecovery,
           });
         } else {
-          yield* threads.dispatch(command);
+          // The limit retry continues the stopped run itself, not a client's turn.
+          yield* threads.dispatch(command, { serverStartedTurn: true });
         }
       }).pipe(
         Effect.catchCause((cause) =>

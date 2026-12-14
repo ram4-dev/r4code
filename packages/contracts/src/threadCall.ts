@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { MessageId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 /**
  * A voice call with the agent of one thread. Media flows between the client and the provider over
@@ -24,9 +24,19 @@ export const ThreadCallStartInput = Schema.Struct({
 });
 export type ThreadCallStartInput = typeof ThreadCallStartInput.Type;
 
+/**
+ * Who speaks on a call. `agent`: the thread's own agent talks and works, billed to its provider
+ * account. `openai`: OpenAI Realtime talks, billed to this environment's OpenAI key, and hands
+ * the work to the thread's agent as messages sent by the caller.
+ */
+export const ThreadCallVoice = Schema.Literals(["agent", "openai"]);
+export type ThreadCallVoice = typeof ThreadCallVoice.Type;
+
 export const ThreadCallStartResult = Schema.Struct({
   callId: ThreadCallId,
   answerSdp: Sdp,
+  /** Absent from servers before voices other than the agent's own. */
+  voice: Schema.optionalKey(ThreadCallVoice),
 });
 export type ThreadCallStartResult = typeof ThreadCallStartResult.Type;
 
@@ -50,14 +60,25 @@ export const ThreadCallEndReason = Schema.Literals([
 ]);
 export type ThreadCallEndReason = typeof ThreadCallEndReason.Type;
 
+/** Work the voice sent to the thread's agent during the call, one message each. */
+export const ThreadCallTask = Schema.Struct({
+  messageId: MessageId,
+  status: Schema.Literals(["running", "waiting", "completed", "failed", "stopped"]),
+});
+export type ThreadCallTask = typeof ThreadCallTask.Type;
+
 export const ThreadCallEvent = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("live") }),
+  Schema.Struct({
+    type: Schema.Literal("live"),
+    /** The call's tasks, oldest first; sent again whenever one changes. */
+    tasks: Schema.optionalKey(Schema.Array(ThreadCallTask)),
+  }),
   Schema.Struct({ type: Schema.Literal("ended"), reason: ThreadCallEndReason }),
 ]);
 export type ThreadCallEvent = typeof ThreadCallEvent.Type;
 
 /**
- * `provider-unsupported`: the thread's agent has no voice calls. `session-stopped`: no agent
+ * `provider-unsupported`: the thread's agent has no voice calls here. `session-stopped`: no agent
  * session is running for the thread. `busy`: the thread already has a call. `provider-denied`:
  * the provider account may not call. `negotiation-failed`: the provider refused or timed out.
  * `not-found`: the call is over or belongs to someone else.

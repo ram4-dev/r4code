@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -77,6 +77,20 @@ describe("ThreadCallController", () => {
     expect(controller.getSnapshot().phase).toBe("reconnecting");
     server().online(true);
     expect(controller.getSnapshot()).toMatchObject({ phase: "in-call", connectedAt: 1_000 });
+  });
+
+  it("shows who speaks and what the voice sent to the thread, as the server reports it", async () => {
+    const { controller, media, server } = harness({
+      outcome: { ok: true, callId: "call-1", answerSdp: "answer", voice: "openai" },
+    });
+    await controller.start(target);
+    expect(controller.getSnapshot()).toMatchObject({ voice: "openai", tasks: [] });
+    const task = { messageId: MessageId.make("voice:call-1:tool-1"), status: "running" } as const;
+    server().event({ type: "live", tasks: [task] });
+    media("connected");
+    expect(controller.getSnapshot()).toMatchObject({ phase: "in-call", tasks: [task] });
+    server().event({ type: "live", tasks: [{ ...task, status: "completed" }] });
+    expect(controller.getSnapshot()).toMatchObject({ tasks: [{ status: "completed" }] });
   });
 
   it("mutes and interrupts without hanging up or touching the server", async () => {

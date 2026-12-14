@@ -1599,6 +1599,31 @@ const refuseBotThreadTurn = (
   );
 };
 
+/**
+ * A run's requests are answered only by the person it acts for and the owner, and only while it
+ * runs. Refused before the command is enqueued, so no answer is recorded.
+ */
+const refuseBotAnswer = (
+  command: OrchestrationV2Command,
+  projectBots: ProjectBots.ProjectBots["Service"],
+  actor: { readonly kind: "owner" } | { readonly kind: "member"; readonly memberId: string },
+): Effect.Effect<void, OrchestrationV2DispatchCommandError> => {
+  if (command.type !== "runtime-request.respond") return Effect.void;
+  return projectBots.answerRefusal(command.threadId, actor).pipe(
+    Effect.flatMap((refusal) =>
+      Option.isSome(refusal)
+        ? Effect.fail(
+            new OrchestrationV2DispatchCommandError({
+              commandId: command.commandId,
+              commandType: command.type,
+              message: refusal.value,
+            }),
+          )
+        : Effect.void,
+    ),
+  );
+};
+
 export const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
@@ -1774,11 +1799,11 @@ export const layerWsRpc = (
       const projectBots = yield* ProjectBots.ProjectBots;
       // The bots' threads are known here without the orchestrator: no turn starts in one.
       const botRegistry = yield* Effect.serviceOption(ProjectBotRegistry);
-      // Only the session decides who a post is from.
-      const boardAuthor: ProjectBoard.BoardAuthor =
+      // Only the session decides who a post is from, and a session is never an agent.
+      const boardAuthor =
         memberAccess === undefined
-          ? { kind: "owner" }
-          : { kind: "member", memberId: memberAccess.memberId };
+          ? { kind: "owner" as const }
+          : { kind: "member" as const, memberId: memberAccess.memberId };
       const threadCalls = yield* ThreadCallService.ThreadCallService;
       const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
       const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
@@ -2305,6 +2330,7 @@ export const layerWsRpc = (
               : {}),
           }).pipe(
             Effect.andThen(refuseBotThreadTurn(command, botRegistry)),
+            Effect.andThen(refuseBotAnswer(command, projectBots, boardAuthor)),
             Effect.andThen(
               startup
                 .enqueueCommand(

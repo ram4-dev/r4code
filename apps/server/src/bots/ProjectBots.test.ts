@@ -1268,6 +1268,56 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
     }).pipe(Effect.provide(layer)),
   );
 
+  it.effect("a run's request is answered only by the person it acts for or the owner", () =>
+    Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const threads = yield* Threads;
+      yield* editor("bea");
+      yield* editor("beto");
+      const bot = yield* bots.create(owner, botInput());
+      yield* mention({ kind: "member", memberId: "bea" }, post("answer-1", bot.botId));
+      const threadId = (yield* Queue.take(threads.launched)).threadId!;
+
+      // The run acts for Bea, so both she and the owner may answer it while it runs.
+      expect(yield* bots.answerRefusal(threadId, { kind: "owner" })).toEqual(Option.none());
+      expect(yield* bots.answerRefusal(threadId, { kind: "member", memberId: "bea" })).toEqual(
+        Option.none(),
+      );
+      expect(yield* bots.answerRefusal(threadId, { kind: "member", memberId: "beto" })).toEqual(
+        Option.some(ProjectBotRegistry.BOT_ANSWER_OTHER_MEMBER),
+      );
+
+      // A run the owner mentioned acts for nobody, so no member may answer it.
+      const ownerBot = yield* bots.create(owner, botInput({ name: "Owner Bot" }));
+      yield* mention({ kind: "owner" }, post("answer-2", ownerBot.botId));
+      const ownerThreadId = (yield* Queue.take(threads.launched)).threadId!;
+      expect(yield* bots.answerRefusal(ownerThreadId, { kind: "owner" })).toEqual(Option.none());
+      expect(yield* bots.answerRefusal(ownerThreadId, { kind: "member", memberId: "bea" })).toEqual(
+        Option.some(ProjectBotRegistry.BOT_ANSWER_OTHER_MEMBER),
+      );
+
+      // Once the run settles nobody answers, not even the person it acted for.
+      yield* Deferred.succeed(endOf(threads, threadId), "completed");
+      yield* once(projectA, (snapshot) =>
+        snapshot.runs.some((run) => run.threadId === threadId && run.status === "completed"),
+      );
+      expect(yield* bots.answerRefusal(threadId, { kind: "owner" })).toEqual(
+        Option.some(ProjectBotRegistry.BOT_ANSWER_RUN_ENDED),
+      );
+      expect(yield* bots.answerRefusal(threadId, { kind: "member", memberId: "bea" })).toEqual(
+        Option.some(ProjectBotRegistry.BOT_ANSWER_RUN_ENDED),
+      );
+
+      // A thread no bot's run owns takes any answer.
+      expect(
+        yield* bots.answerRefusal(ThreadId.make("thread:no-run"), {
+          kind: "member",
+          memberId: "beto",
+        }),
+      ).toEqual(Option.none());
+    }).pipe(Effect.provide(layer)),
+  );
+
   it.effect("saving a setting keeps the notes the bot wrote while the editor was open", () =>
     Effect.gen(function* () {
       const bots = yield* ProjectBots.ProjectBots;

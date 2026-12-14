@@ -134,6 +134,7 @@ import * as Stream from "effect/Stream";
 
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
+import { BOT_ANSWER_RUN_ENDED, ProjectBotRegistry } from "../bots/ProjectBotRegistry.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import {
   isCheckpointRestoreIsolated,
@@ -12505,6 +12506,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: runtimeRequest.responseCapability.reason,
         });
       }
+      const bots = yield* Effect.serviceOption(ProjectBotRegistry);
+      const bot = Option.isSome(bots)
+        ? yield* bots.value.botForThread(command.threadId)
+        : Option.none();
+      const botRunOpen =
+        Option.isSome(bots) && Option.isSome(bot)
+          ? yield* bots.value.openRunTurn(command.threadId)
+          : Option.none<MessageId>();
+      // A cancel closes a request; anything else is an answer and needs the run still open.
+      if (Option.isSome(bot) && command.decision !== "cancel" && Option.isNone(botRunOpen)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: BOT_ANSWER_RUN_ENDED,
+        });
+      }
       if (
         command.feedback !== undefined &&
         (runtimeRequest.responseCapability.type !== "live" ||
@@ -12859,7 +12876,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? {}
             : { requestedByMemberId: command.requestedByMemberId }),
         };
-        yield* dispatchMessage(answer, events, effects);
+        if (Option.isSome(bots) && Option.isSome(bot)) {
+          yield* bots.value.admitAnswerTurn(command.threadId, answer.messageId);
+        }
+        yield* dispatchMessage(answer, events, effects, Option.isSome(bot) ? true : undefined);
         // A restart or a maintenance turn can turn the steer into a new turn, and only a steer
         // effect confirms delivery later.
         const steered = (yield* Ref.get(effects)).some(

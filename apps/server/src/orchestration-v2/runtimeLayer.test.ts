@@ -35,6 +35,8 @@ import {
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2RuntimeRequest,
   ProjectId,
+  type ProjectBot,
+  ProjectBotId,
   type PullRequestDetail,
   type PullRequestComment,
   PullRequestOperationError,
@@ -116,6 +118,7 @@ import * as ResourceCleanupService from "./ResourceCleanupService.ts";
 import * as ThreadLaunchService from "./ThreadLaunchService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
+import { BOT_ANSWER_RUN_ENDED, ProjectBotRegistry } from "../bots/ProjectBotRegistry.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const layerPlatformTest = Layer.mergeAll(
@@ -2691,6 +2694,144 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       assert.equal((yield* orchestrator.getThreadProjection(threadId)).messages.length, 1);
     }),
   );
+
+  it.effect("a bot answers its async question inside its run and never after it", () => {
+    const threadId = ThreadId.make("runtime-bot-question");
+    const endedThreadId = ThreadId.make("runtime-bot-question-ended");
+    const projectId = ProjectId.make("runtime-bot-question-project");
+    const botFixture: ProjectBot = {
+      botId: ProjectBotId.make("bot1"),
+      projectId,
+      name: "Review Bot",
+      instructions: "",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      toolOverrides: {},
+      credentialRefs: [],
+      maxConcurrentRuns: 1,
+      notes: "",
+      notesVersion: 0,
+      status: "active",
+      createdAt: DateTime.makeUnsafe("2026-12-09T00:00:00.000Z"),
+      updatedAt: DateTime.makeUnsafe("2026-12-09T00:00:00.000Z"),
+    };
+    // The runs the bot opened; a thread missing here is one whose run already settled.
+    const openTurn = Ref.makeUnsafe<ReadonlyMap<ThreadId, ReadonlySet<MessageId>>>(
+      new Map([
+        [threadId, new Set([MessageId.make("bot-run:bot-question")])],
+        [endedThreadId, new Set([MessageId.make("bot-run:bot-question-ended")])],
+      ]),
+    );
+    const closeRun = (id: ThreadId) =>
+      Ref.update(openTurn, (all) => {
+        const next = new Map(all);
+        next.delete(id);
+        return next;
+      });
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      for (const id of [threadId, endedThreadId]) {
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`${id}-create`),
+          createdBy: "user",
+          creationSource: "web",
+          threadId: id,
+          projectId,
+          title: "Async question",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+        });
+      }
+
+      const { requestId } = yield* seedPendingQuestion(threadId, null, { type: "message" });
+      const answer = {
+        type: "runtime-request.respond" as const,
+        commandId: CommandId.make("runtime-bot-question-answer"),
+        threadId,
+        requestId,
+        answers: { color: "Blue", sizes: [], note: "" },
+      };
+      yield* orchestrator.dispatch(answer);
+      const answered = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(
+        answered.runtimeRequests.find((request) => request.id === requestId)?.status,
+        "resolved",
+      );
+      assert.lengthOf(answered.messages, 1);
+      assert.equal(answered.messages[0]?.text, "Which color?\nBlue\n\nWhich sizes?\nNone selected");
+      assert.lengthOf(answered.runs, 1);
+      assert.equal(answered.runs[0]?.serverStarted, true);
+      assert.deepEqual(
+        (yield* outbox.listByCommandId(answer.commandId)).map((effect) => effect.request.type),
+        ["provider-turn.start"],
+      );
+      // The server itself admitted the answer's turn into the run it was answering for.
+      assert.deepEqual(
+        [...((yield* Ref.get(openTurn)).get(threadId) ?? [])].sort(),
+        [
+          MessageId.make("bot-run:bot-question"),
+          MessageId.make(`async-answer:${requestId}`),
+        ].sort(),
+      );
+
+      // After the run settles the same answer is refused before anything is recorded or started.
+      yield* closeRun(endedThreadId);
+      const ended = yield* seedPendingQuestion(endedThreadId, null, { type: "message" });
+      const endedCommandId = CommandId.make("runtime-bot-question-ended-answer");
+      const refused = yield* orchestrator
+        .dispatch({
+          type: "runtime-request.respond",
+          commandId: endedCommandId,
+          threadId: endedThreadId,
+          requestId: ended.requestId,
+          answers: { color: "Blue", sizes: [], note: "" },
+        })
+        .pipe(Effect.flip);
+      assert.equal(refused.cause, BOT_ANSWER_RUN_ENDED);
+      const afterEnd = yield* orchestrator.getThreadProjection(endedThreadId);
+      assert.equal(
+        afterEnd.runtimeRequests.find((request) => request.id === ended.requestId)?.status,
+        "pending",
+      );
+      assert.isEmpty(afterEnd.messages);
+      assert.deepEqual(yield* outbox.listByCommandId(endedCommandId), []);
+    }).pipe(
+      Effect.provide(
+        Layer.fresh(layerTest).pipe(
+          Layer.provideMerge(
+            Layer.mock(ProjectBotRegistry)({
+              botForThread: (id) =>
+                Effect.succeed(
+                  id === threadId || id === endedThreadId ? Option.some(botFixture) : Option.none(),
+                ),
+              isBotThread: (id) => Effect.succeed(id === threadId || id === endedThreadId),
+              openRunTurn: (id) =>
+                Ref.get(openTurn).pipe(
+                  Effect.map((all) => Option.fromNullishOr(all.get(id)?.values().next().value)),
+                ),
+              admitAnswerTurn: (id, messageId) =>
+                Ref.update(openTurn, (all) => {
+                  const window = all.get(id);
+                  return window === undefined
+                    ? all
+                    : new Map(all).set(id, new Set(window).add(messageId));
+                }),
+              admitsRunTurn: (id, messageId) =>
+                Ref.get(openTurn).pipe(Effect.map((all) => all.get(id)?.has(messageId) === true)),
+              beginRun: () => Effect.void,
+              endRun: () => Effect.void,
+            }),
+          ),
+        ),
+      ),
+    );
+  });
 
   it.effect.each(["departing"] as const)(
     "does not start a turn on the source if a question is answered while %s",

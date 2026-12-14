@@ -33,7 +33,13 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as Repository from "../persistence/ProjectBots.ts";
-import { ProjectBotRegistry, runTurnMessageId, settingsJsonOf } from "./ProjectBotRegistry.ts";
+import {
+  BOT_ANSWER_OTHER_MEMBER,
+  BOT_ANSWER_RUN_ENDED,
+  ProjectBotRegistry,
+  runTurnMessageId,
+  settingsJsonOf,
+} from "./ProjectBotRegistry.ts";
 
 /** Who changes a bot or mentions it, as the board names participants. */
 export interface ProjectBotActor {
@@ -93,6 +99,14 @@ export class ProjectBots extends Context.Service<
       threadId: ThreadId,
       notes: string,
     ) => Effect.Effect<ProjectBot, ProjectBotError>;
+    /**
+     * Why this actor may not answer a request in the bot's run thread, if it may not: a run answers
+     * only the person it acts for and the owner, and only while it is running.
+     */
+    readonly answerRefusal: (
+      threadId: ThreadId,
+      actor: { readonly kind: "owner" } | { readonly kind: "member"; readonly memberId: string },
+    ) => Effect.Effect<Option.Option<string>>;
   }
 >()("t3/bots/ProjectBots") {}
 
@@ -697,6 +711,18 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  const answerRefusal: ProjectBots["Service"]["answerRefusal"] = Effect.fn(
+    "ProjectBots.answerRefusal",
+  )(function* (threadId, actor) {
+    const run = yield* repository.runForThread(threadId).pipe(Effect.orDie);
+    if (run === undefined) return Option.none();
+    if (run.status !== "running") return Option.some(BOT_ANSWER_RUN_ENDED);
+    if (actor.kind === "owner") return Option.none();
+    return run.requestedByMemberId === actor.memberId
+      ? Option.none()
+      : Option.some(BOT_ANSWER_OTHER_MEMBER);
+  });
+
   // After a restart: follow runs already started (or start them, if the crash came before the
   // launch), then fill every active bot's free slots. The runs are read before the service exists,
   // so a run a new mention starts meanwhile is never taken for one a restart cut short.
@@ -755,7 +781,16 @@ export const make = Effect.gen(function* () {
     );
   }).pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(scope));
 
-  return ProjectBots.of({ snapshot, subscribe, create, update, setStatus, invoke, updateNotes });
+  return ProjectBots.of({
+    snapshot,
+    subscribe,
+    create,
+    update,
+    setStatus,
+    invoke,
+    updateNotes,
+    answerRefusal,
+  });
 });
 
 export const layer = Layer.effect(ProjectBots, make);

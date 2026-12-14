@@ -59,6 +59,7 @@ import * as Exit from "effect/Exit";
 import * as Cause from "effect/Cause";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
@@ -116,6 +117,7 @@ import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as ProjectMembers from "./auth/ProjectMembers.ts";
+import * as ProjectMemberRpc from "./auth/ProjectMemberRpc.ts";
 import * as ProjectBoard from "./board/ProjectBoard.ts";
 import * as ProjectBots from "./bots/ProjectBots.ts";
 import * as ProjectBotRegistry from "./bots/ProjectBotRegistry.ts";
@@ -3007,6 +3009,22 @@ it.effect("a session that can only read sees a workflow run but cannot steer it"
 
 const botRunThreadId = ThreadId.make("thread:bot-run");
 const plainThreadId = ThreadId.make("thread:plain-run");
+const botThreadProjectId = ProjectId.make("project:bot-thread");
+
+/** A session that holds an editor's role on the bot's project, as the server builds one. */
+const memberSession = (memberId: string): ProjectMemberRpc.MemberAccess => ({
+  memberId,
+  member: () =>
+    Effect.succeedSome({
+      name: memberId,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      roles: new Map([[botThreadProjectId, "editor" as const]]),
+    }),
+  threadProjects: (threadIds) =>
+    Effect.succeed(new Map(threadIds.map((threadId) => [threadId, botThreadProjectId]))),
+  readableProjects: () => Effect.succeed(new Set([botThreadProjectId])),
+  awaitChange: Effect.never,
+});
 
 const botThreadMessage = (threadId: ThreadId, extra: Record<string, unknown> = {}) =>
   ({
@@ -3028,6 +3046,7 @@ const botThreadMessage = (threadId: ThreadId, extra: Record<string, unknown> = {
  */
 const makeBotThreadCommandClient = Effect.fn("test.makeBotThreadCommandClient")(function* (
   dispatched: Array<OrchestrationV2Command>,
+  memberAccess?: ProjectMemberRpc.MemberAccess,
 ) {
   const scopes = [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
   const group = WsRpcGroup.omit(
@@ -3065,6 +3084,15 @@ const makeBotThreadCommandClient = Effect.fn("test.makeBotThreadCommandClient")(
           return { sequence: 1, storedEvents: [] } as never;
         }),
     }),
+    // Production for the bot's thread: its run belongs to the owner and the member it acts for.
+    Layer.mock(ProjectBots.ProjectBots)({
+      answerRefusal: (threadId, actor) =>
+        Effect.succeed(
+          threadId !== botRunThreadId || actor.kind === "owner" || actor.memberId === "member:ana"
+            ? Option.none()
+            : Option.some(ProjectBotRegistry.BOT_ANSWER_OTHER_MEMBER),
+        ),
+    }),
   );
   return yield* RpcTest.makeClient(group).pipe(
     Effect.provide(
@@ -3079,6 +3107,7 @@ const makeBotThreadCommandClient = Effect.fn("test.makeBotThreadCommandClient")(
         yield* ServerBrowser.ServerBrowser,
         () => Effect.void,
         { secretReferences: true },
+        memberAccess,
       ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
     ),
   );
@@ -3192,5 +3221,78 @@ it.effect("a bot's run thread still takes the answer to its own request", () => 
       dispatched.map((command) => command.type),
       ["runtime-request.respond"],
     );
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped);
+});
+
+type BotAnswerCommand = Extract<
+  OrchestrationV2Command,
+  { readonly type: "runtime-request.respond" }
+>;
+
+it.effect.each([
+  {
+    name: "a live approval",
+    command: (threadId: ThreadId, commandId: CommandId): BotAnswerCommand => ({
+      type: "runtime-request.respond",
+      commandId,
+      threadId,
+      requestId: RuntimeRequestId.make("request:bot-approval"),
+      decision: "accept",
+    }),
+  },
+  {
+    name: "an async question",
+    command: (threadId: ThreadId, commandId: CommandId): BotAnswerCommand => ({
+      type: "runtime-request.respond",
+      commandId,
+      threadId,
+      requestId: RuntimeRequestId.make("request:bot-question"),
+      answers: { color: "Blue" },
+    }),
+  },
+])("a bot's answer belongs to the person it acts for or the owner ($name)", ({ command }) => {
+  return Effect.gen(function* () {
+    const dispatch = ORCHESTRATION_V2_WS_METHODS.dispatchCommand;
+
+    // The owner may answer any run, and the session names no member.
+    const ownerDispatched: Array<OrchestrationV2Command> = [];
+    const owner = yield* makeBotThreadCommandClient(ownerDispatched);
+    const accepted = yield* owner[dispatch](
+      command(botRunThreadId, CommandId.make("command:bot-answer-owner")),
+    );
+    assert.equal(accepted.sequence, 1);
+    assert.deepEqual(
+      ownerDispatched.map((entry) => entry.type),
+      ["runtime-request.respond"],
+    );
+    assert.equal("requestedByMemberId" in (ownerDispatched[0] as object), false);
+
+    // The member the run acts for may answer, and the server stamps her over any claim.
+    const anaDispatched: Array<OrchestrationV2Command> = [];
+    const ana = yield* makeBotThreadCommandClient(anaDispatched, memberSession("member:ana"));
+    yield* ana[dispatch]({
+      ...command(botRunThreadId, CommandId.make("command:bot-answer-ana")),
+      requestedByMemberId: "member:beto",
+    });
+    assert.equal(anaDispatched.length, 1);
+    const stamped = anaDispatched[0];
+    assert.isDefined(stamped);
+    assert.equal(stamped.type, "runtime-request.respond");
+    assert.equal(
+      stamped.type === "runtime-request.respond" ? stamped.requestedByMemberId : undefined,
+      "member:ana",
+    );
+
+    // Another editor's answer is refused before intake, so no turn reaches the provider.
+    const betoDispatched: Array<OrchestrationV2Command> = [];
+    const beto = yield* makeBotThreadCommandClient(betoDispatched, memberSession("member:beto"));
+    const refused = yield* beto[dispatch](
+      command(botRunThreadId, CommandId.make("command:bot-answer-beto")),
+    ).pipe(Effect.flip);
+    assert.equal(
+      (refused as { readonly message?: string }).message,
+      ProjectBotRegistry.BOT_ANSWER_OTHER_MEMBER,
+    );
+    assert.deepEqual(betoDispatched, []);
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped);
 });

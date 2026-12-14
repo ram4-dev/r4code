@@ -11,6 +11,7 @@ import {
   ProjectId,
   type ProjectMemberRole,
   type ServerSettings,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
   WS_METHODS,
@@ -163,6 +164,53 @@ describe("member RPC authorization", () => {
         }
         expect(handled).toEqual([...(read ? ["read"] : []), ...(operate ? ["operate"] : [])]);
       }).pipe(Effect.scoped),
+  );
+
+  it.effect("a viewer cannot answer a runtime request and an editor can", () =>
+    Effect.gen(function* () {
+      const handled: Array<string> = [];
+      const clientFor = (roles: ReadonlyArray<readonly [ProjectId, ProjectMemberRole]>) =>
+        RpcTest.makeClient(group).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              group.toLayerHandler(ORCHESTRATION_V2_WS_METHODS.getTurnItem, () =>
+                Effect.succeed({ item: null }),
+              ),
+              group.toLayerHandler(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, () =>
+                Effect.sync(() => {
+                  handled.push("answer");
+                  return { sequence: 1 };
+                }),
+              ),
+              RpcAuthorization.layer(PROJECT_MEMBER_SCOPES, undefined, (method, payload, scopes) =>
+                ProjectMemberRpc.authorizeMemberRpc(memberContext(roles), method, payload, scopes),
+              ),
+            ),
+          ),
+        );
+      const answer = {
+        type: "runtime-request.respond" as const,
+        commandId: CommandId.make("command:answer"),
+        threadId: threadA,
+        requestId: RuntimeRequestId.make("request:approval"),
+        decision: "accept" as const,
+      };
+
+      // A viewer reads the thread but changes nothing, so the answer never reaches its handler.
+      const viewer = yield* clientFor(actors.viewer);
+      const refused = yield* viewer[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](answer).pipe(
+        Effect.flip,
+      );
+      expect(refused).toMatchObject({
+        _tag: "EnvironmentAuthorizationError",
+        requiredScope: AuthOrchestrationOperateScope,
+      });
+      expect(handled).toEqual([]);
+
+      const editor = yield* clientFor(actors.editor);
+      yield* editor[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](answer);
+      expect(handled).toEqual(["answer"]);
+    }).pipe(Effect.scoped),
   );
 
   it.effect.each([

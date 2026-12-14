@@ -9,6 +9,8 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   PlanId,
+  type ProjectBot,
+  ProjectBotId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -29,6 +31,7 @@ import * as Fiber from "effect/Fiber";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -36,6 +39,7 @@ import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { BOT_ANSWER_RUN_ENDED, ProjectBotRegistry } from "../bots/ProjectBotRegistry.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
@@ -413,6 +417,190 @@ it.effect(
       );
     }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect("a bot's live approval is answered once, and not after its run ended", () => {
+  const threadId = ThreadId.make("thread:bot-approval");
+  const sessionId = ProviderSessionId.make("session:bot-approval");
+  const botFixture: ProjectBot = {
+    botId: ProjectBotId.make("bot1"),
+    projectId: ProjectId.make("project:bot-approval"),
+    name: "Review Bot",
+    instructions: "",
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    toolOverrides: {},
+    credentialRefs: [],
+    maxConcurrentRuns: 1,
+    notes: "",
+    notesVersion: 0,
+    status: "active",
+    createdAt: DateTime.makeUnsafe("2026-12-09T00:00:00.000Z"),
+    updatedAt: DateTime.makeUnsafe("2026-12-09T00:00:00.000Z"),
+  };
+  // The run the bot opened for this thread; the test closes it by dropping the entry.
+  const openTurn = Ref.makeUnsafe<ReadonlyMap<ThreadId, ReadonlySet<MessageId>>>(
+    new Map([[threadId, new Set([MessageId.make("bot-run:bot-approval")])]]),
+  );
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const now = yield* DateTime.now;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-bot-approval"),
+      threadId,
+      projectId: ProjectId.make("project:bot-approval"),
+      title: "Bot run",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* projections.apply({
+      id: EventId.make("session:bot-approval"),
+      type: "provider-session.attached",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: sessionId,
+        driver: adapter.driver,
+        providerInstanceId: instanceId,
+        status: "ready",
+        cwd: "/repo",
+        model: modelSelection.model,
+        capabilities: CodexProviderCapabilitiesV2,
+        createdAt: now,
+        updatedAt: now,
+        lastError: null,
+      },
+    });
+    const seedApproval = (name: string) =>
+      projections.apply({
+        id: EventId.make(`request:${name}`),
+        type: "runtime-request.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          id: RuntimeRequestId.make(name),
+          nodeId: NodeId.make(`node:${name}`),
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "command",
+          status: "pending",
+          responseCapability: {
+            type: "live",
+            providerSessionId: sessionId,
+            supportsFeedback: true,
+          },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      });
+
+    // An accepted approval inside the open run resolves without starting a turn of its own.
+    yield* seedApproval("approval");
+    const acceptedId = CommandId.make("respond:bot-accept");
+    yield* orchestrator.dispatch({
+      type: "runtime-request.respond",
+      commandId: acceptedId,
+      threadId,
+      requestId: RuntimeRequestId.make("approval"),
+      decision: "accept",
+    });
+    const accepted = yield* projections.getThreadProjection(threadId);
+    assert.equal(
+      accepted.runtimeRequests.find((request) => request.id === "approval")?.status,
+      "resolved",
+    );
+    assert.equal(accepted.runs.length, 0);
+    assert.isEmpty(accepted.messages);
+    assert.deepEqual(
+      (yield* outbox.listByCommandId(acceptedId)).map((effect) => effect.request.type),
+      ["runtime-request.respond"],
+    );
+
+    // A decline with feedback is still the run's answer: it records the reply, not a turn.
+    yield* seedApproval("feedback");
+    const feedback = "Run it in a safer manner.";
+    const feedbackId = CommandId.make("respond:bot-feedback");
+    yield* orchestrator.dispatch({
+      type: "runtime-request.respond",
+      commandId: feedbackId,
+      threadId,
+      requestId: RuntimeRequestId.make("feedback"),
+      decision: "decline",
+      feedback,
+    });
+    const replied = yield* projections.getThreadProjection(threadId);
+    assert.equal(replied.runs.length, 0);
+    assert.equal(replied.messages.length, 1);
+    assert.equal(replied.messages.at(-1)?.text, feedback);
+    const history = yield* projections.getTimelinePage(threadId, { limit: 20, view: "messages" });
+    assert.ok(
+      history.items.some(({ item }) => item.type === "user_message" && item.text === feedback),
+    );
+    assert.deepEqual(
+      (yield* outbox.listByCommandId(feedbackId)).map((effect) => effect.request.type),
+      ["runtime-request.respond"],
+    );
+
+    // Once the run settles the same answer is refused, and nothing is recorded or sent.
+    yield* Ref.update(openTurn, (all) => {
+      const next = new Map(all);
+      next.delete(threadId);
+      return next;
+    });
+    yield* seedApproval("ended");
+    const endedId = CommandId.make("respond:bot-ended");
+    const ended = yield* orchestrator
+      .dispatch({
+        type: "runtime-request.respond",
+        commandId: endedId,
+        threadId,
+        requestId: RuntimeRequestId.make("ended"),
+        decision: "accept",
+      })
+      .pipe(Effect.flip);
+    assert.equal(ended.cause, BOT_ANSWER_RUN_ENDED);
+    const afterEnd = yield* projections.getThreadProjection(threadId);
+    assert.equal(
+      afterEnd.runtimeRequests.find((request) => request.id === "ended")?.status,
+      "pending",
+    );
+    assert.equal(afterEnd.messages.length, 1);
+    assert.deepEqual(yield* outbox.listByCommandId(endedId), []);
+  }).pipe(
+    Effect.provide(
+      layerTest.pipe(
+        Layer.provideMerge(
+          Layer.mock(ProjectBotRegistry)({
+            botForThread: (id) =>
+              Effect.succeed(id === threadId ? Option.some(botFixture) : Option.none()),
+            isBotThread: (id) => Effect.succeed(id === threadId),
+            openRunTurn: (id) =>
+              Ref.get(openTurn).pipe(
+                Effect.map((all) => Option.fromNullishOr(all.get(id)?.values().next().value)),
+              ),
+            admitAnswerTurn: (id, messageId) =>
+              Ref.update(openTurn, (all) => {
+                const window = all.get(id);
+                return window === undefined
+                  ? all
+                  : new Map(all).set(id, new Set(window).add(messageId));
+              }),
+            admitsRunTurn: (id, messageId) =>
+              Ref.get(openTurn).pipe(Effect.map((all) => all.get(id)?.has(messageId) === true)),
+          }),
+        ),
+      ),
+    ),
+  );
+});
 
 it.effect(
   "lets one of two concurrent answers win and records its delivery apart from the answer",

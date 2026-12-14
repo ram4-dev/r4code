@@ -121,8 +121,12 @@ export class ProjectBotRegistry extends Context.Service<
     readonly beginRun: (threadId: ThreadId, messageId: MessageId) => Effect.Effect<void>;
     /** Closes it once the run settles; later turns in the thread belong to no run. */
     readonly endRun: (threadId: ThreadId) => Effect.Effect<void>;
-    /** Whether this turn is the one the thread's open run admitted. */
+    /** Whether this turn is one the thread's open run admitted. */
     readonly admitsRunTurn: (threadId: ThreadId, messageId: MessageId) => Effect.Effect<boolean>;
+    /** The message turn its open run admitted first; none once the run settled. */
+    readonly openRunTurn: (threadId: ThreadId) => Effect.Effect<Option.Option<MessageId>>;
+    /** Admits a server-generated continuation of the open run; a settled run admits nothing. */
+    readonly admitAnswerTurn: (threadId: ThreadId, messageId: MessageId) => Effect.Effect<void>;
     readonly publishChange: (projectId: ProjectId) => Effect.Effect<void>;
     /** Projects whose bots, runs or events change from now on. */
     readonly subscribeChanges: () => Effect.Effect<
@@ -139,6 +143,11 @@ export class ProjectBotRegistry extends Context.Service<
  */
 export const BOT_THREAD_TAKES_NO_MESSAGES =
   "A bot's thread takes no messages. Mention the bot on the board.";
+
+export const BOT_ANSWER_RUN_ENDED =
+  "The bot's run already ended, so this request can no longer be answered.";
+export const BOT_ANSWER_OTHER_MEMBER =
+  "Only the person who mentioned the bot or the owner can answer its run.";
 
 /**
  * Why a turn in a bot's thread may not start now: only a turn the server started belongs to the
@@ -204,9 +213,12 @@ export const make = Effect.gen(function* () {
   const threads = yield* Ref.make<ReadonlyMap<ThreadId, ProjectBotId>>(
     new Map(runThreads.map((entry) => [entry.threadId, entry.botId])),
   );
-  const openRuns = yield* Ref.make<ReadonlyMap<ThreadId, MessageId>>(
+  const openRuns = yield* Ref.make<ReadonlyMap<ThreadId, ReadonlySet<MessageId>>>(
     new Map(
-      openRunThreads.map((entry) => [entry.threadId, runTurnMessageId(entry, entry.threadId)]),
+      openRunThreads.map((entry) => [
+        entry.threadId,
+        new Set([runTurnMessageId(entry, entry.threadId)]),
+      ]),
     ),
   );
   const changes = yield* PubSub.unbounded<ProjectId>();
@@ -299,7 +311,7 @@ export const make = Effect.gen(function* () {
     });
 
   const beginRun: ProjectBotRegistry["Service"]["beginRun"] = (threadId, messageId) =>
-    Ref.update(openRuns, (all) => new Map(all).set(threadId, messageId));
+    Ref.update(openRuns, (all) => new Map(all).set(threadId, new Set([messageId])));
 
   const endRun: ProjectBotRegistry["Service"]["endRun"] = (threadId) =>
     Ref.update(openRuns, (all) => {
@@ -309,7 +321,20 @@ export const make = Effect.gen(function* () {
     });
 
   const admitsRunTurn: ProjectBotRegistry["Service"]["admitsRunTurn"] = (threadId, messageId) =>
-    Ref.get(openRuns).pipe(Effect.map((all) => all.get(threadId) === messageId));
+    Ref.get(openRuns).pipe(Effect.map((all) => all.get(threadId)?.has(messageId) === true));
+
+  const openRunTurn: ProjectBotRegistry["Service"]["openRunTurn"] = (threadId) =>
+    Ref.get(openRuns).pipe(
+      Effect.map((all) => Option.fromNullishOr(all.get(threadId)?.values().next().value)),
+    );
+
+  const admitAnswerTurn: ProjectBotRegistry["Service"]["admitAnswerTurn"] = (threadId, messageId) =>
+    Ref.update(openRuns, (all) => {
+      const window = all.get(threadId);
+      return window === undefined
+        ? all
+        : new Map(all).set(threadId, new Set(window).add(messageId));
+    });
 
   return ProjectBotRegistry.of({
     bot,
@@ -323,6 +348,8 @@ export const make = Effect.gen(function* () {
     beginRun,
     endRun,
     admitsRunTurn,
+    openRunTurn,
+    admitAnswerTurn,
     publishChange,
     subscribeChanges: Effect.fn("ProjectBotRegistry.subscribeChanges")(() =>
       PubSub.subscribe(changes),

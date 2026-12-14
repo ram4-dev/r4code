@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// Generado por rstack (scripts/ael-setup.mjs): no lo edites a mano, se actualiza solo al correr el setup.
 // Lo que corre el CI antes de mirar el código: la aceptación firmada tiene que cerrar con este `.ael/`.
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';

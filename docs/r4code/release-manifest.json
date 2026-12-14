@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "release": "r1",
   "status": "candidate",
-  "sha": "dfef9a89522253e9382929ae23be5c1391ec8e57",
+  "sha": "da0e3e102811718a72bf0676d99752eb61948a6d",
   "serverVersion": "0.1.14",
   "orchestrationProtocolVersion": 2,
   "databaseMigration": "136_ProjectBots",
@@ -29,12 +29,35 @@
     "walkthrough": {
       "script": "scripts/release-walkthrough.ts",
       "status": "pass",
+      "entry": "apps/server/dist/bin.mjs",
+      "sha": "da0e3e102811718a72bf0676d99752eb61948a6d",
+      "ranAt": "2026-12-14T14:30:47.807Z",
       "checks": ["pr-review", "mention", "decision", "restart"]
     },
     "load": {
       "script": "scripts/release-load.ts",
-      "status": "pending-trunk-comparison"
+      "status": "pass",
+      "requests": 1000,
+      "concurrency": 4,
+      "repeat": 3,
+      "errorRate": 0,
+      "trunkP95Ms": {
+        "board.read": [9.7, 5.3],
+        "board.post": [11, 8.4],
+        "board.participants": [5.4, 5.2],
+        "total": [9.4, 7.6]
+      },
+      "releaseP95Ms": {
+        "board.read": [5.7, 5.2],
+        "board.post": [8.8, 9],
+        "board.participants": [4.7, 4.7],
+        "total": [7.5, 8.4]
+      }
     },
-    "operations": "docs/operations/06-release-operations.md"
+    "backupRestore": {
+      "status": "drilled locally",
+      "detail": "userdata copied without server-owner.sqlite or server-runtime.json, server started on the copy in a new home, board read returned 50 of 3005 posts"
+    },
+    "operations": "docs/operations/06_release-operations.md"
   }
 }

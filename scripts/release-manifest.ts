@@ -27,6 +27,8 @@ function parseArgs(argv: readonly string[]): Flags {
       if (value === undefined) throw new Error("--path requires a value");
       manifestPath = value;
       index += 1;
+    } else if (arg === "--check") {
+      continue;
     } else if (arg === "--json") {
       json = true;
     } else {

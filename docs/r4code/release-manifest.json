@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "release": "r1",
+  "status": "candidate",
+  "sha": "dfef9a89522253e9382929ae23be5c1391ec8e57",
+  "serverVersion": "0.1.14",
+  "orchestrationProtocolVersion": 2,
+  "databaseMigration": "136_ProjectBots",
+  "capabilities": [
+    { "issue": 7, "name": "project board and mentions", "pr": 34, "sha": "acf6899c69" },
+    { "issue": 8, "name": "asynchronous decisions", "pr": 35, "sha": "da2469788f" },
+    { "issue": 9, "name": "GitHub automation for reviews", "pr": 33, "sha": "c05fe02574" },
+    { "issue": 10, "name": "notch decisions", "pr": 45, "sha": "ebbdf630f1" },
+    {
+      "issue": 11,
+      "name": "native voice call from web and desktop",
+      "pr": 39,
+      "sha": "bbc95482eb"
+    },
+    { "issue": 12, "name": "voice over another harness", "pr": 41, "sha": "12d23e34d8" },
+    { "issue": 13, "name": "native project bots", "pr": 40, "sha": "dfef9a8952" }
+  ],
+  "lastCompatibleClient": {
+    "version": "0.1.14",
+    "orchestrationProtocolVersion": 2,
+    "reason": "This release keeps orchestration protocol 2 and database migration 136_ProjectBots, so every client build that speaks protocol 2 works against it. A client older than protocol 2 is refused at connect with orchestration_protocol_incompatible."
+  },
+  "evidence": {
+    "walkthrough": {
+      "script": "scripts/release-walkthrough.ts",
+      "status": "pass",
+      "checks": ["pr-review", "mention", "decision", "restart"]
+    },
+    "load": {
+      "script": "scripts/release-load.ts",
+      "status": "pending-trunk-comparison"
+    },
+    "operations": "docs/operations/06-release-operations.md"
+  }
+}

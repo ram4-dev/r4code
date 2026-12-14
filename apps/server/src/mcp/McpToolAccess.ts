@@ -212,7 +212,13 @@ export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A
     { kind: "read", stampsWrites: false },
   );
 
-export const actsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
+export const actsAsCaller = <P, A, E, R>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+  options?: {
+    /** Whether this tool writes member words to a thread or the board. */
+    readonly writesThreads?: boolean;
+  },
+) =>
   rememberDeclaration(
     declare(
       (params: P) =>
@@ -222,7 +228,9 @@ export const actsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A,
         ),
       undefined,
     ),
-    { kind: "write", stampsWrites: true },
+    options?.writesThreads === true
+      ? { kind: "write", stampsWrites: true }
+      : { kind: "read", stampsWrites: false },
   );
 
 /**

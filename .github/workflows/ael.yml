@@ -1,3 +1,4 @@
+# Generado por rstack (scripts/ael-setup.mjs): no lo edites a mano, se actualiza solo al correr el setup.
 name: AEL
 
 on:
@@ -30,7 +31,19 @@ jobs:
         run: ael check --yes --strict --base "${{ steps.base.outputs.target }}"
       - name: Qué cambió en el diseño
         if: steps.base.outputs.adopts != 'true'
-        run: ael diff --base "${{ steps.base.outputs.target }}" HEAD --fail-on-breaking >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          TARGET="${{ steps.base.outputs.target }}"
+          set +e
+          ael diff --base "$TARGET" HEAD --fail-on-breaking >> "$GITHUB_STEP_SUMMARY"
+          STATUS=$?
+          set -e
+          if [ "$STATUS" -eq 0 ]; then exit 0; fi
+          # Un cambio que rompe el spec no bloquea cuando la aceptación firmada lo cubre: el paso
+          # anterior ya verificó el recibo contra allowed_signers y contra este mismo .ael/.
+          if [ "$STATUS" -ne 1 ]; then exit "$STATUS"; fi
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "El cambio rompe el spec y la aceptación firmada lo cubre: no bloquea. Revisalo arriba y en `git diff $TARGET -- .ael/`." >> "$GITHUB_STEP_SUMMARY"
+          ael diff --base "$TARGET" HEAD >> "$GITHUB_STEP_SUMMARY"
       - name: Este PR adopta .ael/
         if: steps.base.outputs.adopts == 'true'
         run: |

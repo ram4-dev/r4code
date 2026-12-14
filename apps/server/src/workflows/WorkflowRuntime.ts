@@ -583,7 +583,8 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
       changed = true;
     }
     // Asked again while something stands between files: the runs that held a version may be over.
-    if (!changed && between.length === 0 && held.size === 0) {
+    // A change still pending is not nothing: the reload that took it in may have been cut off.
+    if (!changed && between.length === 0 && held.size === 0 && pending.size === 0) {
       if (renamed) yield* report;
       return true;
     }
@@ -708,7 +709,9 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   yield* Effect.sleep(HELD_RETRY).pipe(
     Effect.andThen(
       Effect.suspend(() =>
-        held.size > 0 || unstarted ? lock.withPermits(1)(reload()) : Effect.void,
+        held.size > 0 || pending.size > 0 || unstarted
+          ? lock.withPermits(1)(reload())
+          : Effect.void,
       ),
     ),
     Effect.catchCause((cause) =>
@@ -730,20 +733,13 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   ) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
-        // Taking the place inside the engine and the engine itself are one step under the lock:
-        // a reload that takes the lock sees the count it has to wait for.
-        const service = yield* restore(
-          lock.withPermits(1)(
-            Effect.uninterruptible(
-              Effect.flatMap(current, (service) =>
-                Effect.sync(() => {
-                  calls += 1;
-                  return service;
-                }),
-              ),
-            ),
-          ),
-        );
+        // Waiting for the turn is the caller's to cancel. Once it has the turn, taking the place
+        // inside the engine and giving the turn back happen together: a reload that takes the
+        // lock sees the count it has to wait for, and an interruption cannot lose the count.
+        yield* restore(lock.take(1));
+        const service = yield* current;
+        calls += 1;
+        yield* lock.release(1);
         return yield* Effect.ensuring(
           restore(use(service)),
           Effect.sync(() => {

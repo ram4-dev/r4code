@@ -511,7 +511,7 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const current = yield* projectBot(input.projectId, input.botId);
           if (current.status === input.status) return { bot: current, iso: undefined };
-          if (input.status === "active")
+          if (input.status !== "archived")
             yield* assertNameFree(current.projectId, current.name, current.botId);
           const at = yield* DateTime.now;
           const iso = DateTime.formatIso(at);

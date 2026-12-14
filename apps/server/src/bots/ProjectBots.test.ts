@@ -805,6 +805,32 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
     }).pipe(Effect.provide(layer)),
   );
 
+  it.effect("an archived bot cannot leave the archive onto a live bot's name", () =>
+    Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const registry = yield* ProjectBotRegistry.ProjectBotRegistry;
+      const repository = yield* Repository.ProjectBotRepository;
+      const first = yield* bots.create(owner, botInput());
+
+      yield* bots.setStatus(owner, { projectId: projectA, botId: first.botId, status: "paused" });
+      yield* bots.setStatus(owner, { projectId: projectA, botId: first.botId, status: "archived" });
+      yield* bots.setStatus(owner, { projectId: projectA, botId: first.botId, status: "paused" });
+      yield* bots.setStatus(owner, { projectId: projectA, botId: first.botId, status: "archived" });
+      yield* bots.setStatus(owner, { projectId: projectA, botId: first.botId, status: "active" });
+
+      yield* bots.setStatus(owner, { projectId: projectA, botId: first.botId, status: "archived" });
+      const second = yield* bots.create(owner, botInput());
+      expect(second.name).toBe(first.name);
+
+      const paused = yield* bots
+        .setStatus(owner, { projectId: projectA, botId: first.botId, status: "paused" })
+        .pipe(Effect.flip);
+      expect(paused.reason).toBe("name_taken");
+      expect(Option.getOrThrow(yield* registry.bot(first.botId)).status).toBe("archived");
+      expect(yield* repository.getBot(first.botId)).toMatchObject({ status: "archived" });
+    }).pipe(Effect.provide(layer)),
+  );
+
   it.effect("a mention racing an archive queues no run for the restore to start", () =>
     Effect.gen(function* () {
       const committed = yield* Deferred.make<void>();

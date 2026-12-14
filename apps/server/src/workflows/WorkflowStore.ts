@@ -1177,10 +1177,22 @@ export const make = Effect.gen(function* () {
     waitReopened: Effect.fn("WorkflowStore.waitReopened")(function* (runId, name, token) {
       yield* write(
         runId,
-        sql`
-          UPDATE workflow_waits SET token = ${token}, signalled_at = NULL, woke_json = NULL
-          WHERE run_id = ${runId} AND name = ${name}
-        `,
+        sql.withTransaction(
+          Effect.andThen(
+            sql`
+              UPDATE workflow_waits SET token = ${token}, signalled_at = NULL, woke_json = NULL
+              WHERE run_id = ${runId} AND name = ${name}
+            `,
+            // The answer that woke it was not for this asking, so its receipt must not outlive it.
+            sql`
+              DELETE FROM workflow_answer_receipts
+              WHERE run_id = ${runId} AND name = ${name}
+                AND asked_at = (
+                  SELECT opened_at FROM workflow_waits WHERE run_id = ${runId} AND name = ${name}
+                )
+            `,
+          ),
+        ),
       );
     }),
     waitSignalled: Effect.fn("WorkflowStore.waitSignalled")(

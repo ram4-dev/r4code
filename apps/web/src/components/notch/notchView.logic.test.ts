@@ -7,6 +7,7 @@ import {
   nextNotchKey,
   notchInteractionTarget,
   notchView,
+  redactNotchDecision,
   type NotchViewInput,
 } from "./notchView.logic";
 
@@ -159,6 +160,18 @@ describe("notch view", () => {
   it("has no choices to answer for a decision only its thread can answer", () => {
     const view = notchView(input({ decisions: [decision("a", { answer: null })] }));
     expect(view.decision).toMatchObject({ choices: [], canOpenThread: false });
+  });
+
+  it("redacts everything a locked screen must not show", () => {
+    const full = decision("a", { threadId: ThreadId.make("thread-1") });
+    const view = notchView(input({ decisions: [full, decision("b")] })).decision!;
+    expect(redactNotchDecision(view)).toEqual({
+      ...view,
+      title: null,
+      choices: [],
+      canOpenThread: false,
+      canNext: false,
+    });
   });
 });
 

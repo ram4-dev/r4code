@@ -4,6 +4,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 
 import * as NodeCrypto from "node:crypto";
@@ -25,13 +26,13 @@ import {
 export class DesktopNotch extends Context.Service<
   DesktopNotch,
   {
-    /** Whether this platform has a notch; everywhere but macOS every call is a no-op. */
+    /** Whether this platform has a notch; off macOS only the panel and layout calls are no-ops. */
     readonly supported: boolean;
     readonly setPanel: (state: NotchPanelState) => Effect.Effect<void>;
     /** Returns the channel the panel of this app run listens on, or null when it stays hidden. */
     readonly showPanel: (visible: boolean) => Effect.Effect<string | null>;
     readonly layout: Effect.Effect<NotchLayout | null>;
-    readonly locked: Effect.Effect<boolean>;
+    readonly locked: Effect.Effect<boolean | null>;
   }
 >()("@t3tools/desktop/notch/DesktopNotch") {}
 
@@ -41,7 +42,8 @@ export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
   const supported = platform === "darwin";
-  const lockedRef = yield* Ref.make(false);
+  // Unknown until the system answers; nothing may report unlocked before that.
+  const lockedRef = yield* Ref.make<boolean | null>(null);
   // The only channel name this app run's main window and panel share, so another renderer of the
   // same origin cannot subscribe to their views or post interactions of its own.
   const channel = NodeCrypto.randomUUID();
@@ -90,6 +92,13 @@ export const make = Effect.gen(function* () {
     window.once("closed", () => {
       if (panel === window) panel = null;
     });
+    // The main window feeds the panel; with it gone nothing answers, so the panel must not stay.
+    const mainWindow = yield* electronWindow.main;
+    if (Option.isSome(mainWindow) && !mainWindow.value.isDestroyed()) {
+      mainWindow.value.once("closed", () => {
+        if (!window.isDestroyed()) window.hide();
+      });
+    }
     yield* Effect.promise(() =>
       window.loadURL(
         `${getDesktopUrl(environment.isDevelopment)}#/notch?channel=${encodeURIComponent(channel)}`,
@@ -106,24 +115,37 @@ export const make = Effect.gen(function* () {
       Effect.orElseSucceed((): Electron.BrowserWindow | null => null),
     );
 
-  if (supported) {
-    const runSync = Effect.runSyncWith(yield* Effect.context());
-    // The main window is the one that decides and answers, so the lock has to reach every
-    // renderer, not only the panel.
-    const broadcast = (locked: boolean) => {
-      runSync(Ref.set(lockedRef, locked));
-      runSync(electronWindow.sendAll(NOTCH_LOCK_CHANGED_CHANNEL, locked));
-    };
-    const onLocked = () => broadcast(true);
-    const onUnlocked = () => broadcast(false);
-    // powerMonitor exists only after `ready`; subscribing late keeps startup unblocked.
-    const installLockListeners = () => {
-      Electron.powerMonitor.on("lock-screen", onLocked);
-      Electron.powerMonitor.on("unlock-screen", onUnlocked);
-    };
-    if (Electron.app.isReady()) installLockListeners();
-    else Electron.app.once("ready", installLockListeners);
-  }
+  // macOS reports the lock through the idle state; any answer that is not a clear "locked" or a
+  // clear "not locked" stays unknown, and unknown is treated as locked.
+  const readScreenLocked = (): boolean | null => {
+    try {
+      const state = Electron.powerMonitor.getSystemIdleState(60);
+      if (state === "locked") return true;
+      if (state === "active" || state === "idle") return false;
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  // The lock is not a notch concern: the web and desktop clients read it on every platform.
+  const runSync = Effect.runSyncWith(yield* Effect.context());
+  // The main window is the one that decides and answers, so the lock has to reach every
+  // renderer, not only the panel.
+  const broadcast = (locked: boolean) => {
+    runSync(Ref.set(lockedRef, locked));
+    runSync(electronWindow.sendAll(NOTCH_LOCK_CHANGED_CHANNEL, locked));
+  };
+  const onLocked = () => broadcast(true);
+  const onUnlocked = () => broadcast(false);
+  // powerMonitor exists only after `ready`; subscribing late keeps startup unblocked.
+  const installLockListeners = () => {
+    runSync(Ref.set(lockedRef, readScreenLocked()));
+    Electron.powerMonitor.on("lock-screen", onLocked);
+    Electron.powerMonitor.on("unlock-screen", onUnlocked);
+  };
+  if (Electron.app.isReady()) installLockListeners();
+  else Electron.app.once("ready", installLockListeners);
 
   return DesktopNotch.of({
     supported,

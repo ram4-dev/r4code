@@ -131,9 +131,9 @@ export function NotchDecisionCoordinator() {
   // The lock the main process holds now, not the one this window last drew: the screen can lock
   // between drawing a question and answering it.
   const refuseWhileLocked = async (): Promise<boolean> => {
-    // A lock the host cannot report is treated as locked: only a confirmed "not locked" may answer.
-    const lockedNow = (await window.desktopBridge?.getNotchLocked().catch(() => true)) === true;
-    if (!lockedNow) {
+    // Only a confirmed unlock answers; an unknown or unreadable lock is treated as locked.
+    const lockedNow = await window.desktopBridge?.getNotchLocked().catch(() => true);
+    if (lockedNow === false) {
       setLocked(false);
       return false;
     }
@@ -326,6 +326,13 @@ export function NotchDecisionCoordinator() {
       live = false;
     };
   }, [bridge, wantsPanel]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the notch window is a separate surface the host must hide when nobody feeds it
+  useEffect(() => {
+    return () => {
+      void bridge?.showNotchPanel(false).catch(() => undefined);
+    };
+  }, [bridge]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the desktop host owns the notch window's size, which only the panel can measure
   useEffect(() => {

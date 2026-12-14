@@ -1,5 +1,5 @@
 import type { NotchDecision } from "./notchDecisions.logic";
-import type { NotchInteraction, NotchView } from "./notchChannel";
+import type { NotchDecisionView, NotchInteraction, NotchView } from "./notchChannel";
 
 export interface NotchViewInput {
   readonly decisions: ReadonlyArray<NotchDecision>;
@@ -35,6 +35,11 @@ export function notchView(input: NotchViewInput): NotchView {
     problem: input.problem,
     menuBarHeight: input.menuBarHeight,
   };
+}
+
+/** The same decision with everything a locked screen must not show removed. */
+export function redactNotchDecision(decision: NotchDecisionView): NotchDecisionView {
+  return { ...decision, title: null, choices: [], canOpenThread: false, canNext: false };
 }
 
 /**

@@ -12,15 +12,19 @@ import {
   type NotchInteraction,
   type NotchView,
 } from "./notchChannel";
+import { redactNotchDecision } from "./notchView.logic";
 
 /**
  * What fills the notch window: only what the main window decided, drawn. Every interaction goes
- * back over the channel; nothing here reads atoms, RPC or the desktop bridge on its own.
+ * back over the channel; the one thing read here on its own is the host's lock, so a locked screen
+ * redacts the panel even when the main window is no longer there to redraw it.
  */
 export function NotchPanel() {
   const gt = useGT();
   // The token comes from the URL the desktop host loaded this window with, so it never changes.
   const token = useState(() => notchChannelToken(window.location.hash))[0];
+  const bridge = window.desktopBridge;
+  const [hostLocked, setHostLocked] = useState<boolean | null>(null);
   const [view, setView] = useState<NotchView | null>(null);
   const [reason, setReason] = useState("");
   const [missingReason, setMissingReason] = useState(false);
@@ -56,6 +60,23 @@ export function NotchPanel() {
     };
   }, [token]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the lock belongs to the desktop host, which is the only source that survives the main window
+  useEffect(() => {
+    if (!bridge) return;
+    let live = true;
+    void bridge
+      .getNotchLocked()
+      .then((value) => {
+        if (live) setHostLocked(value);
+      })
+      .catch(() => undefined);
+    const stop = bridge.onNotchLockChange(setHostLocked);
+    return () => {
+      live = false;
+      stop();
+    };
+  }, [bridge]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports the drawn height to the desktop host, which sizes the notch window to it
   useEffect(() => {
     const element = root.current;
@@ -75,7 +96,11 @@ export function NotchPanel() {
   if (token === null) return null;
   if (view === null) return null;
 
-  const decision = view.decision;
+  // Without a host (the browser test, the web app) the drawn lock is all there is; with one, only a
+  // confirmed unlock may show the title and the choices.
+  const locked = view.locked || (bridge !== undefined && hostLocked !== false);
+  const decision =
+    view.decision === null || !locked ? view.decision : redactNotchDecision(view.decision);
   const asksReason = decision !== null && decision.choices.some((choice) => choice.requireReason);
   const post = (interaction: NotchInteraction) => {
     channel.current?.postMessage({
@@ -103,7 +128,7 @@ export function NotchPanel() {
           style={{ height: view.menuBarHeight }}
         />
       )}
-      {view.locked ? (
+      {locked ? (
         <div
           role="status"
           className="flex items-center gap-1.5 rounded-full bg-black px-3 py-1 text-xs font-medium text-white shadow-lg"

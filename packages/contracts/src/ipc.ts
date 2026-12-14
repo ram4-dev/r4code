@@ -1156,8 +1156,11 @@ export interface DesktopBridge {
   showNotchPanel: (visible: boolean) => Promise<string | null>;
   /** Where the panel goes on the main screen, or null when this platform has no notch. */
   getNotchLayout: () => Promise<NotchLayout | null>;
-  /** Whether the screen is locked; the renderer hides text and sensitive actions. */
-  getNotchLocked: () => Promise<boolean>;
+  /**
+   * Whether the screen is locked; `null` when the host cannot confirm it, which callers must treat
+   * as locked.
+   */
+  getNotchLocked: () => Promise<boolean | null>;
   onNotchLockChange: (listener: (locked: boolean) => void) => () => void;
   onTrackpadScrollBegin: (listener: () => void) => () => void;
   onTrackpadScrollEnd: (listener: () => void) => () => void;

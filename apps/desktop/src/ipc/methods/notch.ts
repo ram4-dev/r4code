@@ -39,7 +39,7 @@ export const getNotchLayout = DesktopIpc.makeIpcMethod({
 export const getNotchLocked = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.GET_NOTCH_LOCKED_CHANNEL,
   payload: Schema.Undefined,
-  result: Schema.Boolean,
+  result: Schema.NullOr(Schema.Boolean),
   handler: Effect.fn("desktop.ipc.notch.getLocked")(function* () {
     const notch = yield* DesktopNotch.DesktopNotch;
     return yield* notch.locked;

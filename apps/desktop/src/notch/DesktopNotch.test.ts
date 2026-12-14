@@ -6,6 +6,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 const native = vi.hoisted(() => ({
   isReady: vi.fn(() => true),
+  getSystemIdleState: vi.fn((): "active" | "idle" | "locked" => "active"),
   listeners: new Map<string, () => void>(),
 }));
 vi.mock("electron", () => ({
@@ -15,6 +16,7 @@ vi.mock("electron", () => ({
   },
   powerMonitor: {
     on: (event: string, listener: () => void) => native.listeners.set(event, listener),
+    getSystemIdleState: native.getSystemIdleState,
   },
   // A MacBook display: the notch panel is measured from the menu bar below the top edge.
   screen: {
@@ -35,14 +37,14 @@ import type * as Electron from "electron";
 
 type ElectronWindowOverrides = Pick<
   Partial<ElectronWindow.ElectronWindow["Service"]>,
-  "create" | "sendAll"
+  "create" | "sendAll" | "main"
 >;
 
-const layerTest = (overrides: ElectronWindowOverrides = {}) =>
+const layerTest = (overrides: ElectronWindowOverrides = {}, platform: NodeJS.Platform = "darwin") =>
   DesktopNotch.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
-        Layer.succeed(HostProcess.Platform, "darwin"),
+        Layer.succeed(HostProcess.Platform, platform),
         Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
           isDevelopment: false,
           preloadPath: "",
@@ -50,6 +52,7 @@ const layerTest = (overrides: ElectronWindowOverrides = {}) =>
         Layer.succeed(ElectronWindow.ElectronWindow, {
           create: vi.fn(() => Effect.die("the lock broadcast never creates a window")),
           sendAll: vi.fn(() => Effect.void),
+          main: Effect.succeedNone,
           ...overrides,
         } as unknown as ElectronWindow.ElectronWindow["Service"]),
       ),
@@ -60,6 +63,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   native.listeners.clear();
   native.isReady.mockReturnValue(true);
+  native.getSystemIdleState.mockReturnValue("active");
 });
 
 it.effect("tells every window the screen locked, not only the panel", () => {
@@ -78,6 +82,35 @@ it.effect("tells every window the screen locked, not only the panel", () => {
     expect(yield* notch.locked).toBe(false);
   }).pipe(Effect.provide(layerTest({ sendAll })));
 });
+
+it.effect("starts locked when the system reports a locked screen", () => {
+  native.getSystemIdleState.mockReturnValue("locked");
+  return Effect.gen(function* () {
+    const notch = yield* DesktopNotch.DesktopNotch;
+    expect(yield* notch.locked).toBe(true);
+  }).pipe(Effect.provide(layerTest()));
+});
+
+it.effect("never reports unlocked when the system cannot answer", () => {
+  native.getSystemIdleState.mockImplementation(() => {
+    throw new Error("no lock state");
+  });
+  const sendAll = vi.fn(() => Effect.void);
+  return Effect.gen(function* () {
+    const notch = yield* DesktopNotch.DesktopNotch;
+    expect(yield* notch.locked).not.toBe(false);
+    native.listeners.get("unlock-screen")!();
+    expect(yield* notch.locked).toBe(false);
+  }).pipe(Effect.provide(layerTest({ sendAll })));
+});
+
+it.effect("tracks the screen lock on platforms without a notch too", () =>
+  Effect.gen(function* () {
+    const notch = yield* DesktopNotch.DesktopNotch;
+    expect(notch.supported).toBe(false);
+    expect(yield* notch.locked).toBe(false);
+  }).pipe(Effect.provide(layerTest({}, "linux"))),
+);
 
 it.effect("loads the panel with a private channel and returns it to the main window", () => {
   const loadURL = vi.fn(() => Promise.resolve());
@@ -102,6 +135,38 @@ it.effect("loads the panel with a private channel and returns it to the main win
     Effect.provide(
       layerTest({
         create: vi.fn(() => Effect.succeed(window as unknown as Electron.BrowserWindow)),
+      }),
+    ),
+  );
+});
+
+it.effect("hides the panel when the main window that feeds it closes", () => {
+  const closed: Array<() => void> = [];
+  const mainWindow = {
+    isDestroyed: vi.fn(() => false),
+    once: vi.fn((_event: string, listener: () => void) => closed.push(listener)),
+  };
+  const panel = {
+    setAlwaysOnTop: vi.fn(),
+    setVisibleOnAllWorkspaces: vi.fn(),
+    once: vi.fn(),
+    loadURL: vi.fn(() => Promise.resolve()),
+    showInactive: vi.fn(),
+    setBounds: vi.fn(),
+    hide: vi.fn(),
+    isDestroyed: vi.fn(() => false),
+  };
+  return Effect.gen(function* () {
+    const notch = yield* DesktopNotch.DesktopNotch;
+    yield* notch.showPanel(true);
+    expect(closed).toHaveLength(1);
+    closed[0]!();
+    expect(panel.hide).toHaveBeenCalled();
+  }).pipe(
+    Effect.provide(
+      layerTest({
+        create: vi.fn(() => Effect.succeed(panel as unknown as Electron.BrowserWindow)),
+        main: Effect.succeedSome(mainWindow as unknown as Electron.BrowserWindow),
       }),
     ),
   );

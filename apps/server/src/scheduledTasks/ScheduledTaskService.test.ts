@@ -1089,7 +1089,7 @@ it.effect(
         assert.equal(task.requestedByMemberId, "bea");
 
         const first = yield* service.runNow({ id: task.id });
-        assert.isFalse(first.dispatchFailed);
+        assert.equal(first.task.lastRunStatus, "succeeded");
         assert.deepEqual(yield* Ref.get(launched), ["bea"]);
 
         yield* grants.write("bea", {
@@ -1098,7 +1098,6 @@ it.effect(
           roles: new Map([[projectId, "viewer"]]),
         });
         const revoked = yield* service.runNow({ id: task.id });
-        assert.isTrue(revoked.dispatchFailed);
         assert.equal(revoked.task.lastRunStatus, "failed");
         assert.include(revoked.task.lastRunError ?? "", "no longer run");
         assert.deepEqual(yield* Ref.get(launched), ["bea"]);
@@ -1123,7 +1122,8 @@ it.effect(
               Option.some(UNATTRIBUTABLE_MEMBER_ID),
             ),
           );
-        assert.isTrue(unattributable.dispatchFailed);
+        assert.equal(unattributable.task.lastRunStatus, "failed");
+        assert.include(unattributable.task.lastRunError ?? "", "could not be identified");
         assert.deepEqual(yield* Ref.get(launched), ["bea"]);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),

@@ -11237,12 +11237,8 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent replies", (it) => 
   );
 });
 
-const layerWorkflowAgentProvenance = Layer.mergeAll(
-  layerSharedApplicationDataPlaneTest,
-  ProjectMemberGrants.layerGrants,
-).pipe(
-  Layer.provide(ProjectMemberGrants.layerGrants),
-  Layer.provide(SqlitePersistence.layerMemory),
+const layerWorkflowAgentProvenance = ProjectMemberGrants.layerGrants.pipe(
+  Layer.provideMerge(layerSharedApplicationDataPlaneTest),
 );
 
 it.layer(layerWorkflowAgentProvenance)("workflow agent provenance", (it) => {
@@ -11315,7 +11311,9 @@ it.layer(layerWorkflowAgentProvenance)("workflow agent provenance", (it) => {
       });
       const refused = yield* startStep(`${runId}/1`).pipe(Effect.flip);
       assert.equal(refused._tag, "WorkflowAgentError");
-      assert.include(refused.reason, "no longer has access");
+      if (refused._tag === "WorkflowAgentError") {
+        assert.include(refused.reason, "no longer has access");
+      }
       const after = yield* orchestrator.getThreadProjection(threadId);
       assert.equal(after.messages.length, messageCount);
     }),

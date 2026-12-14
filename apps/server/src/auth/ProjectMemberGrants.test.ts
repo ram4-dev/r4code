@@ -11,6 +11,7 @@ import * as AuthMembers from "../persistence/AuthMembers.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectMemberGrants from "./ProjectMemberGrants.ts";
 
+const isProjectMemberId = Schema.is(ProjectMemberId);
 const projectA = ProjectId.make("project:a");
 const projectB = ProjectId.make("project:b");
 const layerDatabase = SqlitePersistence.layerMemory;
@@ -45,7 +46,7 @@ describe("ProjectMemberGrants", () => {
           projectA,
         ),
       ).toBe(false);
-      expect(Schema.is(ProjectMemberId)(UNATTRIBUTABLE_MEMBER_ID)).toBe(false);
+      expect(isProjectMemberId(UNATTRIBUTABLE_MEMBER_ID)).toBe(false);
     }).pipe(Effect.provide(Layer.merge(layerRepository, layerDatabase))),
   );
 

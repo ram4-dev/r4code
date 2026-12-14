@@ -8,14 +8,12 @@ import {
   type OrchestrationV2Command,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
-  callerActor,
   dispatchFailure,
   newCommandId,
   readCaller,
@@ -285,11 +283,12 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       Effect.gen(function* () {
         const requestId = yield* required(input.requestId, "requestId");
         const answers = yield* required(input.answers, "answers");
-        const { threads, projection } = yield* readQuestion({
+        const { scope, threads, projection } = yield* readQuestion({
           threadId: input.threadId,
           requestId,
         });
-        const actor = yield* callerActor();
+        // Answering a run is a person's act. An agent's thread never answers, whatever turn it
+        // ran: only a client with no thread of its own is the owner's, so only it says so.
         const result = yield* threads
           .dispatch(
             {
@@ -298,11 +297,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               commandId: yield* newCommandId(),
               requestId,
               answers,
-              ...(Option.isSome(actor) && actor.value.kind === "member"
-                ? { requestedByMemberId: actor.value.memberId }
-                : {}),
             },
-            Option.isSome(actor) && actor.value.kind === "owner"
+            scope.thread === undefined && scope.client !== undefined
               ? { ownerAnswer: true }
               : undefined,
           )

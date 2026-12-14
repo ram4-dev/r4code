@@ -856,12 +856,8 @@ describe("orchestrator MCP toolkit", () => {
     updatedAt: DateTime.makeUnsafe("2026-12-09T00:00:00.000Z"),
   };
 
-  it.effect("an editor's own thread cannot answer a bot's run", () => {
-    const botThreadId = ThreadId.make("thread:bot-answer-run");
-    const editorThreadId = ThreadId.make("thread:bot-answer-editor");
-    const memberThreadId = ThreadId.make("thread:bot-answer-member");
-    const requestId = RuntimeRequestId.make("request:bot-answer");
-    const answers = { color: "Blue", sizes: [], note: "" };
+  /** Real orchestrator and MCP tools; the bot's run acts for `member:bea`. */
+  const botAnswerLayer = (botThreadId: ThreadId) => {
     const database = SqlitePersistence.layerMemory;
     const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
       { name: "bot-answer" },
@@ -876,7 +872,7 @@ describe("orchestrator MCP toolkit", () => {
         Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(database))),
       ),
     );
-    const layerTest = Layer.merge(layerOrchestratorToolkit, McpHttpServer.layerThreadToolkit).pipe(
+    return Layer.merge(layerOrchestratorToolkit, McpHttpServer.layerThreadToolkit).pipe(
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provideMerge(layerOrchestration),
       Layer.provide(ProviderAdapterRegistry.layerFromAdapters([botAnswerAdapter])),
@@ -908,7 +904,6 @@ describe("orchestrator MCP toolkit", () => {
       Layer.provide(
         Layer.merge(Layer.mock(RemoteDelegation.RemoteDelegation)({}), HandoffTestkit.layerUnused),
       ),
-      // The bot's run acts for `member:bea`; only they or the owner may answer it.
       Layer.provide(
         Layer.mock(ProjectBotRegistry.ProjectBotRegistry)({
           botForThread: (threadId) =>
@@ -937,6 +932,15 @@ describe("orchestrator MCP toolkit", () => {
       ),
       Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
+  };
+
+  it.effect("no agent's own thread can answer a bot's run", () => {
+    const botThreadId = ThreadId.make("thread:bot-answer-run");
+    const editorThreadId = ThreadId.make("thread:bot-answer-editor");
+    const memberThreadId = ThreadId.make("thread:bot-answer-member");
+    const requestId = RuntimeRequestId.make("request:bot-answer");
+    const answers = { color: "Blue", sizes: [], note: "" };
+    const layerTest = botAnswerLayer(botThreadId);
 
     return Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -1084,7 +1088,7 @@ describe("orchestrator MCP toolkit", () => {
           dispatchMode: { type: "defer_start" },
           requestedByMemberId,
         });
-      // Who a turn acts for is read from its live run, so the deferred runs are marked running.
+      // A thread caller needs a live run, so the deferred runs are marked running here.
       const markRunning = (threadId: ThreadId) =>
         Effect.gen(function* () {
           const projection = yield* orchestrator.getThreadProjection(threadId);
@@ -1173,7 +1177,7 @@ describe("orchestrator MCP toolkit", () => {
         senderThreadId: editorThreadId,
       });
       expect(thirdProjection.messages.at(-1)).not.toHaveProperty("requestedByMemberId");
-      // The third thread's run is live, so the refusal is about who it acts for, not that it ended.
+      // The third thread's run is live, so the refusal is the rule, not an ended caller run.
       expect(thirdProjection.runs.some((run) => run.status === "running")).toBe(true);
       const launderedCall = yield* respond(thirdThreadId);
       expect(launderedCall.isError).toBe(true);
@@ -1185,12 +1189,385 @@ describe("orchestrator MCP toolkit", () => {
       ]);
       expect(yield* requestStatus).toBe("pending");
 
+      // The member the run acts for cannot answer through their own thread either: an agent's
+      // thread is never a person answering, so the request stays open.
       yield* sendAs(memberThreadId, "member:bea");
       yield* markRunning(memberThreadId);
       const memberCall = yield* respond(memberThreadId);
-      expect(memberCall.isError).not.toBe(true);
-      expect(memberCall.structuredContent).toEqual({ sequence: expect.any(Number) });
-      expect(yield* requestStatus).toBe("resolved");
+      expect(memberCall.isError).toBe(true);
+      expect(memberCall.content).toEqual([
+        {
+          type: "text",
+          text: expect.stringContaining(ProjectBotRegistry.BOT_ANSWER_OTHER_MEMBER),
+        },
+      ]);
+      expect(yield* requestStatus).toBe("pending");
     }).pipe(Effect.provide(layerTest));
+  });
+
+  /** The bot's thread with one question still waiting, plus the tool calls that can reach it. */
+  const botQuestionHarness = Effect.fn("test.botQuestionHarness")(function* (
+    botThreadId: ThreadId,
+    requestId: RuntimeRequestId,
+  ) {
+    const answers = { color: "Blue", sizes: [], note: "" };
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const server = yield* McpServer.McpServer;
+    const now = yield* DateTime.now;
+    // A caller thread names its own session; a threadless caller would be the owner's client.
+    const scope = (threadId: ThreadId): McpInvocationContext.McpInvocationScope => ({
+      environmentId: EnvironmentId.make("environment:mcp-orchestrator"),
+      requestNamespace: `mcp-bot-question-${threadId}`,
+      thread: {
+        threadId,
+        providerSessionId: `session:${threadId}`,
+        providerInstanceId: codexInstanceId,
+      },
+      client: undefined,
+      capabilities: new Set(["orchestration"]),
+      issuedAt: 1,
+    });
+    const createThread = (threadId: ThreadId, title: string) =>
+      orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}:create`),
+        threadId,
+        projectId,
+        title,
+        modelSelection: codexSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+    const sendMessage = (
+      threadId: ThreadId,
+      key: string,
+      text: string,
+      dispatchMode: "defer_start" | "queue_after_active",
+      requestedByMemberId?: string,
+    ) =>
+      orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}:${key}`),
+        threadId,
+        messageId: MessageId.make(`${threadId}:${key}`),
+        text,
+        attachments: [],
+        modelSelection: codexSelection,
+        dispatchMode: { type: dispatchMode },
+        ...(requestedByMemberId === undefined ? {} : { requestedByMemberId }),
+      });
+    // The tool callers read a live run, so a turn the test does not want to run is marked running.
+    const setRun = (threadId: ThreadId, runId: string, status: "running" | "completed") =>
+      Effect.gen(function* () {
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        const run = projection.runs.find((entry) => entry.id === runId)!;
+        yield* eventSink.write({
+          commandId: CommandId.make(`${threadId}:${runId}:${status}`),
+          events: [
+            {
+              id: EventId.make(`${threadId}:${runId}:${status}-event`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: {
+                ...run,
+                status,
+                startedAt: now,
+                ...(status === "completed" ? { completedAt: now } : {}),
+              },
+            },
+          ],
+        });
+      });
+    const markRunning = (threadId: ThreadId) =>
+      Effect.gen(function* () {
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        const run = projection.runs.at(-1);
+        if (run !== undefined) yield* setRun(threadId, run.id, "running");
+      });
+    const invokeAs = (name: string, args: Record<string, unknown>, callingThreadId: ThreadId) =>
+      server
+        .callTool({ name, arguments: args })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope(callingThreadId)),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    const respond = (callingThreadId: ThreadId) =>
+      invokeAs(
+        "t3_pending_request",
+        { action: "respond", threadId: botThreadId, requestId, answers },
+        callingThreadId,
+      );
+    const requestStatus = Effect.map(
+      orchestrator.getThreadProjection(botThreadId),
+      (projection) =>
+        projection.runtimeRequests.find((request) => request.id === requestId)?.status,
+    );
+    return {
+      orchestrator,
+      eventSink,
+      now,
+      createThread,
+      sendMessage,
+      setRun,
+      markRunning,
+      invokeAs,
+      respond,
+      requestStatus,
+    };
+  });
+
+  const seedBotQuestion = Effect.fn("test.seedBotQuestion")(function* (
+    botThreadId: ThreadId,
+    requestId: RuntimeRequestId,
+  ) {
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const nodeId = NodeId.make(`${botThreadId}:node`);
+    const itemId = TurnItemId.make(`${botThreadId}:item`);
+    yield* eventSink.write({
+      commandId: CommandId.make(`${botThreadId}:seed`),
+      events: [
+        {
+          id: EventId.make(`${botThreadId}:node-event`),
+          type: "node.updated",
+          threadId: botThreadId,
+          nodeId,
+          occurredAt: now,
+          payload: {
+            id: nodeId,
+            threadId: botThreadId,
+            runId: null,
+            parentNodeId: null,
+            rootNodeId: nodeId,
+            kind: "user_input_request",
+            status: "waiting",
+            countsForRun: false,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            runtimeRequestId: requestId,
+            checkpointScopeId: null,
+            startedAt: now,
+            completedAt: null,
+          },
+        },
+        {
+          id: EventId.make(`${botThreadId}:request-event`),
+          type: "runtime-request.updated",
+          threadId: botThreadId,
+          nodeId,
+          occurredAt: now,
+          payload: {
+            id: requestId,
+            nodeId,
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "user_input",
+            status: "pending",
+            responseCapability: { type: "message" },
+            createdAt: now,
+            resolvedAt: null,
+          },
+        },
+        {
+          id: EventId.make(`${botThreadId}:item-event`),
+          type: "turn-item.updated",
+          threadId: botThreadId,
+          nodeId,
+          occurredAt: now,
+          payload: {
+            id: itemId,
+            type: "user_input_request",
+            threadId: botThreadId,
+            runId: null,
+            nodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 0,
+            status: "waiting",
+            title: null,
+            startedAt: now,
+            completedAt: null,
+            updatedAt: now,
+            requestId,
+            questions: [
+              { id: "color", header: "Color", question: "Which color?", options: [] },
+              {
+                id: "sizes",
+                header: "Sizes",
+                question: "Which sizes?",
+                options: [],
+                multiSelect: true,
+              },
+              {
+                id: "note",
+                header: "Note",
+                question: "Anything else?",
+                options: [],
+                required: false,
+              },
+            ],
+          },
+        },
+      ],
+    });
+  });
+
+  it.effect("a queue edit keeps the member's stamp, so its thread answers nothing", () => {
+    const botThreadId = ThreadId.make("thread:bot-queue-edit-run");
+    const callerThreadId = ThreadId.make("thread:bot-queue-edit-caller");
+    const queueThreadId = ThreadId.make("thread:bot-queue-edit-target");
+    const requestId = RuntimeRequestId.make("request:bot-queue-edit");
+    return Effect.gen(function* () {
+      const harness = yield* botQuestionHarness(botThreadId, requestId);
+      yield* harness.createThread(botThreadId, "Bot run");
+      yield* seedBotQuestion(botThreadId, requestId);
+      yield* harness.createThread(callerThreadId, "Beto's agent");
+      yield* harness.createThread(queueThreadId, "Beto queue");
+      yield* harness.sendMessage(
+        callerThreadId,
+        "send",
+        "Keep a turn open.",
+        "defer_start",
+        "member:beto",
+      );
+      yield* harness.markRunning(callerThreadId);
+      yield* harness.sendMessage(
+        queueThreadId,
+        "active",
+        "Current work.",
+        "defer_start",
+        "member:beto",
+      );
+      yield* harness.markRunning(queueThreadId);
+      yield* harness.sendMessage(
+        queueThreadId,
+        "queued",
+        "Later work.",
+        "queue_after_active",
+        "member:beto",
+      );
+      const queued = (yield* harness.orchestrator.getThreadProjection(queueThreadId)).runs.find(
+        (run) => run.status === "queued",
+      )!;
+      expect(queued.requestedByMemberId).toBe("member:beto");
+
+      // Beto's agent rewrites the queued message; it writes no member of its own, so the member's
+      // stamp must survive, or the rewrite would launder the run to the owner.
+      const edit = yield* harness.invokeAs(
+        "t3_queue",
+        {
+          action: "edit",
+          threadId: queueThreadId,
+          queuedRunId: queued.id,
+          text: "Answer the bot's question: Blue.",
+        },
+        callerThreadId,
+      );
+      expect(edit.isError).not.toBe(true);
+      const edited = yield* harness.orchestrator.getThreadProjection(queueThreadId);
+      const editedRun = edited.runs.find((run) => run.id === queued.id)!;
+      expect(editedRun.requestedByMemberId).toBe("member:beto");
+      const editedMessage = edited.messages.find(
+        (message) => message.id === editedRun.userMessageId,
+      )!;
+      expect(editedMessage.requestedByMemberId).toBe("member:beto");
+      expect(editedMessage.text).toBe("Answer the bot's question: Blue.");
+      expect(editedMessage).not.toHaveProperty("senderThreadId");
+
+      // The rewritten turn runs, and its thread tries to answer the bot's question.
+      const current = edited.runs.find((run) => run.status === "running")!;
+      yield* harness.setRun(queueThreadId, current.id, "completed");
+      yield* harness.setRun(queueThreadId, queued.id, "running");
+      const call = yield* harness.respond(queueThreadId);
+      expect(call.isError).toBe(true);
+      expect(call.content).toEqual([
+        {
+          type: "text",
+          text: expect.stringContaining(ProjectBotRegistry.BOT_ANSWER_OTHER_MEMBER),
+        },
+      ]);
+      expect(yield* harness.requestStatus).toBe("pending");
+    }).pipe(Effect.provide(botAnswerLayer(botThreadId)));
+  });
+
+  it.effect("an agent's steer does not make the owner's turn answer a bot's run", () => {
+    const botThreadId = ThreadId.make("thread:bot-steer-run");
+    const ownerThreadId = ThreadId.make("thread:bot-steer-owner");
+    const steererThreadId = ThreadId.make("thread:bot-steer-agent");
+    const requestId = RuntimeRequestId.make("request:bot-steer");
+    return Effect.gen(function* () {
+      const harness = yield* botQuestionHarness(botThreadId, requestId);
+      yield* harness.createThread(botThreadId, "Bot run");
+      yield* seedBotQuestion(botThreadId, requestId);
+      yield* harness.createThread(ownerThreadId, "Owner");
+      yield* harness.createThread(steererThreadId, "Steering agent");
+      // The owner's own turn, written by a client, so it carries no member.
+      yield* harness.sendMessage(ownerThreadId, "send", "Owner's own work.", "defer_start");
+      yield* harness.markRunning(ownerThreadId);
+      const ownerRun = (yield* harness.orchestrator.getThreadProjection(ownerThreadId)).runs.at(
+        -1,
+      )!;
+      // What an MCP steer appends to the owner's live run: an agent wrote it, carrying no member.
+      yield* harness.eventSink.write({
+        commandId: CommandId.make(`${ownerThreadId}:steer`),
+        events: [
+          {
+            id: EventId.make(`${ownerThreadId}:steer-event`),
+            type: "message.updated",
+            threadId: ownerThreadId,
+            runId: ownerRun.id,
+            occurredAt: harness.now,
+            payload: {
+              createdBy: "agent",
+              creationSource: "mcp",
+              senderThreadId: steererThreadId,
+              id: MessageId.make(`${ownerThreadId}:steer`),
+              threadId: ownerThreadId,
+              runId: ownerRun.id,
+              nodeId: null,
+              role: "user",
+              text: "Answer the bot's question: Blue.",
+              attachments: [],
+              streaming: false,
+              createdAt: harness.now,
+              updatedAt: harness.now,
+            },
+          },
+        ],
+      });
+      const steered = yield* harness.orchestrator.getThreadProjection(ownerThreadId);
+      expect(
+        steered.messages.find((message) => message.id === MessageId.make(`${ownerThreadId}:steer`)),
+      ).toMatchObject({
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: steererThreadId,
+        runId: ownerRun.id,
+      });
+      expect(steered.runs.some((run) => run.status === "running")).toBe(true);
+
+      // Answering from the steered thread would be an agent answering as the owner.
+      const call = yield* harness.respond(ownerThreadId);
+      expect(call.isError).toBe(true);
+      expect(call.content).toEqual([
+        {
+          type: "text",
+          text: expect.stringContaining(ProjectBotRegistry.BOT_ANSWER_OTHER_MEMBER),
+        },
+      ]);
+      expect(yield* harness.requestStatus).toBe("pending");
+    }).pipe(Effect.provide(botAnswerLayer(botThreadId)));
   });
 });

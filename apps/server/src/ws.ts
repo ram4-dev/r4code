@@ -2349,8 +2349,11 @@ export const layerWsRpc = (
                           managesProviders:
                             currentSession.scopes.includes(AuthProvidersManageScope),
                         },
-                        // Only the owner's own session answers as the owner; a member stamps their id.
-                        command.type === "runtime-request.respond" && memberAccess === undefined
+                        // Only the owner's own session answers a run or rewrites a queued run as
+                        // the owner; a member stamps their id.
+                        (command.type === "runtime-request.respond" ||
+                          command.type === "queued-run.edit") &&
+                          memberAccess === undefined
                           ? { ownerAnswer: true }
                           : undefined,
                       )

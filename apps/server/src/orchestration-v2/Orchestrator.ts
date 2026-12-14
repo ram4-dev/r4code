@@ -462,7 +462,10 @@ export interface OrchestratorV2DispatchResult {
  */
 export interface OrchestratorV2DispatchOptions {
   readonly serverStartedTurn?: true;
-  /** The owner answers this command from a verified owner session; only server code passes it. */
+  /**
+   * The owner answers a run, or rewrites a queued run's words, from a verified owner session;
+   * only server code passes it.
+   */
   readonly ownerAnswer?: true;
 }
 
@@ -13624,6 +13627,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     command: Extract<OrchestrationV2Command, { readonly type: "queued-run.edit" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    ownerAnswer: true | undefined,
   ) {
     if (command.text.trim().length === 0) {
       return yield* new OrchestratorDispatchError({
@@ -13702,14 +13706,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.modelSelection === undefined
         ? queuedRun
         : { ...queuedRun, modelSelection, providerInstanceId: modelSelection.instanceId };
-    // The edited words are the editor's: a member's run starts only while they may run it, and
-    // the owner's edit makes it the owner's.
-    if (updatedRun.requestedByMemberId !== command.requestedByMemberId) {
+    // A stamp changes only when the edit carries its own member, or the owner wrote the words. An
+    // agent's edit carries neither, so the run and its message keep the member's stamp and that
+    // member's rule still gates the run.
+    const editedStamp = (current: string | undefined) =>
+      command.requestedByMemberId !== undefined
+        ? command.requestedByMemberId
+        : ownerAnswer === true
+          ? undefined
+          : current;
+    const editedRunMember = editedStamp(updatedRun.requestedByMemberId);
+    if (updatedRun.requestedByMemberId !== editedRunMember) {
       const { requestedByMemberId: _previousEditor, ...edited } = updatedRun;
       updatedRun =
-        command.requestedByMemberId === undefined
+        editedRunMember === undefined
           ? edited
-          : { ...edited, requestedByMemberId: command.requestedByMemberId };
+          : { ...edited, requestedByMemberId: editedRunMember };
     }
     if (
       updatedRun.steerWhenReadyRunId !== undefined &&
@@ -13735,6 +13747,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const editedAttachments =
       command.attachments === undefined ? {} : { attachments: command.attachments };
+    const editedMessageMember = editedStamp(queuedMessage.requestedByMemberId);
     const { followsThreadSelection: _followsThreadSelection, ...pinnedMessage } = queuedMessage;
     const { requestedByMemberId: _previousSender, ...editedMessage } =
       command.modelSelection === undefined ? queuedMessage : pinnedMessage;
@@ -13750,9 +13763,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         text: command.text,
         ...editedAttachments,
         ...(command.context ? { context: command.context } : {}),
-        ...(command.requestedByMemberId === undefined
-          ? {}
-          : { requestedByMemberId: command.requestedByMemberId }),
+        ...(editedMessageMember === undefined ? {} : { requestedByMemberId: editedMessageMember }),
         updatedAt: now,
       }),
     });
@@ -17799,7 +17810,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchQueuedRunCancel(command, events);
         break;
       case "queued-run.edit":
-        yield* dispatchQueuedRunEdit(command, events, effects);
+        yield* dispatchQueuedRunEdit(command, events, effects, ownerAnswer);
         break;
       case "run.output.submit":
         yield* dispatchRunOutputSubmit(command, events);

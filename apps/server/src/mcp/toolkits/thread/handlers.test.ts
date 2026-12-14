@@ -76,39 +76,6 @@ const scope = (
   issuedAt: 1,
 });
 
-/** A caller thread whose live run asked as `requestedByMemberId`; absent is the owner's run. */
-const callerProjection = (threadId: ThreadId, requestedByMemberId?: string) =>
-  ({
-    ...idleThreadProjection(liveThreadShell(threadId)),
-    runs: [{ id: "run:caller", status: "running", userMessageId: "message:caller" }],
-    messages: [
-      {
-        id: "message:caller",
-        runId: "run:caller",
-        createdBy: "user",
-        creationSource: "web",
-        requestedByMemberId,
-      },
-    ],
-  }) as unknown as OrchestrationV2ThreadProjection;
-
-/** A caller thread whose live message an agent wrote, though it carries a member. */
-const agentCallerProjection = (threadId: ThreadId) =>
-  ({
-    ...idleThreadProjection(liveThreadShell(threadId)),
-    runs: [{ id: "run:caller", status: "running", userMessageId: "message:caller" }],
-    messages: [
-      {
-        id: "message:caller",
-        runId: "run:caller",
-        createdBy: "agent",
-        creationSource: "mcp",
-        senderThreadId: memberThreadId,
-        requestedByMemberId: "member:beto",
-      },
-    ],
-  }) as unknown as OrchestrationV2ThreadProjection;
-
 // The clientless thread's modes admit a caller with no client, whose ceiling is approval-required.
 const botShell = (threadId: ThreadId) =>
   liveThreadShell(
@@ -124,9 +91,6 @@ const botProjection = (threadId: ThreadId = botThreadId, id: RuntimeRequestId = 
   }) as unknown as OrchestrationV2ThreadProjection;
 
 const projections = new Map<ThreadId, OrchestrationV2ThreadProjection>([
-  [memberThreadId, callerProjection(memberThreadId, "member:beto")],
-  [ownerThreadId, callerProjection(ownerThreadId)],
-  [agentThreadId, agentCallerProjection(agentThreadId)],
   [botThreadId, botProjection()],
   [clientlessBotThreadId, botProjection(clientlessBotThreadId, clientlessRequestId)],
 ]);
@@ -170,7 +134,7 @@ const layerToolkit = (
     ),
   );
 
-it.effect("t3_pending_request answers as the member whose turn asks", () => {
+it.effect("t3_pending_request lets no agent thread answer a run", () => {
   const dispatched: Array<OrchestrationV2ServerCommand> = [];
   const dispatchOptions: Array<OrchestratorV2DispatchOptions | undefined> = [];
   return Effect.gen(function* () {
@@ -186,29 +150,35 @@ it.effect("t3_pending_request answers as the member whose turn asks", () => {
           Effect.provideService(McpSchema.McpServerClient, client),
         );
 
-    const asMember = yield* respond(memberThreadId);
-    expect(asMember.structuredContent).toEqual({ sequence: 1 });
+    // Answering a run is a person's act, so no agent thread claims it: not the member's, not the
+    // owner's, not another agent's. The dispatch says nobody and the orchestrator refuses it.
+    // The member's own agent thread is the mention author's when the run is theirs; a thread is
+    // still no person, so it claims neither the member nor the owner.
+    const authored = yield* respond(memberThreadId);
+    expect(authored.isError).not.toBe(true);
     expect(dispatched.at(-1)).toMatchObject({
       type: "runtime-request.respond",
       threadId: botThreadId,
       requestId,
       answers,
-      requestedByMemberId: "member:beto",
-    });
-    // A member's own agent answers for them; it never claims the owner.
-    expect(dispatchOptions.at(-1)).toBeUndefined();
-
-    // The owner's run asks as no member, so the command carries none.
-    yield* respond(ownerThreadId);
-    expect(dispatched.at(-1)).toMatchObject({
-      type: "runtime-request.respond",
-      requestId,
-      answers,
     });
     expect(dispatched.at(-1)).not.toHaveProperty("requestedByMemberId");
-    expect(dispatchOptions.at(-1)).toEqual({ ownerAnswer: true });
+    expect(dispatchOptions.at(-1)).toBeUndefined();
 
-    // A session with no thread belongs to no member either.
+    for (const callingThreadId of [ownerThreadId, agentThreadId]) {
+      const call = yield* respond(callingThreadId);
+      expect(call.isError).not.toBe(true);
+      expect(dispatched.at(-1)).toMatchObject({
+        type: "runtime-request.respond",
+        threadId: botThreadId,
+        requestId,
+        answers,
+      });
+      expect(dispatched.at(-1)).not.toHaveProperty("requestedByMemberId");
+      expect(dispatchOptions.at(-1)).toBeUndefined();
+    }
+
+    // A session with no thread is the owner's client token, so it answers as the owner.
     const asSession = yield* respond(undefined);
     expect(asSession.isError).not.toBe(true);
     expect(dispatched.at(-1)).toMatchObject({
@@ -217,8 +187,9 @@ it.effect("t3_pending_request answers as the member whose turn asks", () => {
       answers,
     });
     expect(dispatched.at(-1)).not.toHaveProperty("requestedByMemberId");
+    expect(dispatchOptions.at(-1)).toEqual({ ownerAnswer: true });
 
-    expect(dispatched).toHaveLength(3);
+    expect(dispatched).toHaveLength(4);
   }).pipe(Effect.provide(layerToolkit(dispatched, dispatchOptions)));
 });
 
@@ -268,7 +239,7 @@ it.effect("t3_pending_request answers as the owner only for a client token", () 
     expect(dispatched.at(-1)).not.toHaveProperty("requestedByMemberId");
     expect(dispatchOptions.at(-1)).toBeUndefined();
 
-    // An agent wrote the calling thread's live message, so it acts for no member and not the owner.
+    // A thread with no client of its own is an agent's, and no agent thread answers a run.
     yield* respond(scope(agentThreadId));
     expect(dispatched.at(-1)).toMatchObject({
       type: "runtime-request.respond",

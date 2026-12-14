@@ -21,7 +21,6 @@ import {
   threadLinkRefs,
 } from "@t3tools/shared/threadLinks";
 import { hasPendingBackgroundSubagent } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import * as Option from "effect/Option";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 
@@ -199,56 +198,6 @@ export const loadCaller = Effect.fn("mcp.loadCaller")(function* () {
     caller,
     limits: { runtimeMode: caller.runtimeMode, interactionMode: caller.interactionMode },
   } satisfies Caller;
-});
-
-export type McpCallerActor =
-  | { readonly kind: "member"; readonly memberId: string }
-  /** A client wrote the turn and no member did, so the owner's session wrote it. */
-  | { readonly kind: "owner" };
-
-/**
- * Who the turn running in this agent thread acts for, or none whenever that is not unambiguous: a
- * message an agent wrote carries no member, and treating that as the owner would let a member's
- * agent answer as the owner.
- */
-export const callerActor = Effect.fn("mcp.callerActor")(function* () {
-  const { scope } = yield* loadCaller();
-  // A threadless session is an OAuth client or peer link the owner approved, so it acts as the owner.
-  if (scope.thread === undefined) {
-    return scope.client === undefined
-      ? Option.none<McpCallerActor>()
-      : Option.some<McpCallerActor>({ kind: "owner" });
-  }
-  const { projection } = yield* readThread(undefined, ["runs", "messages"]);
-  const live = projection.runs.find((run) => run.status === "running");
-  if (live === undefined) return Option.none<McpCallerActor>();
-  const message = projection.messages.find((entry) => entry.id === live.userMessageId);
-  if (message === undefined) return Option.none<McpCallerActor>();
-  const clientWritten =
-    message.createdBy === "user" &&
-    (message.creationSource === "web" || message.creationSource === "mobile");
-  const unattributed =
-    message.senderThreadId === undefined &&
-    message.linkedSender === undefined &&
-    message.scheduledTaskId === undefined &&
-    message.delegatedCompletion === undefined &&
-    // A guest message rides on a client's message but no member wrote it.
-    message.context?.guest === undefined;
-  if (!clientWritten || !unattributed) return Option.none<McpCallerActor>();
-  const memberId = message.requestedByMemberId;
-  const runMemberStamps = projection.messages.filter(
-    (entry) => entry.runId === live.id && entry.requestedByMemberId !== undefined,
-  );
-  if (
-    runMemberStamps.some(
-      (entry) => entry.createdBy === "agent" || entry.requestedByMemberId !== memberId,
-    )
-  ) {
-    return Option.none<McpCallerActor>();
-  }
-  return Option.some<McpCallerActor>(
-    memberId === undefined ? { kind: "owner" } : { kind: "member", memberId },
-  );
 });
 
 /** `name` opens the refusal, as `Thread "id"` or `Bot "name"`. */

@@ -13914,13 +13914,16 @@ it.layer(layerMemberQueueTest)("a member's queued message", (it) => {
       const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
         (run) => run.status === "queued",
       )!;
-      yield* orchestrator.dispatch({
-        type: "queued-run.edit",
-        commandId: CommandId.make(`${threadId}:edit`),
-        threadId,
-        runId: queued.id,
-        text: "The owner's words",
-      });
+      yield* orchestrator.dispatch(
+        {
+          type: "queued-run.edit",
+          commandId: CommandId.make(`${threadId}:edit`),
+          threadId,
+          runId: queued.id,
+          text: "The owner's words",
+        },
+        { ownerAnswer: true },
+      );
       yield* orchestrator.dispatch({
         type: "queue.resume",
         commandId: CommandId.make(`${threadId}:resume`),
@@ -13934,6 +13937,104 @@ it.layer(layerMemberQueueTest)("a member's queued message", (it) => {
       );
       assert.isUndefined(
         after.messages.find((message) => message.id === queued.userMessageId)?.requestedByMemberId,
+      );
+    }),
+  );
+
+  const queueOneForMember = Effect.fn(function* (threadId: ThreadId) {
+    const { orchestrator, send, demote } = yield* setUpMemberThread(threadId);
+    yield* send("active", "defer_start");
+    yield* send("ana-queued", "queue_after_active", "ana");
+    yield* orchestrator.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make(`${threadId}:stop`),
+      threadId,
+    });
+    const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+      (run) => run.status === "queued",
+    )!;
+    return { orchestrator, queued, demote };
+  });
+
+  it.effect("keeps the member's stamp when an agent rewrites their queued message", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("agent-edit-thread");
+      const { orchestrator, queued } = yield* queueOneForMember(threadId);
+      // An agent's edit carries no member of its own, so it must not clear the member's stamp.
+      yield* orchestrator.dispatch({
+        type: "queued-run.edit",
+        commandId: CommandId.make(`${threadId}:edit`),
+        threadId,
+        runId: queued.id,
+        text: "An agent's words",
+      });
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        after.runs.map((run) => `${run.status}:${run.requestedByMemberId ?? "owner"}`),
+        ["interrupted:owner", "queued:ana"],
+      );
+      const message = after.messages.find((entry) => entry.id === queued.userMessageId);
+      assert.equal(message?.requestedByMemberId, "ana");
+      assert.equal(message?.text, "An agent's words");
+      assert.isUndefined(message?.senderThreadId);
+    }),
+  );
+
+  it.effect("is the owner's once the owner rewrites an agent-untouched queued message", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("owner-edit-agent-thread");
+      const { orchestrator, queued } = yield* queueOneForMember(threadId);
+      // The owner's own session says so out of band, and the words become the owner's.
+      yield* orchestrator.dispatch(
+        {
+          type: "queued-run.edit",
+          commandId: CommandId.make(`${threadId}:edit`),
+          threadId,
+          runId: queued.id,
+          text: "The owner's words",
+        },
+        { ownerAnswer: true },
+      );
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        after.runs.map((run) => `${run.status}:${run.requestedByMemberId ?? "owner"}`),
+        ["interrupted:owner", "queued:owner"],
+      );
+      assert.isUndefined(
+        after.messages.find((message) => message.id === queued.userMessageId)?.requestedByMemberId,
+      );
+    }),
+  );
+
+  it.effect("is cancelled at start after an agent rewrites a member who can no longer run", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("agent-edit-demoted-thread");
+      const { orchestrator, queued, demote } = yield* queueOneForMember(threadId);
+      yield* orchestrator.dispatch({
+        type: "queued-run.edit",
+        commandId: CommandId.make(`${threadId}:edit`),
+        threadId,
+        runId: queued.id,
+        text: "An agent's words",
+      });
+      yield* demote;
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make(`${threadId}:resume`),
+        threadId,
+      });
+
+      // The member's rule still gates the rewritten run: it never starts.
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        after.runs.map((run) => `${run.status}:${run.requestedByMemberId ?? "owner"}`),
+        ["interrupted:owner", "cancelled:ana"],
+      );
+      assert.equal(
+        after.messages.find((message) => message.id === queued.userMessageId)?.requestedByMemberId,
+        "ana",
       );
     }),
   );

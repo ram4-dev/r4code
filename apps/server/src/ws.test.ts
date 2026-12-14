@@ -3308,3 +3308,44 @@ it.effect.each([
     assert.deepEqual(betoDispatched, []);
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped);
 });
+
+it.effect("a queued rewrite carries the owner's marker or the member's stamp", () => {
+  return Effect.gen(function* () {
+    const dispatch = ORCHESTRATION_V2_WS_METHODS.dispatchCommand;
+    const edit = (commandId: string) => ({
+      type: "queued-run.edit" as const,
+      commandId: CommandId.make(commandId),
+      threadId: plainThreadId,
+      runId: RunId.make("run:queued"),
+      text: "Answer the bot's question: Blue.",
+    });
+
+    // The owner rewriting a queued message makes it the owner's, said out of band.
+    const ownerDispatched: Array<OrchestrationV2Command> = [];
+    const ownerOptions: Array<Orchestrator.OrchestratorV2DispatchOptions | undefined> = [];
+    const owner = yield* makeBotThreadCommandClient(ownerDispatched, undefined, ownerOptions);
+    yield* owner[dispatch](edit("command:owner-queued-edit"));
+    assert.equal("requestedByMemberId" in (ownerDispatched[0] as object), false);
+    assert.deepEqual(ownerOptions, [{ ownerAnswer: true }]);
+
+    // A member's rewrite is stamped as theirs, and claims no owner answer.
+    const anaDispatched: Array<OrchestrationV2Command> = [];
+    const anaOptions: Array<Orchestrator.OrchestratorV2DispatchOptions | undefined> = [];
+    const ana = yield* makeBotThreadCommandClient(
+      anaDispatched,
+      memberSession("member:ana"),
+      anaOptions,
+    );
+    yield* ana[dispatch]({
+      ...edit("command:ana-queued-edit"),
+      requestedByMemberId: "member:beto",
+    });
+    const stamped = anaDispatched[0];
+    assert.isDefined(stamped);
+    assert.equal(
+      stamped.type === "queued-run.edit" ? stamped.requestedByMemberId : undefined,
+      "member:ana",
+    );
+    assert.deepEqual(anaOptions, [undefined]);
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped);
+});

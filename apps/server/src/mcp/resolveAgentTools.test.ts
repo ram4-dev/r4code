@@ -158,6 +158,19 @@ describe("resolveAgentTools for a bot's run", () => {
     ]);
   });
 
+  it("admits no project server when the bot ticked none", () => {
+    expect(
+      resolveAgentTools(sharedProject, projectId, {}, { enabledByOverridesOnly: true }).servers,
+    ).toEqual([]);
+    expect(
+      resolveAgentTools(sharedProject, projectId, undefined, { enabledByOverridesOnly: true })
+        .servers,
+    ).toEqual([]);
+    expect(
+      resolveAgentTools(sharedProject, projectId, {}).servers.map((server) => server.name),
+    ).toEqual(["cal", "docs", "ops", "tracker"]);
+  });
+
   it("leaves a thread no bot owns inheriting the whole project", () => {
     expect(
       resolveAgentTools(sharedProject, projectId, overrides).servers.map((server) => server.name),

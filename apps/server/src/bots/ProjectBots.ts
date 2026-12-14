@@ -264,11 +264,11 @@ export const make = Effect.gen(function* () {
     detail: string | null,
     threadId = run.threadId,
   ) {
+    // Closed before the row leaves running: a turn queued in the thread meanwhile is admitted for
+    // no run at all, never for one that has ended.
+    if (threadId !== null) yield* registry.endRun(threadId);
     const bot = yield* registry.bot(run.botId);
-    if (Option.isNone(bot)) {
-      if (threadId !== null) yield* registry.endRun(threadId);
-      return;
-    }
+    if (Option.isNone(bot)) return;
     const at = yield* now;
     const moved = yield* repository.transitionRun({
       runId: run.runId,
@@ -281,7 +281,6 @@ export const make = Effect.gen(function* () {
         detail: detail ?? to,
       }),
     });
-    if (threadId !== null) yield* registry.endRun(threadId);
     if (moved) yield* changed(run.projectId);
   });
 
@@ -551,13 +550,25 @@ export const make = Effect.gen(function* () {
         const running = yield* repository
           .runsWithStatus("running", bot.botId)
           .pipe(Effect.mapError(failed));
+        const interrupted = new Set<ThreadId>();
         for (const run of running) {
-          if (run.threadId === null) continue;
+          if (run.threadId !== null) interrupted.add(run.threadId);
+        }
+        // A settled run can leave a turn of its thread still going; the thread's own shell says so.
+        const ran = yield* repository.runThreads().pipe(Effect.mapError(failed));
+        for (const entry of ran) {
+          if (entry.botId !== bot.botId || interrupted.has(entry.threadId)) continue;
+          const shell = yield* threads
+            .getThreadShell(entry.threadId)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (shell !== null && shell.activeRunId !== null) interrupted.add(entry.threadId);
+        }
+        for (const threadId of interrupted) {
           yield* threads
             .interruptThread({
-              projectId: run.projectId,
-              commandId: CommandId.make(`bot-archive:${run.runId}`),
-              threadId: run.threadId,
+              projectId: bot.projectId,
+              commandId: CommandId.make(`bot-archive:${threadId}`),
+              threadId,
               reason: "The bot was archived.",
             })
             .pipe(Effect.ignoreCause({ log: true }));

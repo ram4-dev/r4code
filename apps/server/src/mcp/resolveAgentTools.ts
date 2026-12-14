@@ -35,7 +35,8 @@ export function resolveAgentTools(
     resolveProjectSettings(settings, projectId).settings,
     threadOverrides,
   );
-  const ticked = options?.enabledByOverridesOnly === true ? threadOverrides?.mcpServers : undefined;
+  const ticked =
+    options?.enabledByOverridesOnly === true ? (threadOverrides?.mcpServers ?? {}) : undefined;
   const servers: ResolvedMcpServer[] = Object.entries(effective.mcpServers)
     .filter(([name, server]) => server.enabled && (ticked === undefined || ticked[name] === true))
     .map(([name, server]) => ({ name, transport: server.transport }))

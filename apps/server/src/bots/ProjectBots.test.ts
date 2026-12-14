@@ -52,6 +52,7 @@ class Threads extends Context.Service<
     readonly projectOf: Map<ThreadId, ProjectId>;
     readonly ends: Map<ThreadId, Deferred.Deferred<string>>;
     readonly interrupted: Array<ThreadId>;
+    readonly activeRuns: Set<ThreadId>;
     readonly unreadableShells: ReadonlySet<ThreadId>;
   }
 >()("t3/bots/ProjectBots.test/Threads") {}
@@ -74,6 +75,7 @@ const layerThreads = (unreadableShells: ReadonlySet<ThreadId> = new Set()) =>
         projectOf: new Map(),
         ends: new Map(),
         interrupted: [],
+        activeRuns: new Set(),
         unreadableShells,
       });
     }),
@@ -92,7 +94,7 @@ const layerThreadServices = Layer.unwrap(
             title: "bot run",
             archivedAt: null,
             deletedAt: null,
-            activeRunId: null,
+            activeRunId: threads.activeRuns.has(threadId) ? `run:${threadId}` : null,
           } as never);
     };
     return Layer.mergeAll(
@@ -125,6 +127,7 @@ const layerThreadServices = Layer.unwrap(
         interruptThread: (input) =>
           Effect.sync(() => {
             threads.interrupted.push(input.threadId);
+            threads.activeRuns.delete(input.threadId);
           }).pipe(
             Effect.andThen(Deferred.succeed(endOf(threads, input.threadId), "interrupted")),
             Effect.as({ type: "no_active_run" } as const),
@@ -267,6 +270,24 @@ const stalledStartTransition = (
             ? Deferred.succeed(starting, undefined).pipe(
                 Effect.andThen(Deferred.await(release)),
                 Effect.andThen(repository.transitionRun(input)),
+              )
+            : repository.transitionRun(input),
+      }),
+    ),
+  ).pipe(Layer.provide(Repository.layer));
+
+/** The repository whose running->ended move commits, then waits, so the test can read it settled. */
+const heldSettle = (settled: Deferred.Deferred<void>, release: Deferred.Deferred<void>) =>
+  Layer.effect(
+    Repository.ProjectBotRepository,
+    Effect.map(Repository.ProjectBotRepository, (repository) =>
+      Repository.ProjectBotRepository.of({
+        ...repository,
+        transitionRun: (input) =>
+          input.from === "running"
+            ? repository.transitionRun(input).pipe(
+                Effect.tap(() => Deferred.succeed(settled, undefined)),
+                Effect.tap(() => Deferred.await(release)),
               )
             : repository.transitionRun(input),
       }),
@@ -861,6 +882,54 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
       yield* bots.setStatus(owner, { projectId: projectA, botId: bot.botId, status: "active" });
       yield* mention({ kind: "owner" }, post("r5", bot.botId));
       expect((yield* Queue.take(threads.launched)).initialMessage?.text).toContain("look at r5");
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("a turn queued in a bot's thread starts for no run once that run is settled", () => {
+    const settled = Deferred.makeUnsafe<void>();
+    const release = Deferred.makeUnsafe<void>();
+    return Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const threads = yield* Threads;
+      const registry = Option.some(yield* ProjectBotRegistry.ProjectBotRegistry);
+      const repository = yield* Repository.ProjectBotRepository;
+      yield* editor("bea");
+      const bot = yield* bots.create(owner, botInput());
+      yield* mention({ kind: "member", memberId: "bea" }, post("w1", bot.botId));
+      const threadId = (yield* Queue.take(threads.launched)).threadId!;
+      // The run's own turn is admitted while the run is running.
+      expect(
+        yield* ProjectBotRegistry.botStartRefusal(registry, threadId, projectA, false),
+      ).toBeUndefined();
+
+      // The turn ends: the row is settled first, the rest of the settle is still pending.
+      yield* Deferred.succeed(endOf(threads, threadId), "completed");
+      yield* Deferred.await(settled);
+      expect((yield* repository.runForThread(threadId))?.status).toBe("completed");
+
+      // A member's message queued in the thread now starts for no run, with no bot credentials.
+      expect(yield* ProjectBotRegistry.botStartRefusal(registry, threadId, projectA, false)).toBe(
+        "The bot runs only the mentions it was woken by.",
+      );
+      expect(yield* Queue.size(threads.launched)).toBe(0);
+      yield* Deferred.succeed(release, undefined);
+    }).pipe(Effect.provide(layerWith(heldSettle(settled, release))));
+  });
+
+  it.effect("an archived bot interrupts a settled run's thread while its turn still runs", () =>
+    Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const threads = yield* Threads;
+      const bot = yield* bots.create(owner, botInput());
+      yield* mention({ kind: "owner" }, post("x1", bot.botId));
+      const threadId = (yield* Queue.take(threads.launched)).threadId!;
+      yield* Deferred.succeed(endOf(threads, threadId), "completed");
+      yield* once(projectA, (snapshot) => snapshot.runs[0]?.status === "completed");
+      // The thread's shell still runs a turn, though the run's row no longer says running.
+      threads.activeRuns.add(threadId);
+
+      yield* bots.setStatus(owner, { projectId: projectA, botId: bot.botId, status: "archived" });
+      expect(threads.interrupted).toEqual([threadId]);
     }).pipe(Effect.provide(layer)),
   );
 

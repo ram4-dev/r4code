@@ -1,6 +1,9 @@
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Scope from "effect/Scope";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import { beforeEach, expect, vi } from "vite-plus/test";
@@ -40,7 +43,7 @@ import type * as Electron from "electron";
 
 type ElectronWindowOverrides = Pick<
   Partial<ElectronWindow.ElectronWindow["Service"]>,
-  "create" | "sendAll" | "main"
+  "create" | "sendAll" | "main" | "clearMain"
 >;
 
 const makePanel = (loadURL: () => Promise<void> = () => Promise.resolve()) => ({
@@ -161,16 +164,29 @@ it.effect("hides the panel when the main window is destroyed while loadURL is pe
     resolveLoadStarted();
     return pendingLoad;
   });
-  let mainDestroyed = false;
+  const closedListeners: Array<() => void> = [];
+  let currentMain: Option.Option<Electron.BrowserWindow> = Option.none();
   const main = {
-    isDestroyed: vi.fn(() => mainDestroyed),
-    once: vi.fn(),
+    isDestroyed: vi.fn(() => Option.isNone(currentMain)),
+    once: vi.fn((event: string, listener: () => void) => {
+      if (event === "closed") closedListeners.push(listener);
+    }),
   };
+  currentMain = Option.some(main as unknown as Electron.BrowserWindow);
+  const clearMain = vi.fn((_window: Option.Option<Electron.BrowserWindow>) =>
+    Effect.sync(() => {
+      currentMain = Option.none();
+    }),
+  );
+  const closeMain = Effect.gen(function* () {
+    for (const listener of closedListeners) listener();
+    yield* clearMain(Option.some(main as unknown as Electron.BrowserWindow));
+  });
   return Effect.gen(function* () {
     const notch = yield* DesktopNotch.DesktopNotch;
     const fiber = yield* notch.showPanel(true).pipe(Effect.forkChild({ startImmediately: true }));
     yield* Effect.promise(() => loadStarted);
-    mainDestroyed = true;
+    yield* closeMain;
     resolveLoad();
     yield* Fiber.join(fiber);
     expect(panel.hide).toHaveBeenCalledTimes(1);
@@ -179,7 +195,8 @@ it.effect("hides the panel when the main window is destroyed while loadURL is pe
     Effect.provide(
       layerTest({
         create: vi.fn(() => Effect.succeed(panel as unknown as Electron.BrowserWindow)),
-        main: Effect.sync(() => Option.some(main as unknown as Electron.BrowserWindow)),
+        main: Effect.sync(() => currentMain),
+        clearMain,
       }),
     ),
   );
@@ -197,4 +214,23 @@ it.effect("retries an unknown lock state until the system answers", () => {
     expect(yield* notch.locked).toBe(false);
     expect(sendAll).toHaveBeenCalledWith(NOTCH_LOCK_CHANGED_CHANNEL, false);
   }).pipe(Effect.provide(layerTest({ sendAll })));
+});
+
+it.effect("stops retrying the lock when the layer scope closes", () => {
+  native.getSystemIdleState.mockReturnValue("unknown");
+  return Effect.gen(function* () {
+    const scope = yield* Scope.make();
+    const context = yield* Layer.buildWithScope(layerTest(), scope);
+    const notch = Context.get(context, DesktopNotch.DesktopNotch);
+    expect(yield* notch.locked).toBeNull();
+    expect(native.getSystemIdleState).toHaveBeenCalledTimes(1);
+    yield* TestClock.adjust("1 second");
+    yield* Effect.yieldNow;
+    expect(native.getSystemIdleState).toHaveBeenCalledTimes(2);
+    yield* Scope.close(scope, Exit.void);
+    yield* Effect.yieldNow;
+    yield* TestClock.adjust("2 seconds");
+    yield* Effect.yieldNow;
+    expect(native.getSystemIdleState).toHaveBeenCalledTimes(2);
+  });
 });

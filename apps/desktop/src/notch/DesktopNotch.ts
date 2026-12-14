@@ -59,7 +59,10 @@ export const make = Effect.gen(function* () {
   // live when it closes.
   const watchMainWindow = Effect.fn("desktop.notch.watchMainWindow")(function* () {
     const mainWindow = yield* electronWindow.main;
-    if (Option.isNone(mainWindow)) return true;
+    if (Option.isNone(mainWindow)) {
+      livePanel()?.hide();
+      return false;
+    }
     const main = mainWindow.value;
     if (main.isDestroyed()) {
       livePanel()?.hide();
@@ -175,6 +178,13 @@ export const make = Effect.gen(function* () {
       }),
     );
   };
+  yield* Effect.addFinalizer(() =>
+    Effect.suspend(() => {
+      const fiber = lockRetryFiber;
+      lockRetryFiber = undefined;
+      return fiber === undefined ? Effect.void : Fiber.interrupt(fiber);
+    }),
+  );
   const onLocked = () => broadcast(true);
   const onUnlocked = () => broadcast(false);
   // powerMonitor exists only after `ready`; subscribing late keeps startup unblocked.

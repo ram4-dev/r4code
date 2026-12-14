@@ -731,24 +731,35 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   const inEngine = <A, E, R>(
     use: (service: Workflows.Workflows["Service"]) => Effect.Effect<A, E, R>,
   ) =>
-    Effect.uninterruptibleMask((restore) =>
-      Effect.gen(function* () {
-        // Waiting for the turn is the caller's to cancel. Once it has the turn, taking the place
-        // inside the engine and giving the turn back happen together: a reload that takes the
-        // lock sees the count it has to wait for, and an interruption cannot lose the count.
-        yield* restore(lock.take(1));
-        const service = yield* current;
-        calls += 1;
-        yield* lock.release(1);
-        return yield* Effect.ensuring(
-          restore(use(service)),
-          Effect.sync(() => {
-            calls -= 1;
-            if (calls === 0 && idle !== undefined) Deferred.doneUnsafe(idle, Exit.void);
-          }),
-        );
-      }),
-    );
+    Effect.uninterruptibleMask((restore) => {
+      let entered = false;
+      const leave = Effect.sync(() => {
+        if (!entered) return;
+        entered = false;
+        calls -= 1;
+        if (calls === 0 && idle !== undefined) Deferred.doneUnsafe(idle, Exit.void);
+      });
+      return Effect.gen(function* () {
+        // The turn is taken with `withPermits`, which gives it back in the same step as it claims
+        // it: an interruption can never leave the lock held. Reading the engine and counting the
+        // call happen inside it without interruption; a caller cut off before the call is set up
+        // is counted back off by `onExit`.
+        const service = yield* restore(
+          lock.withPermits(1)(
+            Effect.uninterruptible(
+              Effect.flatMap(current, (service) =>
+                Effect.sync(() => {
+                  calls += 1;
+                  entered = true;
+                  return service;
+                }),
+              ),
+            ),
+          ),
+        ).pipe(Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : leave)));
+        return yield* Effect.ensuring(restore(use(service)), leave);
+      });
+    });
   // A watcher outlives the engine it began on: each reload hands it the next one's stream.
   const followed = <A>(pick: (service: Workflows.Workflows["Service"]) => Stream.Stream<A>) =>
     SubscriptionRef.changes(state).pipe(

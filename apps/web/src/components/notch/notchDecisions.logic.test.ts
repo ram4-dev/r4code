@@ -1,5 +1,5 @@
 import { EnvironmentId, ThreadId, type WorkflowQuestion } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import {
   notchAnswerBlocked,
@@ -12,6 +12,8 @@ import {
   notchDecisionTitle,
   notchDecisionsFingerprint,
   notchNextDecision,
+  notchNotificationContent,
+  notchTimestampMs,
   visibleNotchDecisions,
 } from "./notchDecisions.logic";
 
@@ -279,5 +281,67 @@ describe("notch decisions fingerprint", () => {
   it("changes when a title changes", () => {
     const retitled = [{ ...decisions[0]!, title: "Something else" }, ...decisions.slice(1)];
     expect(notchDecisionsFingerprint(retitled)).not.toBe(notchDecisionsFingerprint(decisions));
+  });
+});
+
+describe("notch timestamps across time zones", () => {
+  const originalTimeZone = process.env.TZ;
+  afterEach(() => {
+    process.env.TZ = originalTimeZone;
+  });
+
+  /** The minute clock must read as UTC whatever zone the host is in. */
+  const readsMinuteClockAsUtc = () => {
+    const askedAtValue = "2026-12-13T23:59:00.000Z";
+    const now = notchTimestampMs("2026-12-14T00:00");
+    expect(now).toBe(Date.parse("2026-12-14T00:00:00.000Z"));
+    const decisions = visible([workflowSource("run-1", askedAtValue)], now ?? 0, 30);
+    expect(keys(decisions)).toHaveLength(1);
+    const old = visible([workflowSource("run-2", "2026-12-13T22:59:00.000Z")], now ?? 0, 30);
+    expect(keys(old)).toHaveLength(0);
+  };
+
+  it("reads the minute clock as UTC in UTC", () => {
+    process.env.TZ = "UTC";
+    readsMinuteClockAsUtc();
+  });
+
+  it("reads the minute clock as UTC in America/Buenos_Aires", () => {
+    process.env.TZ = "America/Buenos_Aires";
+    readsMinuteClockAsUtc();
+  });
+
+  it("reads the minute clock as UTC in Asia/Tokyo", () => {
+    process.env.TZ = "Asia/Tokyo";
+    readsMinuteClockAsUtc();
+  });
+
+  it("reads a zoneless askedAt as UTC and a zoned one as written", () => {
+    expect(notchTimestampMs("2026-12-14T00:00")).toBe(Date.parse("2026-12-14T00:00:00.000Z"));
+    expect(notchTimestampMs("2026-12-13T21:00:00-03:00")).toBe(
+      Date.parse("2026-12-14T00:00:00.000Z"),
+    );
+    expect(notchTimestampMs("2026-12-14 00:00:00")).toBe(Date.parse("2026-12-14T00:00:00.000Z"));
+    expect(notchTimestampMs("not a date")).toBeNull();
+  });
+});
+
+describe("notch notification content", () => {
+  it("shows the decision only when the lock is known to be off", () => {
+    const target = visible([workflowSource("run-1", askedAt(720))], NOW, 60)[0]!;
+    expect(
+      notchNotificationContent(target, { locked: false, neutralTitle: "Decision needed" }),
+    ).toEqual({
+      title: target.title,
+      body: "Decision needed",
+      opensThread: true,
+    });
+    expect(
+      notchNotificationContent(target, { locked: true, neutralTitle: "Decision needed" }),
+    ).toEqual({
+      title: "Decision needed",
+      body: null,
+      opensThread: false,
+    });
   });
 });

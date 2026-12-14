@@ -8,20 +8,23 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
-  NOTCH_CHANNEL_NAME,
+  notchChannelName,
   type NotchChannelMessage,
   type NotchInteraction,
   type NotchView,
 } from "./notchChannel";
 import {
   notchAnswerBlocked,
-  notchDecisionTitle,
+  notchNotificationContent,
   type NotchAnswerBlock,
   type NotchDecision,
   type NotchDecisionChoice,
 } from "./notchDecisions.logic";
-import { notchInteractionTarget, notchView } from "./notchView.logic";
+import { notchExpansionAfterDecisions, notchExpansionAfterSettings } from "./notchExpansion.logic";
+import { nextNotchKey, notchInteractionTarget, notchView } from "./notchView.logic";
 import { useNotchDecisions } from "./useNotchDecisions";
+
+type NotchAnswerInteraction = Extract<NotchInteraction, { type: "answer" }>;
 
 const failureText = (result: {
   readonly cause: Parameters<typeof squashAtomCommandFailure>[0]["cause"];
@@ -59,11 +62,15 @@ export function NotchDecisionCoordinator() {
   const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
   const [picked, setPicked] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(!settings.silent);
+  const [silentState, setSilentState] = useState(settings.silent);
   const [pending, setPending] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [locked, setLocked] = useState(false);
+  const [locked, setLocked] = useState<boolean | null>(null);
+  // Any lock state but a confirmed "not locked" hides the decision's text and actions.
+  const screenLocked = locked !== false;
   const [menuBarHeight, setMenuBarHeight] = useState<number | null>(null);
   const [contentHeight, setContentHeight] = useState(0);
+  const [channelToken, setChannelToken] = useState<string | null>(null);
 
   const open = decisions.filter((decision) => !answered.has(decision.key));
   const current = open.find((decision) => decision.key === picked) ?? open[0] ?? null;
@@ -72,7 +79,16 @@ export function NotchDecisionCoordinator() {
   const [seenOpenKeys, setSeenOpenKeys] = useState(openKeys);
   if (openKeys !== seenOpenKeys) {
     setSeenOpenKeys(openKeys);
-    if (!settings.silent) setExpanded(true);
+    setExpanded(notchExpansionAfterDecisions({ silent: settings.silent, count: open.length }));
+  }
+
+  if (silentState !== settings.silent) {
+    setSilentState(settings.silent);
+    setExpanded(
+      (current) =>
+        notchExpansionAfterSettings({ silent: silentState, expanded: current }, settings.silent)
+          .expanded,
+    );
   }
 
   const currentKey = current?.key ?? null;
@@ -85,7 +101,7 @@ export function NotchDecisionCoordinator() {
   const view = notchView({
     decisions: open,
     current,
-    locked,
+    locked: screenLocked,
     expanded,
     pending,
     problem,
@@ -95,6 +111,7 @@ export function NotchDecisionCoordinator() {
   const channel = useRef<BroadcastChannel | null>(null);
   const latestView = useRef<NotchView | null>(null);
   const announced = useRef(new Set<string>());
+  const notified = useRef(new Map<string, Notification>());
 
   const blockageText = (block: NotchAnswerBlock): string => {
     switch (block) {
@@ -111,10 +128,29 @@ export function NotchDecisionCoordinator() {
     }
   };
 
+  // The lock the main process holds now, not the one this window last drew: the screen can lock
+  // between drawing a question and answering it.
+  const refuseWhileLocked = async (): Promise<boolean> => {
+    // A lock the host cannot report is treated as locked: only a confirmed "not locked" may answer.
+    const lockedNow = (await window.desktopBridge?.getNotchLocked().catch(() => true)) === true;
+    if (!lockedNow) {
+      setLocked(false);
+      return false;
+    }
+    setLocked(true);
+    setProblem(blockageText("locked"));
+    return true;
+  };
+
   const submit = async (decision: NotchDecision, choice: NotchDecisionChoice, reason: string) => {
     if (decision.answer === null) return;
     setProblem(null);
     setPending(choice.value);
+    // A choice picked before the screen locked must not leave after it.
+    if (await refuseWhileLocked()) {
+      setPending(null);
+      return;
+    }
     const result = await answer({
       environmentId: decision.environmentId,
       input: {
@@ -135,6 +171,39 @@ export function NotchDecisionCoordinator() {
     setProblem(null);
   };
 
+  const answerFromPanel = async (interaction: NotchAnswerInteraction) => {
+    // The panel may still show a question the screen locked after it drew.
+    if (await refuseWhileLocked()) return;
+    // The key, not the drawn decision: a new decision may have arrived since the panel drew.
+    const target = notchInteractionTarget(open, interaction);
+    if (target === null || target.answer === null || pending !== null) return;
+    const choice = target.answer.choices.find(
+      (candidate) => candidate.value === interaction.choice,
+    );
+    if (choice === undefined) return;
+    const reason = interaction.reason.trim();
+    if (choice.requireReason && reason === "") {
+      setProblem(gt`This choice needs a reason.`);
+      return;
+    }
+    const block = notchAnswerBlocked({
+      decision: target,
+      now: Date.now(),
+      expiryMinutes: settings.expiryMinutes,
+      locked: screenLocked,
+      canAnswer:
+        appAtomRegistry.get(
+          serverEnvironment.answerWorkflowQuestion.permissionAtom(target.environmentId),
+        ) === true,
+      openKeys: new Set(open.map((decision) => decision.key)),
+    });
+    if (block !== null) {
+      setProblem(blockageText(block));
+      return;
+    }
+    void submit(target, choice, reason);
+  };
+
   const interact = (interaction: NotchInteraction) => {
     switch (interaction.type) {
       case "expand":
@@ -153,35 +222,12 @@ export function NotchDecisionCoordinator() {
         });
         return;
       }
+      case "next":
+        setPicked(nextNotchKey(open, current?.key ?? null));
+        return;
       case "answer": {
-        // The key, not the drawn decision: a new decision may have arrived since the panel drew.
-        const target = notchInteractionTarget(open, interaction);
-        if (target === null || target.answer === null || pending !== null) return;
-        const choice = target.answer.choices.find(
-          (candidate) => candidate.value === interaction.choice,
-        );
-        if (choice === undefined) return;
-        const reason = interaction.reason.trim();
-        if (choice.requireReason && reason === "") {
-          setProblem(gt`This choice needs a reason.`);
-          return;
-        }
-        const block = notchAnswerBlocked({
-          decision: target,
-          now: Date.now(),
-          expiryMinutes: settings.expiryMinutes,
-          locked,
-          canAnswer:
-            appAtomRegistry.get(
-              serverEnvironment.answerWorkflowQuestion.permissionAtom(target.environmentId),
-            ) === true,
-          openKeys: new Set(open.map((decision) => decision.key)),
-        });
-        if (block !== null) {
-          setProblem(blockageText(block));
-          return;
-        }
-        void submit(target, choice, reason);
+        // Answering has to ask the main process for the lock first, so it cannot be synchronous.
+        void answerFromPanel(interaction);
         return;
       }
     }
@@ -210,19 +256,25 @@ export function NotchDecisionCoordinator() {
     }
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the notch window is another renderer of this app, reachable only through a channel
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the notch window is another renderer of this app, reachable only through the channel the host names
   useEffect(() => {
-    if (typeof BroadcastChannel === "undefined") return;
-    const broadcast = new BroadcastChannel(NOTCH_CHANNEL_NAME);
+    if (channelToken === null || typeof BroadcastChannel === "undefined") return;
+    const broadcast = new BroadcastChannel(notchChannelName(channelToken));
     channel.current = broadcast;
     broadcast.onmessage = (event: MessageEvent<NotchChannelMessage>) => {
       onChannelMessage(event.data);
     };
+    // The panel may have announced itself before this channel opened; the latest view is the answer.
+    const latest = latestView.current;
+    if (latest !== null) {
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin -- BroadcastChannel takes no target origin
+      broadcast.postMessage({ type: "view", view: latest } satisfies NotchChannelMessage);
+    }
     return () => {
       channel.current = null;
       broadcast.close();
     };
-  }, []);
+  }, [channelToken]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the notch window learns a new view only when the main window sends one
   useEffect(() => {
@@ -234,9 +286,12 @@ export function NotchDecisionCoordinator() {
   useEffect(() => {
     if (!bridge) return;
     let live = true;
-    void bridge.getNotchLocked().then((value) => {
-      if (live) setLocked(value);
-    });
+    void bridge
+      .getNotchLocked()
+      .then((value) => {
+        if (live) setLocked(value);
+      })
+      .catch(() => undefined);
     const stop = bridge.onNotchLockChange(setLocked);
     return () => {
       live = false;
@@ -260,7 +315,16 @@ export function NotchDecisionCoordinator() {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the notch window is a separate desktop surface that only the main process can create and show
   useEffect(() => {
-    void bridge?.showNotchPanel(wantsPanel);
+    let live = true;
+    void bridge
+      ?.showNotchPanel(wantsPanel)
+      .then((token) => {
+        if (live) setChannelToken(token ?? null);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
   }, [bridge, wantsPanel]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the desktop host owns the notch window's size, which only the panel can measure
@@ -281,18 +345,22 @@ export function NotchDecisionCoordinator() {
       if (announced.current.has(decision.key)) continue;
       announced.current.add(decision.key);
       try {
-        const notification = new Notification(
-          notchDecisionTitle(decision, false) ?? decision.title,
-          {
-            body: gt`Decision needed`,
-            tag: decision.key,
-            silent: settings.silent,
-          },
-        );
+        const content = notchNotificationContent(decision, {
+          locked: screenLocked,
+          neutralTitle: gt`Decision needed`,
+        });
+        const notification = new Notification(content.title, {
+          ...(content.body === null ? {} : { body: content.body }),
+          tag: decision.key,
+          silent: settings.silent,
+        });
+        notified.current.set(decision.key, notification);
+        notification.addEventListener("close", () => notified.current.delete(decision.key));
         notification.addEventListener("click", () => {
           notification.close();
           window.focus();
           void window.desktopBridge?.revealWindow().catch(() => undefined);
+          if (!content.opensThread) return;
           if (decision.threadId === null) {
             void router.navigate({ to: "/workflows" });
             return;
@@ -306,7 +374,15 @@ export function NotchDecisionCoordinator() {
         // Some platforms expose Notification but reject desktop presentation.
       }
     }
-  }, [bridge, decisions, gt, router, settings]);
+  }, [bridge, decisions, gt, router, screenLocked, settings]);
+
+  // The lock hides what the notification center already shows: a sensitive title cannot stay.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes notifications the system notification center holds outside React
+  useEffect(() => {
+    if (!screenLocked) return;
+    for (const notification of notified.current.values()) notification.close();
+    notified.current.clear();
+  }, [screenLocked]);
 
   return null;
 }

@@ -26,10 +26,19 @@ export interface NotchDecision extends NotchDecisionSource {
   readonly key: string;
 }
 
-const askedAtTime = (askedAt: string): number | null => {
-  const time = Date.parse(askedAt);
+/**
+ * Epoch ms for a decision timestamp. The renderer's minute clock produces `YYYY-MM-DDTHH:mm`
+ * with no zone, and a decision's `askedAt` is UTC; reading the former as local time would shift
+ * every decision by the host's UTC offset, so a zoneless value is read as UTC.
+ */
+export function notchTimestampMs(value: string): number | null {
+  const normalized = value.includes("T") ? value : value.replace(" ", "T");
+  const zoned = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalized);
+  const time = Date.parse(zoned ? normalized : `${normalized}Z`);
   return Number.isNaN(time) ? null : time;
-};
+}
+
+const askedAtTime = (askedAt: string): number | null => notchTimestampMs(askedAt);
 
 /** Everything a workflow question contributes to a decision, or null when it could not be read. */
 export function notchDecisionSourceFromQuestion(
@@ -148,6 +157,26 @@ export function notchAnswerBlocked(input: {
  */
 export function notchDecisionTitle(decision: NotchDecision, locked: boolean): string | null {
   return locked ? null : decision.title;
+}
+
+export interface NotchNotificationContent {
+  readonly title: string;
+  readonly body: string | null;
+  /** Whether a click may open the decision's thread; false while the lock hides which decision it is. */
+  readonly opensThread: boolean;
+}
+
+/**
+ * What the system notification center may show. While the screen is locked, or its state is not
+ * confirmed to be off, only the neutral title leaves this process: no decision text, and a click
+ * may not open a thread either.
+ */
+export function notchNotificationContent(
+  decision: NotchDecision,
+  options: { readonly locked: boolean; readonly neutralTitle: string },
+): NotchNotificationContent {
+  if (options.locked) return { title: options.neutralTitle, body: null, opensThread: false };
+  return { title: decision.title, body: options.neutralTitle, opensThread: true };
 }
 
 /** The decision after `key`, or the first one; null when none is left. */

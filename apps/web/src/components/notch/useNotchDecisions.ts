@@ -11,6 +11,7 @@ import { workflowInboxThreadRows } from "../workflows/workflowInbox.logic";
 import {
   notchDecisionSourceFromQuestion,
   notchDecisionSourceFromThread,
+  notchTimestampMs,
   visibleNotchDecisions,
   type NotchDecision,
   type NotchDecisionSource,
@@ -44,7 +45,8 @@ export function useNotchDecisions(): {
   );
   const shells = useQuietThreadShells();
   const nowMinute = useNowMinute();
-  const now = Date.parse(nowMinute);
+  // 0 keeps every decision visible when the minute clock cannot be read.
+  const now = notchTimestampMs(nowMinute) ?? 0;
 
   const questionSources = across.flatMap(({ environmentId, result }) =>
     result._tag !== "Success"

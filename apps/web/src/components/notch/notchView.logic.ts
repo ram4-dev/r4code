@@ -29,6 +29,7 @@ export function notchView(input: NotchViewInput): NotchView {
             total: decisions.length,
             choices: locked ? [] : (current.answer?.choices ?? []),
             canOpenThread: !locked && current.threadId !== null,
+            canNext: !locked && decisions.length > 1,
           },
     pending: input.pending,
     problem: input.problem,
@@ -36,15 +37,20 @@ export function notchView(input: NotchViewInput): NotchView {
   };
 }
 
-/** The next open decision after `key`; nothing at the end instead of wrapping around. */
+/**
+ * The next open decision after `key`: the first one when `key` is last or is not open at all, and
+ * null only when there is nothing open to advance to.
+ */
 export function nextNotchKey(
   decisions: ReadonlyArray<NotchDecision>,
   key: string | null,
 ): string | null {
-  if (key === null) return decisions[0]?.key ?? null;
+  const first = decisions[0]?.key ?? null;
+  if (first === null) return null;
+  if (key === null) return first;
   const at = decisions.findIndex((decision) => decision.key === key);
-  if (at === -1) return decisions[0]?.key ?? null;
-  return decisions[at + 1]?.key ?? null;
+  if (at === -1) return first;
+  return decisions[at + 1]?.key ?? first;
 }
 
 /** The decision an interaction applies to, when it applies to one. */
@@ -58,6 +64,7 @@ export function notchInteractionTarget(
       return decisions.find((decision) => decision.key === interaction.key) ?? null;
     case "expand":
     case "collapse":
+    case "next":
       return null;
   }
 }

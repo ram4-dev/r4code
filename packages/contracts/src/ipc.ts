@@ -1149,8 +1149,11 @@ export interface DesktopBridge {
   onNotificationBadgeClear: (listener: () => void) => () => void;
   /** Shows or hides the notch panel and tells it its height. macOS only. */
   setNotchPanel: (state: NotchPanelState) => Promise<void>;
-  /** Asks to show or hide the notch panel; the panel itself reports its height. */
-  showNotchPanel: (visible: boolean) => Promise<void>;
+  /**
+   * Asks to show or hide the notch panel and returns the private channel this app run's panel
+   * listens on, or null when hidden or unsupported.
+   */
+  showNotchPanel: (visible: boolean) => Promise<string | null>;
   /** Where the panel goes on the main screen, or null when this platform has no notch. */
   getNotchLayout: () => Promise<NotchLayout | null>;
   /** Whether the screen is locked; the renderer hides text and sensitive actions. */

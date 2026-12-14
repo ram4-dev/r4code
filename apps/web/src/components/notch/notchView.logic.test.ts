@@ -2,6 +2,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { NotchDecision } from "./notchDecisions.logic";
+import { notchAnswerBlocked } from "./notchDecisions.logic";
 import {
   nextNotchKey,
   notchInteractionTarget,
@@ -71,6 +72,7 @@ describe("notch view", () => {
         total: 2,
         choices: decisions[1]!.answer!.choices,
         canOpenThread: false,
+        canNext: true,
       },
       pending: null,
       problem: null,
@@ -91,11 +93,47 @@ describe("notch view", () => {
         total: 1,
         choices: [],
         canOpenThread: false,
+        canNext: false,
       },
       pending: null,
       problem: null,
       menuBarHeight: 24,
     });
+  });
+
+  it("hides the title and the choices while locked and refuses the answer", () => {
+    const current = decision("a", { threadId: ThreadId.make("thread-1") });
+    const expiryMinutes = 60;
+    const now = Date.parse(ASKED_AT);
+
+    const lockedView = notchView(input({ decisions: [current], locked: true }));
+    expect(lockedView.decision?.title).toBeNull();
+    expect(lockedView.decision?.choices).toEqual([]);
+    expect(lockedView.decision?.canOpenThread).toBe(false);
+    expect(
+      notchAnswerBlocked({
+        decision: current,
+        locked: true,
+        canAnswer: true,
+        openKeys: new Set([current.key]),
+        now,
+        expiryMinutes,
+      }),
+    ).toBe("locked");
+
+    const unlockedView = notchView(input({ decisions: [current], locked: false }));
+    expect(unlockedView.decision?.title).toBe("Ship a?");
+    expect(unlockedView.decision?.choices).toEqual(current.answer!.choices);
+    expect(
+      notchAnswerBlocked({
+        decision: current,
+        locked: false,
+        canAnswer: true,
+        openKeys: new Set([current.key]),
+        now,
+        expiryMinutes,
+      }),
+    ).toBeNull();
   });
 
   it("counts every open decision while showing one of them", () => {
@@ -136,10 +174,6 @@ describe("next notch key", () => {
     expect(nextNotchKey(decisions, "b")).toBe("c");
   });
 
-  it("stops at the last decision instead of wrapping around", () => {
-    expect(nextNotchKey(decisions, "c")).toBeNull();
-  });
-
   it("falls back to the first decision when the current one is gone", () => {
     expect(nextNotchKey(decisions, "thread:env-1:gone")).toBe("a");
   });
@@ -147,6 +181,21 @@ describe("next notch key", () => {
   it("has nowhere to go when nothing is open", () => {
     expect(nextNotchKey([], null)).toBeNull();
     expect(nextNotchKey([], "a")).toBeNull();
+  });
+
+  it("advances to the next open decision and wraps to the first", () => {
+    const decisions = [decision("a"), decision("b"), decision("c")];
+    expect(nextNotchKey(decisions, "a")).toBe("b");
+    expect(nextNotchKey(decisions, "c")).toBe("a");
+    expect(nextNotchKey(decisions, "missing")).toBe("a");
+    expect(nextNotchKey([], "a")).toBeNull();
+  });
+
+  it("offers the next decision only when there is another one and the screen is unlocked", () => {
+    const decisions = [decision("a"), decision("b")];
+    expect(notchView(input({ decisions })).decision?.canNext).toBe(true);
+    expect(notchView(input({ decisions: [decisions[0]!] })).decision?.canNext).toBe(false);
+    expect(notchView(input({ decisions, locked: true })).decision?.canNext).toBe(false);
   });
 });
 

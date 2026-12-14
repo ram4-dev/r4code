@@ -6,7 +6,8 @@ import { useEffect, useRef, useState } from "react";
 import { observeResize } from "../../lib/observeResize";
 import { Textarea } from "../ui/textarea";
 import {
-  NOTCH_CHANNEL_NAME,
+  notchChannelName,
+  notchChannelToken,
   type NotchChannelMessage,
   type NotchInteraction,
   type NotchView,
@@ -18,6 +19,8 @@ import {
  */
 export function NotchPanel() {
   const gt = useGT();
+  // The token comes from the URL the desktop host loaded this window with, so it never changes.
+  const token = useState(() => notchChannelToken(window.location.hash))[0];
   const [view, setView] = useState<NotchView | null>(null);
   const [reason, setReason] = useState("");
   const [missingReason, setMissingReason] = useState(false);
@@ -38,8 +41,8 @@ export function NotchPanel() {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the main window is another renderer that reaches this one only through a channel
   useEffect(() => {
-    if (typeof BroadcastChannel === "undefined") return;
-    const broadcast = new BroadcastChannel(NOTCH_CHANNEL_NAME);
+    if (token === null || typeof BroadcastChannel === "undefined") return;
+    const broadcast = new BroadcastChannel(notchChannelName(token));
     channel.current = broadcast;
     broadcast.onmessage = (event: MessageEvent<NotchChannelMessage>) => {
       if (event.data?.type === "view") setView(event.data.view);
@@ -51,7 +54,7 @@ export function NotchPanel() {
       channel.current = null;
       broadcast.close();
     };
-  }, []);
+  }, [token]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports the drawn height to the desktop host, which sizes the notch window to it
   useEffect(() => {
@@ -69,6 +72,7 @@ export function NotchPanel() {
     firstChoice.current?.focus();
   }, [expanded]);
 
+  if (token === null) return null;
   if (view === null) return null;
 
   const decision = view.decision;
@@ -86,7 +90,6 @@ export function NotchPanel() {
       role="region"
       aria-label={gt`Notch decisions`}
       className="fixed inset-x-0 top-0 flex flex-col items-center bg-transparent"
-      style={{ paddingTop: view.menuBarHeight ?? 0 }}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || !view.expanded) return;
         event.stopPropagation();
@@ -187,15 +190,26 @@ export function NotchPanel() {
                 {view.problem}
               </p>
             )}
-            {decision.canOpenThread ? (
-              <button
-                type="button"
-                onClick={() => post({ type: "open-thread", key: decision.key })}
-                className="ml-auto shrink-0 cursor-pointer text-xs font-medium text-white/70 transition-colors hover:text-white focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-inset focus-visible:outline-none"
-              >
-                <T>Open thread</T>
-              </button>
-            ) : null}
+            <div className="ml-auto flex shrink-0 items-center gap-2">
+              {decision.canNext ? (
+                <button
+                  type="button"
+                  onClick={() => post({ type: "next" })}
+                  className="cursor-pointer text-xs font-medium text-white/70 transition-colors hover:text-white focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-inset focus-visible:outline-none"
+                >
+                  <T>Next</T>
+                </button>
+              ) : null}
+              {decision.canOpenThread ? (
+                <button
+                  type="button"
+                  onClick={() => post({ type: "open-thread", key: decision.key })}
+                  className="shrink-0 cursor-pointer text-xs font-medium text-white/70 transition-colors hover:text-white focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-inset focus-visible:outline-none"
+                >
+                  <T>Open thread</T>
+                </button>
+              ) : null}
+            </div>
           </div>
         </div>
       ) : (

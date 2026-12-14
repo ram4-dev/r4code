@@ -227,7 +227,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           Layer.succeed(DesktopNotch.DesktopNotch, {
             supported: false,
             setPanel: () => Effect.void,
-            showPanel: () => Effect.void,
+            showPanel: () => Effect.succeed(null),
             layout: Effect.succeed(null),
             locked: Effect.succeed(false),
           }),

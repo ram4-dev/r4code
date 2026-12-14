@@ -1,8 +1,12 @@
+// @effect-diagnostics nodeBuiltinImport:off -- the channel only has to be unguessable within this app run, and the panel never receives it over the wire
+
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+
+import * as NodeCrypto from "node:crypto";
 
 import * as Electron from "electron";
 
@@ -24,7 +28,8 @@ export class DesktopNotch extends Context.Service<
     /** Whether this platform has a notch; everywhere but macOS every call is a no-op. */
     readonly supported: boolean;
     readonly setPanel: (state: NotchPanelState) => Effect.Effect<void>;
-    readonly showPanel: (visible: boolean) => Effect.Effect<void>;
+    /** Returns the channel the panel of this app run listens on, or null when it stays hidden. */
+    readonly showPanel: (visible: boolean) => Effect.Effect<string | null>;
     readonly layout: Effect.Effect<NotchLayout | null>;
     readonly locked: Effect.Effect<boolean>;
   }
@@ -37,6 +42,9 @@ export const make = Effect.gen(function* () {
   const electronWindow = yield* ElectronWindow.ElectronWindow;
   const supported = platform === "darwin";
   const lockedRef = yield* Ref.make(false);
+  // The only channel name this app run's main window and panel share, so another renderer of the
+  // same origin cannot subscribe to their views or post interactions of its own.
+  const channel = NodeCrypto.randomUUID();
   let panel: Electron.BrowserWindow | null = null;
 
   const livePanel = (): Electron.BrowserWindow | null =>
@@ -83,7 +91,9 @@ export const make = Effect.gen(function* () {
       if (panel === window) panel = null;
     });
     yield* Effect.promise(() =>
-      window.loadURL(`${getDesktopUrl(environment.isDevelopment)}#/notch`),
+      window.loadURL(
+        `${getDesktopUrl(environment.isDevelopment)}#/notch?channel=${encodeURIComponent(channel)}`,
+      ),
     ).pipe(
       Effect.catchCause((cause) => Effect.logWarning("Could not load the notch renderer", cause)),
     );
@@ -98,10 +108,11 @@ export const make = Effect.gen(function* () {
 
   if (supported) {
     const runSync = Effect.runSyncWith(yield* Effect.context());
+    // The main window is the one that decides and answers, so the lock has to reach every
+    // renderer, not only the panel.
     const broadcast = (locked: boolean) => {
       runSync(Ref.set(lockedRef, locked));
-      const window = livePanel();
-      if (window !== null) window.webContents.send(NOTCH_LOCK_CHANGED_CHANNEL, locked);
+      runSync(electronWindow.sendAll(NOTCH_LOCK_CHANGED_CHANNEL, locked));
     };
     const onLocked = () => broadcast(true);
     const onUnlocked = () => broadcast(false);
@@ -135,15 +146,17 @@ export const make = Effect.gen(function* () {
       window.showInactive();
     }),
     showPanel: Effect.fn("desktop.notch.showPanel")(function* (visible) {
-      if (!supported) return;
+      if (!supported) return null;
       const current = livePanel();
       if (!visible) {
         current?.hide();
-        return;
+        return null;
       }
       // The height belongs to the renderer's measurement, so opening only reveals the default.
       const window = current ?? (yield* openPanel(NOTCH_PANEL_DEFAULT_CONTENT_HEIGHT));
       window?.showInactive();
+      // Answered even when the panel failed to open: a later call reuses the same channel.
+      return channel;
     }),
     layout: Effect.sync(() => {
       if (!supported) return null;

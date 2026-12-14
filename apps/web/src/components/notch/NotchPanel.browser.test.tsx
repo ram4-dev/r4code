@@ -4,7 +4,7 @@ import "~/index.css";
 import { render } from "../../../test/render";
 import { NotchPanel } from "./NotchPanel";
 import {
-  NOTCH_CHANNEL_NAME,
+  notchChannelName,
   type NotchChannelMessage,
   type NotchDecisionView,
   type NotchView,
@@ -20,6 +20,7 @@ const decision = (overrides: Partial<NotchDecisionView> = {}): NotchDecisionView
     { value: "Hold", description: "Tell the agent why", requireReason: true },
   ],
   canOpenThread: true,
+  canNext: false,
   ...overrides,
 });
 
@@ -39,8 +40,8 @@ const view = (
 });
 
 /** The main window's side of the channel, as the panel's test driver. */
-function openChannel() {
-  const channel = new BroadcastChannel(NOTCH_CHANNEL_NAME);
+function openChannel(token: string) {
+  const channel = new BroadcastChannel(notchChannelName(token));
   const received: Array<NotchChannelMessage> = [];
   channel.onmessage = (event: MessageEvent<NotchChannelMessage>) => {
     received.push(event.data);
@@ -54,13 +55,24 @@ function openChannel() {
   };
 }
 
+/** Loads the panel the way the desktop host does: with its channel token in the window URL. */
+async function renderPanel(token: string) {
+  const url = window.location.href;
+  window.location.hash = `#/notch?channel=${token}`;
+  try {
+    // The panel only draws what it is sent; it links and navigates nowhere.
+    return await render(<NotchPanel />, { router: false });
+  } finally {
+    // The panel read the token when it mounted, so the window need not keep it.
+    window.history.replaceState(null, "", url);
+  }
+}
+
 describe("NotchPanel", () => {
   it("draws what the main window decided and reports interactions back", async () => {
-    await using screen = await render(<NotchPanel />, {
-      // The panel only draws what it is sent; it links and navigates nowhere.
-      router: false,
-    });
-    using link = openChannel();
+    const token = "panel-token";
+    await using screen = await renderPanel(token);
+    using link = openChannel(token);
 
     link.post({ type: "view", view: view() });
     const region = screen.getByRole("region", { name: "Notch decisions" });
@@ -82,12 +94,14 @@ describe("NotchPanel", () => {
       type: "view",
       view: view({
         locked: true,
-        decision: decision({ title: null, choices: [], canOpenThread: false }),
+        decision: decision({ title: null, choices: [], canOpenThread: false, canNext: false }),
       }),
     });
     await expect.element(screen.getByRole("status")).toMatchTextContent(/2Decisions hidden/);
     await expect.element(screen.getByText("Deploy to production?")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Ship" }).query()).toBeNull();
+    expect(screen.getByRole("button", { name: "Next" }).query()).toBeNull();
+    expect(screen.getByRole("button", { name: "Open thread" }).query()).toBeNull();
 
     // Collapsed, the pill asks the main window to expand, which only it decides.
     link.post({ type: "view", view: view({ expanded: false }) });
@@ -101,5 +115,58 @@ describe("NotchPanel", () => {
         interaction: { type: "expand" },
       }),
     );
+  });
+
+  it("asks the main window to advance to the next decision", async () => {
+    const token = "next-token";
+    await using screen = await renderPanel(token);
+    using link = openChannel(token);
+
+    link.post({
+      type: "view",
+      view: view({ decision: decision({ position: 1, total: 2, canNext: true }) }),
+    });
+    const next = screen.getByRole("button", { name: "Next" });
+    await expect.element(next).toBeVisible();
+    await next.click();
+    await vi.waitFor(() =>
+      expect(link.received).toContainEqual({
+        type: "interaction",
+        interaction: { type: "next" },
+      }),
+    );
+  });
+
+  it("reserves the menu bar once instead of padding the window and spacing it too", async () => {
+    const token = "menu-bar-token";
+    await using screen = await renderPanel(token);
+    using link = openChannel(token);
+
+    link.post({ type: "view", view: view({ menuBarHeight: 38 }) });
+    const region = screen.getByRole("region", { name: "Notch decisions" });
+    const title = region.getByText("Deploy to production?");
+    await expect.element(title).toBeVisible();
+
+    expect(getComputedStyle(region.element()).paddingTop).toBe("0px");
+    const offset =
+      title.element().getBoundingClientRect().top - region.element().getBoundingClientRect().top;
+    expect(offset).toBeGreaterThanOrEqual(38);
+  });
+
+  it("offers no next decision nor thread link while the screen is locked", async () => {
+    const token = "locked-token";
+    await using screen = await renderPanel(token);
+    using link = openChannel(token);
+
+    link.post({
+      type: "view",
+      view: view({
+        locked: true,
+        decision: decision({ title: null, choices: [], canOpenThread: false, canNext: false }),
+      }),
+    });
+    await expect.element(screen.getByRole("status")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Next" }).query()).toBeNull();
+    expect(screen.getByRole("button", { name: "Open thread" }).query()).toBeNull();
   });
 });

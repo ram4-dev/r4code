@@ -1,4 +1,13 @@
-export const NOTCH_CHANNEL_NAME = "t3code-notch";
+/** The channel only this app run's main window and its notch panel share. */
+export const notchChannelName = (token: string): string => `t3code-notch-${token}`;
+
+/** The panel's token, carried in the notch window's URL: `#/notch?channel=<token>`. */
+export function notchChannelToken(hash: string): string | null {
+  const query = hash.indexOf("?");
+  if (query === -1) return null;
+  const token = new URLSearchParams(hash.slice(query + 1)).get("channel");
+  return token === null || token === "" ? null : token;
+}
 
 export interface NotchChoiceView {
   readonly value: string;
@@ -15,6 +24,8 @@ export interface NotchDecisionView {
   readonly total: number;
   readonly choices: ReadonlyArray<NotchChoiceView>;
   readonly canOpenThread: boolean;
+  /** Whether another open decision is there to advance to. */
+  readonly canNext: boolean;
 }
 
 export interface NotchView {
@@ -38,7 +49,8 @@ export type NotchInteraction =
       readonly choice: string;
       readonly reason: string;
     }
-  | { readonly type: "open-thread"; readonly key: string };
+  | { readonly type: "open-thread"; readonly key: string }
+  | { readonly type: "next" };
 
 export type NotchChannelMessage =
   | { readonly type: "view"; readonly view: NotchView }

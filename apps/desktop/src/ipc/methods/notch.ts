@@ -19,10 +19,10 @@ export const setNotchPanel = DesktopIpc.makeIpcMethod({
 export const showNotchPanel = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.SHOW_NOTCH_PANEL_CHANNEL,
   payload: Schema.Boolean,
-  result: Schema.Void,
+  result: Schema.NullOr(Schema.String),
   handler: Effect.fn("desktop.ipc.notch.showPanel")(function* (visible) {
     const notch = yield* DesktopNotch.DesktopNotch;
-    yield* notch.showPanel(visible);
+    return yield* notch.showPanel(visible);
   }),
 });
 

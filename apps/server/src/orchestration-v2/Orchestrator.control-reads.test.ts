@@ -522,13 +522,16 @@ it.effect("a bot's live approval is answered once, and not after its run ended",
     // An accepted approval inside the open run resolves without starting a turn of its own.
     yield* seedApproval("approval");
     const acceptedId = CommandId.make("respond:bot-accept");
-    yield* orchestrator.dispatch({
-      type: "runtime-request.respond",
-      commandId: acceptedId,
-      threadId,
-      requestId: RuntimeRequestId.make("approval"),
-      decision: "accept",
-    });
+    yield* orchestrator.dispatch(
+      {
+        type: "runtime-request.respond",
+        commandId: acceptedId,
+        threadId,
+        requestId: RuntimeRequestId.make("approval"),
+        decision: "accept",
+      },
+      { ownerAnswer: true },
+    );
     const accepted = yield* projections.getThreadProjection(threadId);
     assert.equal(
       accepted.runtimeRequests.find((request) => request.id === "approval")?.status,
@@ -545,14 +548,17 @@ it.effect("a bot's live approval is answered once, and not after its run ended",
     yield* seedApproval("feedback");
     const feedback = "Run it in a safer manner.";
     const feedbackId = CommandId.make("respond:bot-feedback");
-    yield* orchestrator.dispatch({
-      type: "runtime-request.respond",
-      commandId: feedbackId,
-      threadId,
-      requestId: RuntimeRequestId.make("feedback"),
-      decision: "decline",
-      feedback,
-    });
+    yield* orchestrator.dispatch(
+      {
+        type: "runtime-request.respond",
+        commandId: feedbackId,
+        threadId,
+        requestId: RuntimeRequestId.make("feedback"),
+        decision: "decline",
+        feedback,
+      },
+      { ownerAnswer: true },
+    );
     const replied = yield* projections.getThreadProjection(threadId);
     assert.equal(replied.runs.length, 0);
     assert.equal(replied.messages.length, 1);
@@ -593,6 +599,27 @@ it.effect("a bot's live approval is answered once, and not after its run ended",
     });
     assert.equal(afterOtherMemberHistory.items.length, history.items.length);
 
+    // A command that names no actor at all is refused too: the owner is never assumed.
+    yield* seedApproval("no-actor");
+    const noActorId = CommandId.make("respond:bot-no-actor");
+    const noActor = yield* orchestrator
+      .dispatch({
+        type: "runtime-request.respond",
+        commandId: noActorId,
+        threadId,
+        requestId: RuntimeRequestId.make("no-actor"),
+        decision: "accept",
+      })
+      .pipe(Effect.flip);
+    assert.equal(noActor.cause, BOT_ANSWER_OTHER_MEMBER);
+    const afterNoActor = yield* projections.getThreadProjection(threadId);
+    assert.equal(
+      afterNoActor.runtimeRequests.find((request) => request.id === "no-actor")?.status,
+      "pending",
+    );
+    assert.equal(afterNoActor.messages.length, 1);
+    assert.deepEqual(yield* outbox.listByCommandId(noActorId), []);
+
     // The member the run acts for answers it, as does the owner who needed no member.
     yield* seedApproval("acting-member");
     const memberId = CommandId.make("respond:bot-acting-member");
@@ -616,13 +643,16 @@ it.effect("a bot's live approval is answered once, and not after its run ended",
 
     yield* seedApproval("owner");
     const ownerId = CommandId.make("respond:bot-owner");
-    yield* orchestrator.dispatch({
-      type: "runtime-request.respond",
-      commandId: ownerId,
-      threadId,
-      requestId: RuntimeRequestId.make("owner"),
-      decision: "accept",
-    });
+    yield* orchestrator.dispatch(
+      {
+        type: "runtime-request.respond",
+        commandId: ownerId,
+        threadId,
+        requestId: RuntimeRequestId.make("owner"),
+        decision: "accept",
+      },
+      { ownerAnswer: true },
+    );
     assert.equal(
       (yield* projections.getThreadProjection(threadId)).runtimeRequests.find(
         (request) => request.id === "owner",
@@ -639,13 +669,16 @@ it.effect("a bot's live approval is answered once, and not after its run ended",
     yield* seedApproval("ended");
     const endedId = CommandId.make("respond:bot-ended");
     const ended = yield* orchestrator
-      .dispatch({
-        type: "runtime-request.respond",
-        commandId: endedId,
-        threadId,
-        requestId: RuntimeRequestId.make("ended"),
-        decision: "accept",
-      })
+      .dispatch(
+        {
+          type: "runtime-request.respond",
+          commandId: endedId,
+          threadId,
+          requestId: RuntimeRequestId.make("ended"),
+          decision: "accept",
+        },
+        { ownerAnswer: true },
+      )
       .pipe(Effect.flip);
     assert.equal(ended.cause, BOT_ANSWER_RUN_ENDED);
     const afterEnd = yield* projections.getThreadProjection(threadId);

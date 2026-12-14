@@ -3047,6 +3047,7 @@ const botThreadMessage = (threadId: ThreadId, extra: Record<string, unknown> = {
 const makeBotThreadCommandClient = Effect.fn("test.makeBotThreadCommandClient")(function* (
   dispatched: Array<OrchestrationV2Command>,
   memberAccess?: ProjectMemberRpc.MemberAccess,
+  dispatchOptions: Array<Orchestrator.OrchestratorV2DispatchOptions | undefined> = [],
 ) {
   const scopes = [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
   const group = WsRpcGroup.omit(
@@ -3078,9 +3079,10 @@ const makeBotThreadCommandClient = Effect.fn("test.makeBotThreadCommandClient")(
       isBotThread: (threadId) => Effect.succeed(threadId === botRunThreadId),
     }),
     Layer.mock(ThreadManagement.ThreadManagementService)({
-      dispatch: (command) =>
+      dispatch: (command, options) =>
         Effect.sync(() => {
           dispatched.push(command as OrchestrationV2Command);
+          dispatchOptions.push(options);
           return { sequence: 1, storedEvents: [] } as never;
         }),
     }),
@@ -3256,7 +3258,8 @@ it.effect.each([
 
     // The owner may answer any run, and the session names no member.
     const ownerDispatched: Array<OrchestrationV2Command> = [];
-    const owner = yield* makeBotThreadCommandClient(ownerDispatched);
+    const ownerOptions: Array<Orchestrator.OrchestratorV2DispatchOptions | undefined> = [];
+    const owner = yield* makeBotThreadCommandClient(ownerDispatched, undefined, ownerOptions);
     const accepted = yield* owner[dispatch](
       command(botRunThreadId, CommandId.make("command:bot-answer-owner")),
     );
@@ -3266,10 +3269,17 @@ it.effect.each([
       ["runtime-request.respond"],
     );
     assert.equal("requestedByMemberId" in (ownerDispatched[0] as object), false);
+    // Only the owner's own session says so, and it says so out of band.
+    assert.deepEqual(ownerOptions, [{ ownerAnswer: true }]);
 
     // The member the run acts for may answer, and the server stamps her over any claim.
     const anaDispatched: Array<OrchestrationV2Command> = [];
-    const ana = yield* makeBotThreadCommandClient(anaDispatched, memberSession("member:ana"));
+    const anaOptions: Array<Orchestrator.OrchestratorV2DispatchOptions | undefined> = [];
+    const ana = yield* makeBotThreadCommandClient(
+      anaDispatched,
+      memberSession("member:ana"),
+      anaOptions,
+    );
     yield* ana[dispatch]({
       ...command(botRunThreadId, CommandId.make("command:bot-answer-ana")),
       requestedByMemberId: "member:beto",
@@ -3282,6 +3292,8 @@ it.effect.each([
       stamped.type === "runtime-request.respond" ? stamped.requestedByMemberId : undefined,
       "member:ana",
     );
+    // A member session claims no owner answer.
+    assert.deepEqual(anaOptions, [undefined]);
 
     // Another editor's answer is refused before intake, so no turn reaches the provider.
     const betoDispatched: Array<OrchestrationV2Command> = [];

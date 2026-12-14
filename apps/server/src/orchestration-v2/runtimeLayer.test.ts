@@ -2786,7 +2786,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         requestId,
         answers: { color: "Blue", sizes: [], note: "" },
       };
-      yield* orchestrator.dispatch(answer);
+      yield* orchestrator.dispatch(answer, { ownerAnswer: true });
       const answered = yield* orchestrator.getThreadProjection(threadId);
       assert.equal(
         answered.runtimeRequests.find((request) => request.id === requestId)?.status,
@@ -2840,13 +2840,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       const ended = yield* seedPendingQuestion(endedThreadId, null, { type: "message" });
       const endedCommandId = CommandId.make("runtime-bot-question-ended-answer");
       const refused = yield* orchestrator
-        .dispatch({
-          type: "runtime-request.respond",
-          commandId: endedCommandId,
-          threadId: endedThreadId,
-          requestId: ended.requestId,
-          answers: { color: "Blue", sizes: [], note: "" },
-        })
+        .dispatch(
+          {
+            type: "runtime-request.respond",
+            commandId: endedCommandId,
+            threadId: endedThreadId,
+            requestId: ended.requestId,
+            answers: { color: "Blue", sizes: [], note: "" },
+          },
+          { ownerAnswer: true },
+        )
         .pipe(Effect.flip);
       assert.equal(refused.cause, BOT_ANSWER_RUN_ENDED);
       const afterEnd = yield* orchestrator.getThreadProjection(endedThreadId);
@@ -2871,6 +2874,250 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
                 Effect.succeed(
                   id === threadId || id === endedThreadId || id === otherMemberThreadId,
                 ),
+              openRunTurn: (id) =>
+                Ref.get(openTurn).pipe(
+                  Effect.map((all) =>
+                    Option.fromNullishOr(all.get(id)?.admitted.values().next().value),
+                  ),
+                ),
+              openRunAnswerer: (id) =>
+                Ref.get(openTurn).pipe(
+                  Effect.map((all) => {
+                    const window = all.get(id);
+                    return window === undefined
+                      ? Option.none()
+                      : Option.some({ requestedByMemberId: window.requestedByMemberId });
+                  }),
+                ),
+              admitAnswerTurn: (id, messageId) =>
+                Ref.update(openTurn, (all) => {
+                  const window = all.get(id);
+                  return window === undefined
+                    ? all
+                    : new Map(all).set(id, {
+                        ...window,
+                        admitted: new Set(window.admitted).add(messageId),
+                      });
+                }),
+              admitsRunTurn: (id, messageId) =>
+                Ref.get(openTurn).pipe(
+                  Effect.map((all) => all.get(id)?.admitted.has(messageId) === true),
+                ),
+              beginRun: () => Effect.void,
+              endRun: () => Effect.void,
+            }),
+          ),
+        ),
+      ),
+    );
+  });
+
+  it.effect("a bot's live run takes an answer only from the owner's verified session", () => {
+    const threadId = ThreadId.make("runtime-bot-owner-run");
+    const projectId = ProjectId.make("runtime-bot-owner-run-project");
+    const botFixture: ProjectBot = {
+      botId: ProjectBotId.make("bot1"),
+      projectId,
+      name: "Review Bot",
+      instructions: "",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      toolOverrides: {},
+      credentialRefs: [],
+      maxConcurrentRuns: 1,
+      notes: "",
+      notesVersion: 0,
+      status: "active",
+      createdAt: DateTime.makeUnsafe("2026-12-09T00:00:00.000Z"),
+      updatedAt: DateTime.makeUnsafe("2026-12-09T00:00:00.000Z"),
+    };
+    // The bot's open run acts for no member: the owner started it.
+    const openTurn = Ref.makeUnsafe<
+      ReadonlyMap<
+        ThreadId,
+        { readonly admitted: ReadonlySet<MessageId>; readonly requestedByMemberId: string | null }
+      >
+    >(
+      new Map([
+        [
+          threadId,
+          {
+            admitted: new Set([MessageId.make("bot-run:bot-owner-run")]),
+            requestedByMemberId: null,
+          },
+        ],
+      ]),
+    );
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("runtime-bot-owner-run-create"),
+        createdBy: "user",
+        creationSource: "web",
+        threadId,
+        projectId,
+        title: "Bot run",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+      });
+      // The turn already running is the owner's own: its message carries no member.
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("runtime-bot-owner-run-first"),
+        threadId,
+        messageId: MessageId.make("runtime-bot-owner-run-first"),
+        text: "Start the review.",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      const started = yield* orchestrator.getThreadProjection(threadId);
+      const run = started.runs[0]!;
+      const providerThread = started.providerThreads[0]!;
+      const providerSession = {
+        id: providerThread.providerSessionId!,
+        driver,
+        providerInstanceId: modelSelection.instanceId,
+        status: "running" as const,
+        cwd: process.cwd(),
+        model: modelSelection.model,
+        capabilities: CodexProviderCapabilitiesV2,
+        createdAt: now,
+        updatedAt: now,
+        lastError: null,
+      };
+      const providerTurn = {
+        id: ProviderTurnId.make("runtime-bot-owner-run-turn"),
+        providerThreadId: providerThread.id,
+        nodeId: run.rootNodeId!,
+        runAttemptId: run.activeAttemptId,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: "running" as const,
+        startedAt: now,
+        completedAt: null,
+      };
+      yield* eventSink.write({
+        commandId: CommandId.make("runtime-bot-owner-run-running"),
+        events: [
+          {
+            id: EventId.make("runtime-bot-owner-run-run-event"),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status: "running", startedAt: now },
+          },
+          {
+            id: EventId.make("runtime-bot-owner-run-session-event"),
+            type: "provider-session.attached",
+            threadId,
+            occurredAt: now,
+            payload: providerSession,
+          },
+          {
+            id: EventId.make("runtime-bot-owner-run-turn-event"),
+            type: "provider-turn.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: providerTurn,
+          },
+        ],
+      });
+      const sessionSpy = vi.spyOn(sessions, "get").mockReturnValue(
+        Effect.succeedSome({
+          providerSession,
+        } as ProviderAdapter.ProviderAdapterV2SessionRuntime),
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => sessionSpy.mockRestore()));
+
+      const { requestId } = yield* seedPendingQuestion(threadId, run.id, { type: "message" });
+      const answers = { color: "Blue", sizes: [], note: "" };
+      const ownerMessageCount = started.messages.length;
+      assert.equal(started.messages[0]?.requestedByMemberId, undefined);
+
+      // A member the run does not act for is refused before its answer reaches the live turn.
+      const otherMemberId = CommandId.make("runtime-bot-owner-run-other-member");
+      const refusedOtherMember = yield* orchestrator
+        .dispatch({
+          type: "runtime-request.respond",
+          commandId: otherMemberId,
+          threadId,
+          requestId,
+          answers,
+          requestedByMemberId: "member:beto",
+        })
+        .pipe(Effect.flip);
+      assert.equal(refusedOtherMember.cause, BOT_ANSWER_OTHER_MEMBER);
+      const afterOtherMember = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(
+        afterOtherMember.runtimeRequests.find((request) => request.id === requestId)?.status,
+        "pending",
+      );
+      assert.lengthOf(afterOtherMember.messages, ownerMessageCount);
+      assert.deepEqual(yield* outbox.listByCommandId(otherMemberId), []);
+
+      // Naming no actor is the fail-closed default, and it is refused the same way.
+      const anonymousId = CommandId.make("runtime-bot-owner-run-anonymous");
+      const refusedAnonymous = yield* orchestrator
+        .dispatch({
+          type: "runtime-request.respond",
+          commandId: anonymousId,
+          threadId,
+          requestId,
+          answers,
+        })
+        .pipe(Effect.flip);
+      assert.equal(refusedAnonymous.cause, BOT_ANSWER_OTHER_MEMBER);
+      const afterAnonymous = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(
+        afterAnonymous.runtimeRequests.find((request) => request.id === requestId)?.status,
+        "pending",
+      );
+      assert.lengthOf(afterAnonymous.messages, ownerMessageCount);
+      assert.deepEqual(yield* outbox.listByCommandId(anonymousId), []);
+
+      // The owner answers their own turn, and the answer steers into it.
+      const ownerId = CommandId.make("runtime-bot-owner-run-owner");
+      yield* orchestrator.dispatch(
+        {
+          type: "runtime-request.respond",
+          commandId: ownerId,
+          threadId,
+          requestId,
+          answers,
+        },
+        { ownerAnswer: true },
+      );
+      const afterOwner = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(
+        afterOwner.runtimeRequests.find((request) => request.id === requestId)?.status,
+        "resolved",
+      );
+      assert.lengthOf(afterOwner.messages, ownerMessageCount + 1);
+      assert.deepEqual(
+        (yield* outbox.listByCommandId(ownerId)).map((effect) => effect.request.type),
+        ["provider-turn.steer"],
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.fresh(layerTest).pipe(
+          Layer.provideMerge(
+            Layer.mock(ProjectBotRegistry)({
+              botForThread: (id) =>
+                Effect.succeed(id === threadId ? Option.some(botFixture) : Option.none()),
+              isBotThread: (id) => Effect.succeed(id === threadId),
               openRunTurn: (id) =>
                 Ref.get(openTurn).pipe(
                   Effect.map((all) =>

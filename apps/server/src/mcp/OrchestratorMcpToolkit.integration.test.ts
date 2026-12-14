@@ -1084,12 +1084,29 @@ describe("orchestrator MCP toolkit", () => {
           dispatchMode: { type: "defer_start" },
           requestedByMemberId,
         });
-      const respond = (callingThreadId: ThreadId) =>
+      // Who a turn acts for is read from its live run, so the deferred runs are marked running.
+      const markRunning = (threadId: ThreadId) =>
+        Effect.gen(function* () {
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          const run = projection.runs.at(-1);
+          if (run === undefined) return;
+          yield* eventSink.write({
+            commandId: CommandId.make(`${threadId}:running`),
+            events: [
+              {
+                id: EventId.make(`${threadId}:running-event`),
+                type: "run.updated",
+                threadId,
+                runId: run.id,
+                occurredAt: now,
+                payload: { ...run, status: "running", startedAt: now },
+              },
+            ],
+          });
+        });
+      const invokeAs = (name: string, args: Record<string, unknown>, callingThreadId: ThreadId) =>
         server
-          .callTool({
-            name: "t3_pending_request",
-            arguments: { action: "respond", threadId: botThreadId, requestId, answers },
-          })
+          .callTool({ name, arguments: args })
           .pipe(
             Effect.provideService(
               McpInvocationContext.McpInvocationContext,
@@ -1097,6 +1114,12 @@ describe("orchestrator MCP toolkit", () => {
             ),
             Effect.provideService(McpSchema.McpServerClient, client),
           );
+      const respond = (callingThreadId: ThreadId) =>
+        invokeAs(
+          "t3_pending_request",
+          { action: "respond", threadId: botThreadId, requestId, answers },
+          callingThreadId,
+        );
       const requestStatus = Effect.map(
         orchestrator.getThreadProjection(botThreadId),
         (projection) =>
@@ -1104,6 +1127,7 @@ describe("orchestrator MCP toolkit", () => {
       );
 
       yield* sendAs(editorThreadId, "member:beto");
+      yield* markRunning(editorThreadId);
       // The deferred run keeps this test provider-free; its message carries the member a live turn would.
       const editorProjection = yield* orchestrator.getThreadProjection(editorThreadId);
       expect(editorProjection.messages.at(-1)?.requestedByMemberId).toBe("member:beto");
@@ -1118,7 +1142,51 @@ describe("orchestrator MCP toolkit", () => {
       ]);
       expect(yield* requestStatus).toBe("pending");
 
+      // The same editor launders the answer through a third thread: `t3_thread_send` writes the
+      // message, so an agent wrote it and it carries no member.
+      const thirdThreadId = ThreadId.make("thread:bot-answer-third");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${thirdThreadId}:create`),
+        threadId: thirdThreadId,
+        projectId,
+        title: "Third",
+        modelSelection: codexSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const laundered = yield* invokeAs(
+        "t3_thread_send",
+        { threadId: thirdThreadId, message: "The answer is Blue." },
+        editorThreadId,
+      );
+      expect(laundered.isError).not.toBe(true);
+      yield* markRunning(thirdThreadId);
+      const thirdProjection = yield* orchestrator.getThreadProjection(thirdThreadId);
+      expect(thirdProjection.messages.at(-1)).toMatchObject({
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: editorThreadId,
+      });
+      expect(thirdProjection.messages.at(-1)).not.toHaveProperty("requestedByMemberId");
+      // The third thread's run is live, so the refusal is about who it acts for, not that it ended.
+      expect(thirdProjection.runs.some((run) => run.status === "running")).toBe(true);
+      const launderedCall = yield* respond(thirdThreadId);
+      expect(launderedCall.isError).toBe(true);
+      expect(launderedCall.content).toEqual([
+        {
+          type: "text",
+          text: expect.stringContaining(ProjectBotRegistry.BOT_ANSWER_OTHER_MEMBER),
+        },
+      ]);
+      expect(yield* requestStatus).toBe("pending");
+
       yield* sendAs(memberThreadId, "member:bea");
+      yield* markRunning(memberThreadId);
       const memberCall = yield* respond(memberThreadId);
       expect(memberCall.isError).not.toBe(true);
       expect(memberCall.structuredContent).toEqual({ sequence: expect.any(Number) });

@@ -462,6 +462,8 @@ export interface OrchestratorV2DispatchResult {
  */
 export interface OrchestratorV2DispatchOptions {
   readonly serverStartedTurn?: true;
+  /** The owner answers this command from a verified owner session; only server code passes it. */
+  readonly ownerAnswer?: true;
 }
 
 export interface OrchestratorV2Shape {
@@ -5104,6 +5106,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
           events,
           effects,
+          undefined,
         );
       }
       for (const run of automaticQueuedRuns) {
@@ -12480,6 +12483,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command: Extract<OrchestrationV2Command, { readonly type: "runtime-request.respond" }>,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+      ownerAnswer: true | undefined,
     ) {
       const context = yield* projectionStore
         .getRuntimeResponseContext(command.threadId, command.requestId)
@@ -12531,11 +12535,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause: BOT_ANSWER_RUN_ENDED,
           });
         }
-        // The session resolves the caller: absent is the owner, otherwise the member whose turn asked.
-        if (
+        // The actor is identified positively: the member the run acts for, or a verified owner answer.
+        const byRunMember =
           command.requestedByMemberId !== undefined &&
-          command.requestedByMemberId !== botAnswerer.value.requestedByMemberId
-        ) {
+          command.requestedByMemberId === botAnswerer.value.requestedByMemberId;
+        if (!byRunMember && ownerAnswer !== true) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
             commandType: command.type,
@@ -13090,6 +13094,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
         events,
         effects,
+        undefined,
       );
     },
   );
@@ -17311,6 +17316,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     cascadeIds: ReadonlyArray<ThreadId>,
     pendingRestartStop: PendingRestartStop | undefined,
     serverStartedTurn: true | undefined,
+    ownerAnswer: true | undefined,
   ): Effect.fn.Return<
     {
       readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
@@ -17611,7 +17617,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchPreparedRunRetry(command, events);
         break;
       case "runtime-request.respond":
-        yield* dispatchRuntimeRequestRespond(command, events, effects);
+        yield* dispatchRuntimeRequestRespond(command, events, effects, ownerAnswer);
         break;
       case "thread.user-input.dismiss":
         yield* dispatchThreadUserInputDismiss(command, events, effects);
@@ -17937,6 +17943,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     cancelledTask?: OrchestrationV2Subagent,
     pendingRestartStop?: PendingRestartStop,
     serverStartedTurn?: true,
+    ownerAnswer?: true,
   ): Effect.fn.Return<OrchestratorV2DispatchResult, OrchestratorV2Error> {
     yield* Effect.annotateCurrentSpan({
       "orchestration_v2.command_id": command.commandId,
@@ -17994,6 +18001,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       cascadeIds,
       pendingRestartStop,
       serverStartedTurn,
+      ownerAnswer,
     ).pipe(
       Effect.tap((planned) => refuseAboveRuntimeModeCeiling(command, planned.events)),
       Effect.filterOrFail(
@@ -18276,7 +18284,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const dispatch = threadDispatch.withLock(
       commandThreadId(command),
-      dispatchWithReceiptEffect(command, [], undefined, undefined, options?.serverStartedTurn),
+      dispatchWithReceiptEffect(
+        command,
+        [],
+        undefined,
+        undefined,
+        options?.serverStartedTurn,
+        options?.ownerAnswer,
+      ),
     );
     if (command.type === "thread.create" && command.importedNativeThread !== undefined) {
       // Separate app thread locks cannot serialize the check and write of a shared provider ID.

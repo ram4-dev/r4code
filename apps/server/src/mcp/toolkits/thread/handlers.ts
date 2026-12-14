@@ -8,13 +8,14 @@ import {
   type OrchestrationV2Command,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
-  callerRequestedByMemberId,
+  callerActor,
   dispatchFailure,
   newCommandId,
   readCaller,
@@ -288,16 +289,23 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           threadId: input.threadId,
           requestId,
         });
-        const requestedByMemberId = yield* callerRequestedByMemberId();
+        const actor = yield* callerActor();
         const result = yield* threads
-          .dispatch({
-            type: "runtime-request.respond",
-            threadId: projection.thread.id,
-            commandId: yield* newCommandId(),
-            requestId,
-            answers,
-            ...(requestedByMemberId === undefined ? {} : { requestedByMemberId }),
-          })
+          .dispatch(
+            {
+              type: "runtime-request.respond",
+              threadId: projection.thread.id,
+              commandId: yield* newCommandId(),
+              requestId,
+              answers,
+              ...(Option.isSome(actor) && actor.value.kind === "member"
+                ? { requestedByMemberId: actor.value.memberId }
+                : {}),
+            },
+            Option.isSome(actor) && actor.value.kind === "owner"
+              ? { ownerAnswer: true }
+              : undefined,
+          )
           .pipe(Effect.mapError(dispatchFailure));
         return { sequence: result.sequence };
       }),

@@ -159,6 +159,8 @@ export const BOT_ANSWER_RUN_ENDED =
   "The bot's run already ended, so this request can no longer be answered.";
 export const BOT_ANSWER_OTHER_MEMBER =
   "Only the person who mentioned the bot or the owner can answer its run.";
+/** Why a turn in a bot's thread does not start: the run it would belong to already ended. */
+export const BOT_RUN_WINDOW_CLOSED = "The bot's run already ended, so this turn does not start.";
 
 /**
  * Why a turn in a bot's thread may not start now: only a turn the server started belongs to the
@@ -192,6 +194,9 @@ export const botStartRefusal = Effect.fnUntraced(function* (
     return `The bot ${bot.value.name} is paused.`;
   }
   if (bot.value.status === "archived") return `The bot ${bot.value.name} is archived.`;
+  // A continuation brings its own message, so only the open window proves the run is still there;
+  // without it the turn would run for no run at all, unwatched and unanswered.
+  if (Option.isNone(yield* registry.value.openRunTurn(threadId))) return BOT_RUN_WINDOW_CLOSED;
   if (!turn.continuesRun && !(yield* registry.value.admitsRunTurn(threadId, turn.messageId))) {
     return "The bot runs only the mentions it was woken by.";
   }

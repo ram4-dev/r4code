@@ -456,7 +456,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
           projectA,
           false,
         ),
-      ).toBe("The bot runs only the mentions it was woken by.");
+      ).toBe(ProjectBotRegistry.BOT_RUN_WINDOW_CLOSED);
       expect(ended.runs[0]).toMatchObject({
         threadId,
         invokedBy: boardMemberParticipantId("bea"),
@@ -670,7 +670,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
           projectA,
           false,
         ),
-      ).toBe("The bot runs only the mentions it was woken by.");
+      ).toBe(ProjectBotRegistry.BOT_RUN_WINDOW_CLOSED);
     }).pipe(Effect.provide(layerRepository)),
   );
 
@@ -1068,7 +1068,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
           projectA,
           false,
         ),
-      ).toBe("The bot runs only the mentions it was woken by.");
+      ).toBe(ProjectBotRegistry.BOT_RUN_WINDOW_CLOSED);
       expect(yield* Queue.size(threads.launched)).toBe(0);
       yield* Deferred.succeed(release, undefined);
     }).pipe(Effect.provide(layerWith(heldSettle(settled, release))));

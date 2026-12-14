@@ -21,6 +21,7 @@ import {
   TurnItemId,
   type ModelSelection,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
   type ProjectBot,
 } from "@t3tools/contracts";
 import {
@@ -50,7 +51,11 @@ import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { revocableEditor } from "./testkit/memberGrants.ts";
-import { BOT_THREAD_TAKES_NO_MESSAGES, ProjectBotRegistry } from "../bots/ProjectBotRegistry.ts";
+import {
+  BOT_RUN_WINDOW_CLOSED,
+  BOT_THREAD_TAKES_NO_MESSAGES,
+  ProjectBotRegistry,
+} from "../bots/ProjectBotRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
@@ -3042,6 +3047,7 @@ it.effect("a paused bot finishes the run it started but starts no client turn in
                 ),
               isBotThread: (id) => Effect.succeed(id === threadId),
               admitsRunTurn: () => Effect.succeed(true),
+              openRunTurn: () => Effect.succeedSome(MessageId.make("message:bot-start")),
               beginRun: () => Effect.void,
               endRun: () => Effect.void,
             }),
@@ -3192,6 +3198,12 @@ it.effect("a paused bot starts the turn a restart continues", () =>
               admitsRunTurn: (id, messageId) =>
                 Effect.succeed(
                   id === threadId && messageId === MessageId.make("message:bot-start"),
+                ),
+              openRunTurn: (id) =>
+                Effect.succeed(
+                  id === threadId
+                    ? Option.some(MessageId.make("message:bot-start"))
+                    : Option.none(),
                 ),
               beginRun: () => Effect.void,
               endRun: () => Effect.void,
@@ -3346,6 +3358,204 @@ it.effect("a bot starts the turn its usage-limit continuation asks for", () =>
                 ),
               isBotThread: (id) => Effect.succeed(id === threadId),
               admitsRunTurn: (id, messageId) => Effect.sync(() => openRuns.get(id) === messageId),
+              openRunTurn: (id) => Effect.sync(() => Option.fromNullishOr(openRuns.get(id))),
+              beginRun: (id, messageId) =>
+                Effect.sync(() => {
+                  openRuns.set(id, messageId);
+                }),
+              endRun: (id) =>
+                Effect.sync(() => {
+                  openRuns.delete(id);
+                }),
+            }),
+          ),
+        ),
+      ),
+    );
+  }),
+);
+
+it.effect("a bot's usage-limit continuation starts only while its run is open", () =>
+  Effect.gen(function* () {
+    const { started, layer } = yield* nextTurnSelectionHarness("bot-limit-window");
+    const threadId = ThreadId.make("thread:bot-limit-window");
+    const projectId = ProjectId.make("project:bot-limit-window");
+    const activeBot = { botId: "bot1", name: "Review Bot", status: "active" } as ProjectBot;
+    // The window the bot opened for its launch, open while the run it serves does.
+    const openRuns = new Map<ThreadId, MessageId>([
+      [threadId, MessageId.make("message:bot-start")],
+    ]);
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const registry = yield* ProjectBotRegistry;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create"),
+        threadId,
+        projectId,
+        title: "Bot run",
+        modelSelection: runSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "server",
+      });
+      yield* orchestrator.dispatch(
+        {
+          type: "message.dispatch",
+          commandId: CommandId.make("bot-start"),
+          threadId,
+          messageId: MessageId.make("message:bot-start"),
+          text: "Review the diff.",
+          attachments: [],
+          modelSelection: runSelection,
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "server",
+        },
+        { serverStartedTurn: true },
+      );
+      yield* worker.drain();
+      assert.equal(started.length, 1);
+
+      const now = yield* DateTime.now;
+      const failedAt = DateTime.subtract(now, { minutes: 10 });
+      const resetAt = DateTime.formatIso(DateTime.subtract(now, { minutes: 1 }));
+      // The provider reports its usage limit, the run stops on it, and recovery arms for the reset.
+      const limitRun = Effect.fn("limitRun")(function* (
+        run: OrchestrationV2Run,
+        attempt: string,
+        armed: CommandId,
+      ) {
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`limit:error-${attempt}`),
+              type: "turn-item.updated",
+              threadId,
+              runId: run.id,
+              nodeId: run.rootNodeId!,
+              providerInstanceId: run.providerInstanceId,
+              occurredAt: now,
+              payload: {
+                id: TurnItemId.make(`limit:error-${attempt}`),
+                type: "error",
+                threadId,
+                runId: run.id,
+                nodeId: run.rootNodeId!,
+                providerThreadId: run.providerThreadId,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 2,
+                status: "failed",
+                title: "Usage limit",
+                startedAt: now,
+                completedAt: failedAt,
+                updatedAt: now,
+                failure: {
+                  class: "usage_limit",
+                  message: "Usage limit reached",
+                  code: "usage_limit",
+                  retryable: null,
+                  resetAt,
+                },
+              },
+            },
+            {
+              id: EventId.make(`limit:failed-${attempt}`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              providerInstanceId: run.providerInstanceId,
+              occurredAt: now,
+              payload: { ...run, status: "failed" as const, completedAt: failedAt },
+            },
+          ],
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: armed,
+          threadId,
+          limitRecovery: { runId: run.id, resetAt, autoResume: true, snooze: false },
+        });
+      });
+      // Every retry is the recovery worker's own turn, dispatched as the server starts it.
+      const resume = (messageId: string, source: OrchestrationV2Run, armed: CommandId) =>
+        orchestrator.dispatch(
+          {
+            type: "message.dispatch",
+            commandId: CommandId.make(messageId),
+            threadId,
+            messageId: MessageId.make(messageId),
+            usageLimitContinuationOfRunId: source.id,
+            usageLimitRecoveryRequestId: armed,
+            text: "Continue where you left off.",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "agent",
+            creationSource: "server",
+          },
+          { serverStartedTurn: true },
+        );
+
+      const source = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const armed = CommandId.make("limit:arm");
+      yield* limitRun(source, "1", armed);
+      // While the run's window is open, the continuation starts and belongs to the run it continues.
+      yield* resume("limit:resume", source, armed);
+      yield* worker.drain();
+      assert.equal(started.length, 2);
+      const continued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.usageLimitContinuationOfRunId === source.id,
+      )!;
+      assert.equal(continued.status, "running");
+
+      // The retry hits the limit too, and the run settles. Hours later the sweep's retry arrives.
+      const armedLate = CommandId.make("limit:arm-late");
+      yield* limitRun(continued, "2", armedLate);
+      yield* registry.endRun(threadId);
+      yield* resume("limit:resume-late", continued, armedLate);
+      yield* worker.drain();
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      // No turn starts for a run that is gone, so nothing counts toward the bot's concurrency.
+      assert.equal(started.length, 2);
+      const late = after.runs.toSorted((left, right) => left.ordinal - right.ordinal).at(-1)!;
+      assert.equal(late.status, "cancelled");
+      assert.equal(late.usageLimitContinuationOfRunId, continued.id);
+      const refusal = after.turnItems.find(
+        (item) =>
+          item.type === "error" &&
+          item.runId === late.id &&
+          item.failure.message === BOT_RUN_WINDOW_CLOSED,
+      );
+      assert.equal(refusal?.title, "Turn not started");
+      // The sweep derives the same command and message ids for one limit, so a later sweep retries
+      // nothing: the history and the provider turns stay as they are.
+      yield* resume("limit:resume-late", continued, armedLate);
+      yield* worker.drain();
+      assert.equal(started.length, 2);
+      assert.deepEqual(
+        (yield* orchestrator.getThreadProjection(threadId)).runs.map((run) => run.status),
+        after.runs.map((run) => run.status),
+      );
+    }).pipe(
+      Effect.provide(
+        layer.pipe(
+          Layer.provideMerge(
+            Layer.mock(ProjectBotRegistry)({
+              botForThread: (id) =>
+                Effect.succeed(
+                  id === threadId ? Option.some({ ...activeBot, projectId }) : Option.none(),
+                ),
+              isBotThread: (id) => Effect.succeed(id === threadId),
+              admitsRunTurn: (id, messageId) => Effect.sync(() => openRuns.get(id) === messageId),
+              openRunTurn: (id) => Effect.sync(() => Option.fromNullishOr(openRuns.get(id))),
               beginRun: (id, messageId) =>
                 Effect.sync(() => {
                   openRuns.set(id, messageId);
@@ -3456,6 +3666,7 @@ it.effect("an active bot starts no later turn in its thread once the run ends", 
                 ),
               isBotThread: (id) => Effect.succeed(id === threadId),
               admitsRunTurn: (id, messageId) => Effect.sync(() => openRuns.get(id) === messageId),
+              openRunTurn: (id) => Effect.sync(() => Option.fromNullishOr(openRuns.get(id))),
               beginRun: (id, messageId) =>
                 Effect.sync(() => {
                   openRuns.set(id, messageId);
@@ -3559,7 +3770,7 @@ it.effect("an active bot starts no turn for a notice arriving after its run sett
       assert.equal(refusal?.title, "Turn not started");
       assert.equal(
         refusal?.type === "error" ? refusal.failure.message : undefined,
-        "The bot runs only the mentions it was woken by.",
+        BOT_RUN_WINDOW_CLOSED,
       );
     }).pipe(
       Effect.provide(
@@ -3572,6 +3783,7 @@ it.effect("an active bot starts no turn for a notice arriving after its run sett
                 ),
               isBotThread: (id) => Effect.succeed(id === threadId),
               admitsRunTurn: (id, messageId) => Effect.sync(() => openRuns.get(id) === messageId),
+              openRunTurn: (id) => Effect.sync(() => Option.fromNullishOr(openRuns.get(id))),
               beginRun: (id, messageId) =>
                 Effect.sync(() => {
                   openRuns.set(id, messageId);
@@ -3693,6 +3905,7 @@ it.effect("an active bot refuses a second turn queued in its run thread while th
                 ),
               isBotThread: (id) => Effect.succeed(id === threadId),
               admitsRunTurn: (id, messageId) => Effect.sync(() => openRuns.get(id) === messageId),
+              openRunTurn: (id) => Effect.sync(() => Option.fromNullishOr(openRuns.get(id))),
               beginRun: (id, messageId) =>
                 Effect.sync(() => {
                   openRuns.set(id, messageId);

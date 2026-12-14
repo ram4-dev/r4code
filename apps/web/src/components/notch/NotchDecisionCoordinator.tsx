@@ -112,6 +112,7 @@ export function NotchDecisionCoordinator() {
   const latestView = useRef<NotchView | null>(null);
   const announced = useRef(new Set<string>());
   const notified = useRef(new Map<string, Notification>());
+  const inFlight = useRef(new Set<string>());
 
   const blockageText = (block: NotchAnswerBlock): string => {
     switch (block) {
@@ -172,18 +173,33 @@ export function NotchDecisionCoordinator() {
   };
 
   const answerFromPanel = async (interaction: NotchAnswerInteraction) => {
+    if (inFlight.current.has(interaction.key)) return;
+    inFlight.current.add(interaction.key);
+    const release = () => {
+      inFlight.current.delete(interaction.key);
+    };
     // The panel may still show a question the screen locked after it drew.
-    if (await refuseWhileLocked()) return;
+    if (await refuseWhileLocked()) {
+      release();
+      return;
+    }
     // The key, not the drawn decision: a new decision may have arrived since the panel drew.
     const target = notchInteractionTarget(open, interaction);
-    if (target === null || target.answer === null || pending !== null) return;
+    if (target === null || target.answer === null || pending !== null) {
+      release();
+      return;
+    }
     const choice = target.answer.choices.find(
       (candidate) => candidate.value === interaction.choice,
     );
-    if (choice === undefined) return;
+    if (choice === undefined) {
+      release();
+      return;
+    }
     const reason = interaction.reason.trim();
     if (choice.requireReason && reason === "") {
       setProblem(gt`This choice needs a reason.`);
+      release();
       return;
     }
     const block = notchAnswerBlocked({
@@ -199,9 +215,11 @@ export function NotchDecisionCoordinator() {
     });
     if (block !== null) {
       setProblem(blockageText(block));
+      release();
       return;
     }
-    void submit(target, choice, reason);
+    await submit(target, choice, reason);
+    release();
   };
 
   const interact = (interaction: NotchInteraction) => {

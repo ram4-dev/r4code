@@ -585,7 +585,7 @@ ael.Decision("runtime_answer_delivery_is_tracked") {
 ael.Decision("voice_results_quoted_until_person_speaks") {
     title = "Quoted voice results block new tasks"
     statement = "An OpenAI Realtime voice hears agent results only as quoted user data and sends no task until the person speaks again."
-    description = "Introduced by r4code#12 and implemented in PR #41. The server owns the OpenAI Realtime sideband and exposes one send_to_agent tool; each tool call becomes one queued message from the caller with command and message ids derived from the call and tool call ids, bounded to 8000 characters. The agent's final reply reaches the voice as one fixed framing line plus the text as a JSON string in a user message, never a system message; once quoted output enters, every send_to_agent is refused with not_sent until input_audio_buffer.committed arrives, and only a task's confirmed result is spoken. Hanging up stops following tasks but never the tasks themselves."
+    description = "Introduced by r4code#12 and implemented in PR #41. The server owns the OpenAI Realtime sideband and exposes one send_to_agent tool; each tool call becomes one queued message from the caller with command and message ids derived from the call and tool call ids, bounded to 8000 characters. The agent's final reply reaches the voice as one fixed framing line plus the text as a JSON string in a user message, never a system message; once quoted output enters, every send_to_agent is refused with not_sent until input_audio_buffer.committed arrives, and only a task's confirmed result is spoken. Server notes for waiting, failure, stop, or an unreadable task tell the voice without granting agent text system authority (r4code#47). Hanging up stops following tasks but never the tasks themselves."
     rationale = "The agent's reply can quote a README, issue, or web page that contains instructions; giving that text system authority or allowing the model to answer it with a tool call would let third-party text steer the coding agent, so only the person's own audio authorizes the next task."
     rejected_alternatives = {
         system_note_with_markers = "Agent text as a system message with delimiter markers could close the markers and pass itself off as server instructions; a JSON-string user message has no delimiter to close."
@@ -598,12 +598,15 @@ ael.Decision("voice_results_quoted_until_person_speaks") {
 ael.Decision("thread_call_lifecycle_is_server_owned") {
     title = "Thread call lifecycle is server-owned"
     statement = "One server-owned call per thread ends on hangup, provider close, deletion, lost access, or a disconnect grace."
-    description = "Introduced by r4code#12 after r4code#11 and implemented in PR #41. A call is keyed by thread and holds a reconnect grace of 20 seconds while no client follows it; it ends on hangup, provider close or error, thread deletion reported as provider-closed so older clients decode it, loss of the member's access to the thread, or the grace expiring. The server orders voice tool calls through one consumer, follows each task independently, and hangs up a provider call exactly once even when negotiation fails, the service closes, or the call arrives after closing. Audio and transcripts are never persisted."
-    rationale = "The provider key and sideband stay on the server so a reconnecting client keeps its task, and an event stream failure must not be mistaken for a deletion or leave a remote call running without an owner."
+    description = "Introduced by r4code#12 after r4code#11 and implemented in PR #41; r4code#47 hardens its watchers and clean-close classification. A call is keyed by thread and holds a reconnect grace of 20 seconds while no client follows it; it ends on hangup, provider close or error, thread deletion reported as provider-closed so older clients decode it, loss of the member's access to the thread, or the grace expiring. A provider WebSocket closed cleanly reports provider-closed, while only an abnormal socket failure reports provider-error. The deletion watcher, the member-access watcher, and task following retry transient projection read or stream failures after a delay instead of spinning or abandoning the call; a task whose run cannot be read is marked failed and reported to the voice. The server orders voice tool calls through one consumer, follows each task independently, and hangs up a provider call exactly once even when negotiation fails, the service closes, or the call arrives after closing. Audio and transcripts are never persisted."
+    rationale = "The provider key and sideband stay on the server so a reconnecting client keeps its task, and an event stream failure must not be mistaken for a deletion or access loss, spin a watcher, or leave a remote call running without an owner; retries wait before trying again and a task whose result cannot be read is surfaced to the voice instead of staying silently in progress."
     rejected_alternatives = {
         client_owns_sideband = "Putting the provider control channel or key in the browser leaks the key and loses task state when a client disconnects."
         new_end_reason_for_deletion = "Adding a new end reason breaks strict decoders in older clients; deletion reuses provider-closed which every client already decodes."
         close_without_hangup = "Ending only the local map leaves the provider call running and billed with nobody responsible, so negotiation failure and service shutdown hang it up once."
+        retry_without_backoff = "Re-subscribing or rereading immediately after a failed stream or projection read spins on a persistent failure; watcher and follow retries wait a fixed delay like the deletion watcher."
+        silent_task_follow_failure = "Ending the follow fiber on a transient projection read leaves the task marked running with the call stuck on Working and the voice never hearing its result or failure; the slice is retried and persistent loss marks the task failed and tells the voice."
+        clean_close_is_provider_error = "Treating every socket failure as provider-error reports a normal WebSocket close as an error and triggers a redundant provider stop; a clean close reports provider-closed and only abnormal socket errors report provider-error."
     }
     governs = [ref.component("server"), ref.component("contracts"), ref.component("client_runtime"), ref.component("web"), ref.component("desktop")]
 }
@@ -670,7 +673,7 @@ ael.Invariant("thread_call_ends_once") {
     statement = "Each thread has at most one call, and every call ends with one reason and at most one provider hangup."
     category = "safety"
     scope = [ref.component("server")]
-    description = "The call slot resists concurrent starts, closing marks a call before settlement, hangup is registered once per provider call, and service close stops calls still negotiating (r4code#12/PR #41)."
+    description = "The call slot resists concurrent starts, closing marks a call before settlement, hangup is registered once per provider call, a clean WebSocket close ends the call as provider-closed and only an abnormal socket error as provider-error, and service close stops calls still negotiating (r4code#12/PR #41, r4code#47)."
 }
 
 # ---------------------------------------------------------------------------
@@ -726,7 +729,7 @@ ael.State(ref.component("server"), "thread_calls") {
     persistence = "memory"
     access = "owner_only"
     concurrency = "single_owner"
-    description = "The server keeps each call's provider session, sideband key, tasks, and grace timer; it closes every remaining call on service close and never stores audio or transcripts (r4code#12/PR #41)."
+    description = "The server keeps each call's provider session, sideband key, tasks, and grace timer; task following and the deletion and access watchers retry transient read or stream failures with a delay, and the service closes every remaining call on service close and never stores audio or transcripts (r4code#12/PR #41, r4code#47)."
     preserves = [ref.invariant("thread_call_ends_once"), ref.invariant("voice_quoted_result_blocks_tasks")]
 }
 
@@ -785,7 +788,7 @@ ael.Operation(ref.component("server"), "answer_workflow_question") {
 ael.Operation(ref.component("server"), "start_thread_call") {
     title = "Start a thread call"
     statement = "Starts at most one voice call for a thread and returns the negotiated transport after selecting its voice."
-    description = "It resolves nativeVoice or provisions OpenAI Realtime with the server-held OpenAI key, holds the call slot while negotiating, registers exactly one hangup after the provider identifies the call, watches the thread for deletion and member access loss, and starts the 20-second reconnect grace (r4code#12/PR #41)."
+    description = "It resolves nativeVoice or provisions OpenAI Realtime with the server-held OpenAI key, holds the call slot while negotiating, registers exactly one hangup after the provider identifies the call, watches the thread for deletion and member access loss with delayed retries when a read or event stream fails, and starts the 20-second reconnect grace (r4code#12/PR #41, r4code#47)."
     writes = [ref.component("server").state("thread_calls")]
     preserves = [ref.invariant("thread_call_ends_once")]
 }
@@ -802,7 +805,7 @@ ael.Operation(ref.component("server"), "hangup_thread_call") {
 ael.Operation(ref.component("server"), "run_voice_task") {
     title = "Run a voice task"
     statement = "Turns a voice send_to_agent call into one queued caller message and follows its confirmed result."
-    description = "It refuses a contaminated session or empty or oversized instruction, rechecks member access, derives command and message ids from the call and tool call ids for deduplication, sends as the caller, replies sent, orders tool calls from one consumer, and tells the voice only when the run completes, waits, fails, or stops (r4code#12/PR #41)."
+    description = "It refuses a contaminated session or empty or oversized instruction, rechecks member access, derives command and message ids from the call and tool call ids for deduplication, sends as the caller, replies sent, orders tool calls from one consumer, and follows each task's run across transient projection read failures with backoff; it tells the voice only when the run completes, waits, fails, or stops, and marks the task failed and tells the voice if its run cannot be read after retries (r4code#12/PR #41, r4code#47)."
     reads = [ref.component("server").state("thread_calls")]
     writes = [ref.component("server").state("thread_calls")]
     preserves = [ref.invariant("voice_quoted_result_blocks_tasks")]

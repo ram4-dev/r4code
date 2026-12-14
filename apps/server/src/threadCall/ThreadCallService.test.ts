@@ -21,6 +21,7 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Scope from "effect/Scope";
+import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/http";
@@ -77,10 +78,10 @@ class TestWebSocket {
     Queue.offerUnsafe(this.sentChanges, undefined);
   }
 
-  close() {
+  close(code = 1000) {
     if (this.readyState === TestWebSocket.CLOSED) return;
     this.readyState = TestWebSocket.CLOSED;
-    this.emit("close", { code: 1000 });
+    this.emit("close", { code });
   }
 
   open() {
@@ -127,6 +128,14 @@ const makeHarness = Effect.fn("makeHarness")(function* (options?: {
   readonly assistantText?: string;
   /** The first stored-event subscription fails, as a stream that dies while the thread lives would. */
   readonly streamFailsOnce?: true;
+  /** Every stored-event subscription fails at once, as a stream that can't be read does. */
+  readonly streamFailsAlways?: true;
+  /** The task follower's link-metadata reads at these 1-based positions fail. */
+  readonly followLinkMetadataReadFailures?: ReadonlyArray<number>;
+  /** The task follower's wait reads at these 1-based positions fail. */
+  readonly followWaitReadFailures?: ReadonlyArray<number>;
+  /** Every wait the task follower makes fails, as a projection that can't be read does. */
+  readonly followWaitReadFailsAlways?: true;
   /** The mock voice parks after its start until the test releases it. */
   readonly voiceGated?: true;
   /** Runs the real OpenAI adapter behind the service over an in-memory sideband. */
@@ -212,6 +221,14 @@ const makeHarness = Effect.fn("makeHarness")(function* (options?: {
     happened: false,
     reread: yield* Deferred.make<void>(),
   };
+  const streamAttempts = { count: 0 };
+  const followReads = { started: false, linkMetadata: 0, wait: 0 };
+  const projectionLoadError = () =>
+    new ThreadManagement.ThreadManagementProjectionLoadError({
+      projectId,
+      threadId,
+      cause: new Error("projection unavailable"),
+    });
   const deleteThread = PubSub.publish(threadEvents, {
     event: { type: "thread.deleted", threadId, payload: {} },
   } as never);
@@ -281,6 +298,14 @@ const makeHarness = Effect.fn("makeHarness")(function* (options?: {
           }),
         getThreadLinkMetadata: () =>
           Effect.gen(function* () {
+            if (followReads.started) {
+              followReads.linkMetadata += 1;
+              if (
+                options?.followLinkMetadataReadFailures?.includes(followReads.linkMetadata) === true
+              ) {
+                return yield* Effect.fail(projectionLoadError() as never);
+              }
+            }
             if (gate.armed) {
               gate.armed = false;
               yield* Deferred.succeed(gate.entered, undefined);
@@ -290,6 +315,8 @@ const makeHarness = Effect.fn("makeHarness")(function* (options?: {
           }),
         getThreadEventSequence: () => Effect.succeed(0),
         streamStoredEventsFrom: () => {
+          streamAttempts.count += 1;
+          if (options?.streamFailsAlways === true) return Stream.fail(undefined as never);
           if (options?.streamFailsOnce === true && !streamFailure.happened) {
             streamFailure.happened = true;
             // The stream lives until the test releases it, then dies under the watcher.
@@ -302,6 +329,7 @@ const makeHarness = Effect.fn("makeHarness")(function* (options?: {
         },
         sendToThread: (input) =>
           Effect.gen(function* () {
+            followReads.started = true;
             lent.sends.push(input);
             const runId = `run-${lent.sends.length}`;
             runs.set(runId, yield* Deferred.make<RunEnd>());
@@ -309,8 +337,15 @@ const makeHarness = Effect.fn("makeHarness")(function* (options?: {
             return { delivery: "started", run: { id: runId } } as never;
           }),
         // A wait ends with the run's state at the end of its slice and opens the next one.
-        waitForThread: (input) =>
-          Deferred.await(runs.get(input.runId!)!).pipe(
+        waitForThread: (input) => {
+          followReads.wait += 1;
+          if (
+            options?.followWaitReadFailsAlways === true ||
+            options?.followWaitReadFailures?.includes(followReads.wait) === true
+          ) {
+            return Effect.fail(projectionLoadError());
+          }
+          return Deferred.await(runs.get(input.runId!)!).pipe(
             Effect.tap(() =>
               Deferred.make<RunEnd>().pipe(Effect.map((next) => void runs.set(input.runId!, next))),
             ),
@@ -321,7 +356,8 @@ const makeHarness = Effect.fn("makeHarness")(function* (options?: {
                   timedOut: status === "waiting",
                 }) as never,
             ),
-          ),
+          );
+        },
       }),
     ),
     Layer.provide(
@@ -353,6 +389,14 @@ const makeHarness = Effect.fn("makeHarness")(function* (options?: {
         ? OpenAiRealtimeVoice.layer.pipe(
             Layer.provide(Layer.succeed(HttpClient.HttpClient, providerClient)),
             Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
+            Layer.provide(
+              Layer.succeed(Socket.WebSocketConstructor)(() => {
+                const socket = new TestWebSocket(socketFrames);
+                sockets.push(socket);
+                Queue.offerUnsafe(sockets.changes, undefined);
+                return socket as never;
+              }),
+            ),
           )
         : Layer.succeed(OpenAiRealtimeVoice.OpenAiRealtimeVoice)({
             start: ({ offerSdp, instructions }) =>
@@ -402,27 +446,19 @@ const makeHarness = Effect.fn("makeHarness")(function* (options?: {
     ),
     Layer.provide(NodeCrypto.layer),
   );
-  if (options?.voice === "real") {
-    const original = globalThis.WebSocket;
-    // The adapter builds its transport from Node's global WebSocket, never a service, so the fake
-    // replaces that global for this test and the scope puts the real one back.
-    globalThis.WebSocket = function () {
-      const socket = new TestWebSocket(socketFrames);
-      sockets.push(socket);
-      Queue.offerUnsafe(sockets.changes, undefined);
-      return socket;
-    } as unknown as typeof globalThis.WebSocket;
-    yield* Effect.addFinalizer(() => Effect.sync(() => void (globalThis.WebSocket = original)));
-  }
   const context =
     options?.scope === undefined
       ? yield* Layer.build(layer)
       : yield* Layer.buildWithScope(layer, options.scope);
   const service = Context.get(context, ThreadCallService.ThreadCallService);
-  const changeGrants = (memberId: string, next: MemberEntry["roles"] | undefined) =>
-    Effect.gen(function* () {
+  const setRoles = (memberId: string, next: MemberEntry["roles"] | undefined) =>
+    Effect.sync(() => {
       if (next === undefined) roles.delete(memberId);
       else roles.set(memberId, next);
+    });
+  const changeGrants = (memberId: string, next: MemberEntry["roles"] | undefined) =>
+    Effect.gen(function* () {
+      yield* setRoles(memberId, next);
       const changed = grantsChanged.current;
       grantsChanged.current = yield* Deferred.make<void>();
       yield* Deferred.succeed(changed, undefined);
@@ -434,6 +470,8 @@ const makeHarness = Effect.fn("makeHarness")(function* (options?: {
     native,
     providerClosed,
     changeGrants,
+    setRoles,
+    streamAttempts,
     moveThread,
     deleteThread,
     lent,
@@ -654,6 +692,45 @@ describe("ThreadCallService", () => {
         ]);
         yield* Deferred.await(native.stopped);
         assert.strictEqual(native.stops, 1);
+      }),
+    ),
+  );
+
+  it.effect("a failing access watcher retries without busy-looping and still enforces access", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { service, lent, streamAttempts, setRoles, changeGrants } = yield* makeHarness({
+          openai: true,
+          streamFailsAlways: true,
+        });
+        const { callId } = yield* service.start({ threadId, offerSdp: "offer" }, ana);
+        const events = yield* collect(service.watch({ threadId, callId }, ana));
+        yield* Effect.yieldNow;
+        const before = streamAttempts.count;
+        yield* TestClock.adjust("1 second");
+        yield* Effect.yieldNow;
+        assert.isUndefined(events.pollUnsafe(), "the call ended on a failing stream");
+        assert.isAtMost(streamAttempts.count - before, 4);
+        // The role is removed without notifying the watcher; the send gate still checks access.
+        yield* setRoles("ana", undefined);
+        yield* Queue.offer(lent.toolCalls, {
+          id: "tool-1",
+          instruction: "deploy",
+          contaminated: false,
+        });
+        yield* Queue.take(lent.replied);
+        assert.deepStrictEqual(lent.replies.at(-1), {
+          id: "tool-1",
+          output: { status: "not_sent", reason: "The user may no longer run this thread's agent." },
+        });
+        assert.strictEqual(lent.sends.length, 0);
+        // A real grant change still revokes the call while the stream keeps failing.
+        yield* changeGrants("ana", new Map([[projectId, "viewer"]]));
+        yield* TestClock.adjust("1 second");
+        assert.deepStrictEqual(yield* Fiber.join(events), [
+          { type: "live" },
+          { type: "ended", reason: "access-revoked" },
+        ]);
       }),
     ),
   );
@@ -1106,6 +1183,97 @@ describe("ThreadCallService", () => {
     ),
   );
 
+  it.effect("transient follow read failures are retried without duplicating waiting notes", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { service, lent, finishRun } = yield* makeHarness({
+          openai: true,
+          followLinkMetadataReadFailures: [1],
+          followWaitReadFailures: [1, 3],
+        });
+        const { callId } = yield* service.start({ threadId, offerSdp: "offer" }, owner);
+        const statuses = yield* Queue.unbounded<string>();
+        const attached = yield* Deferred.make<void>();
+        yield* service.watch({ threadId, callId }, owner).pipe(
+          Stream.tap(() => Deferred.succeed(attached, undefined)),
+          Stream.runForEach((event) => {
+            const task = event.type === "live" ? event.tasks?.at(-1) : undefined;
+            return task === undefined ? Effect.void : Queue.offer(statuses, task.status);
+          }),
+          Effect.forkChild,
+        );
+        yield* Deferred.await(attached);
+        yield* Queue.offer(lent.toolCalls, {
+          id: "tool-1",
+          instruction: "deploy",
+          contaminated: false,
+        });
+        yield* Queue.take(lent.replied);
+        assert.strictEqual(yield* Queue.take(statuses), "running");
+        // The first slice fails reading the project; the retry fails the wait; the next succeeds.
+        yield* TestClock.adjust("1 second");
+        yield* TestClock.adjust("1 second");
+        yield* finishRun("run-1", "waiting");
+        assert.strictEqual(yield* Queue.take(statuses), "waiting");
+        assert.include(yield* Queue.take(lent.tells), "approve");
+        // A failed read while waiting retries the same waiting run without a second note.
+        yield* TestClock.adjust("1 second");
+        yield* finishRun("run-1", "waiting");
+        yield* Effect.yieldNow;
+        assert.strictEqual(yield* Queue.size(lent.tells), 0);
+        yield* finishRun("run-1", "running");
+        assert.strictEqual(yield* Queue.take(statuses), "running");
+        yield* finishRun("run-1", "completed");
+        assert.strictEqual(yield* Queue.take(statuses), "completed");
+        const quoted = yield* Queue.take(lent.quoted);
+        assert.include(quoted, "Tests pass.");
+        assert.strictEqual(yield* Queue.size(lent.tells), 0);
+        assert.strictEqual(lent.sends.length, 1);
+      }),
+    ),
+  );
+
+  it.effect(
+    "a persistent follow read failure marks the task failed and tells the voice tracking was lost",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { service, lent } = yield* makeHarness({
+            openai: true,
+            followWaitReadFailsAlways: true,
+          });
+          const { callId } = yield* service.start({ threadId, offerSdp: "offer" }, owner);
+          const events = yield* collect(service.watch({ threadId, callId }, owner));
+          yield* Queue.offer(lent.toolCalls, {
+            id: "tool-1",
+            instruction: "deploy",
+            contaminated: false,
+          });
+          yield* Queue.take(lent.replied);
+          for (let second = 0; second < 3; second += 1) {
+            yield* TestClock.adjust("1 second");
+            yield* Effect.yieldNow;
+          }
+          assert.strictEqual(
+            yield* Queue.take(lent.tells),
+            "The server lost track of the task you sent; its result could not be read. Tell the user to check the thread before sending it again.",
+          );
+          assert.strictEqual(yield* Queue.size(lent.quoted), 0);
+          yield* service.hangup({ threadId, callId }, owner);
+          const seen = yield* Fiber.join(events);
+          const failed = seen.some(
+            (event) =>
+              event.type === "live" &&
+              event.tasks?.some(
+                (task) => task.messageId === lent.sends[0]!.messageId && task.status === "failed",
+              ) === true,
+          );
+          assert.isTrue(failed);
+          assert.strictEqual(lent.sends.length, 1);
+        }),
+      ),
+  );
+
   it.effect("two tasks from one response are sent in the order the voice emitted them", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1257,6 +1425,34 @@ describe("ThreadCallService", () => {
           reason: NOT_SENT_QUOTED,
         });
         assert.strictEqual(lent.sends.length, 1);
+      }),
+    ),
+  );
+
+  it.effect.each([
+    { code: 1000, reason: "provider-closed", hangups: 0 },
+    { code: 1006, reason: "provider-error", hangups: 1 },
+  ] as const)("the real sideband maps a close with code %s to %s", ({ code, reason, hangups }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { service, sockets, providerRequests } = yield* makeHarness({
+          voice: "real",
+        });
+        const { call, socket } = yield* openCall(
+          service.start({ threadId, offerSdp: "offer" }, owner),
+          sockets,
+        );
+        const events = yield* collect(service.watch({ threadId, callId: call.callId }, owner));
+        socket.close(code);
+        assert.deepStrictEqual(yield* Fiber.join(events), [
+          { type: "live" },
+          { type: "ended", reason },
+        ]);
+        if (hangups > 0) yield* Effect.yieldNow;
+        assert.deepStrictEqual(
+          providerRequests.filter((request) => request.endsWith("/hangup")),
+          hangups === 0 ? [] : ["POST /v1/realtime/calls/rtc_1/hangup"],
+        );
       }),
     ),
   );

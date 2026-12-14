@@ -14,6 +14,7 @@ import {
   type ProjectBotCreateInput,
   ProviderInstanceId,
   ThreadId,
+  UNATTRIBUTABLE_MEMBER_ID,
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -375,6 +376,54 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
       );
       yield* settled;
       expect(sends.at(-1)?.requestedByMemberId).toBe("bea");
+    }).pipe(Effect.provide(layerBoard)),
+  );
+
+  it.effect("an active run's unattributable marker is preserved on its post", () =>
+    Effect.gen(function* () {
+      sends.length = 0;
+      const board = yield* ProjectBoard.ProjectBoard;
+      const repository = yield* Repository.ProjectBoardRepository;
+      activeRuns.set(reviewer, {
+        userMessageId: "message:agent-relay",
+        requestedByMemberId: UNATTRIBUTABLE_MEMBER_ID,
+      });
+      const posted = yield* board.post(
+        { kind: "agent", threadId: reviewer },
+        postInput("marker-run", "reply", [boardThreadParticipantId(builder)]),
+      );
+      yield* settled;
+
+      const stored = yield* repository.read({ projectId: projectA, limit: 50 });
+      expect(stored.posts.find((post) => post.postId === posted.postId)?.requestedByMemberId).toBe(
+        UNATTRIBUTABLE_MEMBER_ID,
+      );
+      expect(sends).toEqual([]);
+      activeRuns.delete(reviewer);
+    }).pipe(Effect.provide(layerBoard)),
+  );
+
+  it.effect("an agent's post with no active run starts an unattributable chain", () =>
+    Effect.gen(function* () {
+      sends.length = 0;
+      const board = yield* ProjectBoard.ProjectBoard;
+      const repository = yield* Repository.ProjectBoardRepository;
+      activeRuns.delete(reviewer);
+      const posted = yield* board.post(
+        { kind: "agent", threadId: reviewer },
+        postInput("no-active-run", "reply", [boardThreadParticipantId(builder)]),
+      );
+      yield* settled;
+
+      const stored = yield* repository.read({ projectId: projectA, limit: 50 });
+      expect(stored.posts.find((post) => post.postId === posted.postId)?.requestedByMemberId).toBe(
+        UNATTRIBUTABLE_MEMBER_ID,
+      );
+      const page = yield* board.read({ projectId: projectA });
+      expect(page.posts.find((post) => post.postId === posted.postId)?.deliveries[0]?.status).toBe(
+        "refused",
+      );
+      expect(sends).toEqual([]);
     }).pipe(Effect.provide(layerBoard)),
   );
 

@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
   BoardPostId,
@@ -19,6 +20,7 @@ import {
   ProviderInteractionMode,
   RuntimeMode,
   ThreadId,
+  UNATTRIBUTABLE_MEMBER_ID,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -38,7 +40,21 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
+import * as McpWriteProvenance from "./McpWriteProvenance.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
+import * as AssetSigner from "../assets/AssetSigner.ts";
+import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
+import * as GitManager from "../git/GitManager.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as IssueService from "../issue/IssueService.ts";
+import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
+import * as PullRequestReviewGuideService from "../pullRequest/PullRequestReviewGuideService.ts";
+import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
+import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
+import * as IssuesHandlers from "./toolkits/issues/handlers.ts";
+import * as PullRequestsHandlers from "./toolkits/pullRequests/handlers.ts";
 import * as BoardHandlers from "./toolkits/board/handlers.ts";
 import { BoardToolkit } from "./toolkits/board/tools.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -194,6 +210,227 @@ const probeHandlers: McpToolAccess.Handlers<typeof ProbeToolkit.tools> = {
 const layerProbeHandlers = McpToolAccess.toLayer(ProbeToolkit, probeHandlers);
 
 const unchecked = () => ran;
+
+it.effect("defaults write provenance to the unattributable marker", () =>
+  Effect.gen(function* () {
+    const provenance = yield* McpWriteProvenance.McpWriteProvenance;
+    expect(provenance).toEqual(Option.some(UNATTRIBUTABLE_MEMBER_ID));
+  }),
+);
+
+it.effect("refuses a write declaration without provenance stamping at construction", () =>
+  Effect.gen(function* () {
+    const BadToolkit = Toolkit.make(Tool.make("unstamped_write", probe));
+    const built = yield* Layer.build(
+      McpToolAccess.HandlersLayer.layer(
+        McpToolAccess.toLayer(BadToolkit, {
+          unstamped_write: McpToolAccess.__testing.unstampedWrite(() => ran),
+        }),
+      ),
+    ).pipe(Effect.scoped, Effect.exit);
+    expect(Exit.isFailure(built) && Cause.pretty(built.cause)).toContain(
+      "does not declare provenance stamping",
+    );
+  }),
+);
+
+const ProvenanceToolkit = Toolkit.make(
+  Tool.make("provenance", {
+    success: Schema.Struct({ provenance: Schema.NullOr(Schema.String) }),
+    failure: OrchestratorMcpFailure,
+    failureMode: "return" as const,
+    dependencies: [
+      McpInvocationContext.McpInvocationContext,
+      ThreadManagement.ThreadManagementService,
+    ],
+  }),
+);
+const layerProvenanceHandlers = McpToolAccess.toLayer(ProvenanceToolkit, {
+  provenance: McpToolAccess.writes(() =>
+    Effect.gen(function* () {
+      const provenance = yield* McpWriteProvenance.McpWriteProvenance;
+      return {
+        provenance: Option.match(provenance, {
+          onNone: () => null,
+          onSome: (value) => value,
+        }),
+      };
+    }),
+  ),
+});
+const decodeProvenanceOutcome = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ provenance: Schema.NullOr(Schema.String) })),
+);
+const callProvenance = (
+  scope: McpInvocationContext.McpInvocationScope,
+  threads: Layer.Layer<ThreadManagement.ThreadManagementService>,
+) =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const { content } = yield* server
+      .callTool({ name: "provenance", arguments: {} })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, mcpClient),
+      );
+    return (yield* decodeProvenanceOutcome(
+      content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+    )).provenance;
+  }).pipe(
+    Effect.provide(
+      McpHttpServer.toolkitRegistration(ProvenanceToolkit, layerProvenanceHandlers).pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(threads),
+      ),
+    ),
+  );
+
+const provenanceThreads = (input: {
+  readonly shell: OrchestrationV2ThreadShell | null;
+  readonly runs?: ReadonlyArray<unknown>;
+  readonly failRuns?: boolean;
+}) =>
+  Layer.mock(ThreadManagement.ThreadManagementService)({
+    getThreadShell: () => Effect.succeed(input.shell),
+    getProjectThreadRecords: () =>
+      input.failRuns === true
+        ? Effect.die("unreadable projection")
+        : Effect.succeed({ runs: input.runs ?? [] } as never),
+  });
+
+const provenanceThreadId = ThreadId.make("thread:provenance");
+const ownerRunId = RunId.make("run:provenance-owner");
+const memberRunId = RunId.make("run:provenance-member");
+
+it.effect.each([
+  {
+    label: "an owner-started run",
+    scope: threadCaller(provenanceThreadId),
+    shell: liveThreadShell(provenanceThreadId, { activeRunId: ownerRunId }),
+    runs: [{ id: ownerRunId }],
+    failRuns: false,
+    expected: Option.none<string>(),
+  },
+  {
+    label: "a member-started run",
+    scope: threadCaller(provenanceThreadId),
+    shell: liveThreadShell(provenanceThreadId, { activeRunId: memberRunId }),
+    runs: [{ id: memberRunId, requestedByMemberId: "member:ana" }],
+    failRuns: false,
+    expected: Option.some("member:ana"),
+  },
+  {
+    label: "a thread with no active run",
+    scope: threadCaller(provenanceThreadId),
+    shell: liveThreadShell(provenanceThreadId, { activeRunId: null }),
+    runs: [],
+    failRuns: false,
+    expected: Option.some(UNATTRIBUTABLE_MEMBER_ID),
+  },
+  {
+    label: "a shell whose run is missing",
+    scope: threadCaller(provenanceThreadId),
+    shell: liveThreadShell(provenanceThreadId, { activeRunId: memberRunId }),
+    runs: [],
+    failRuns: false,
+    expected: Option.some(UNATTRIBUTABLE_MEMBER_ID),
+  },
+  {
+    label: "an unreadable projection",
+    scope: threadCaller(provenanceThreadId),
+    shell: liveThreadShell(provenanceThreadId, { activeRunId: memberRunId }),
+    runs: [],
+    failRuns: true,
+    expected: Option.some(UNATTRIBUTABLE_MEMBER_ID),
+  },
+  {
+    label: "a threadless owner-approved client",
+    scope: clientCaller("full-access"),
+    shell: null,
+    runs: [],
+    failRuns: false,
+    expected: Option.none<string>(),
+  },
+  {
+    label: "a threadless scope with no client",
+    scope: { ...clientCaller("full-access"), client: undefined },
+    shell: null,
+    runs: [],
+    failRuns: false,
+    expected: Option.some(UNATTRIBUTABLE_MEMBER_ID),
+  },
+])("computes $label provenance as $expected", ({ scope, shell, runs, failRuns, expected }) =>
+  Effect.gen(function* () {
+    const provenance = yield* McpWriteProvenance.writeProvenanceOf(scope).pipe(
+      Effect.provide(provenanceThreads({ shell, runs, failRuns })),
+    );
+    expect(provenance).toEqual(expected);
+  }),
+);
+
+it.effect("stamps the calling run's provenance into a write at dispatch", () =>
+  Effect.gen(function* () {
+    const member = yield* callProvenance(
+      threadCaller(provenanceThreadId),
+      provenanceThreads({
+        shell: liveThreadShell(provenanceThreadId, { activeRunId: memberRunId }),
+        runs: [{ id: memberRunId, requestedByMemberId: "member:ana" }],
+      }),
+    );
+    expect(member).toBe("member:ana");
+    const owner = yield* callProvenance(
+      threadCaller(provenanceThreadId),
+      provenanceThreads({
+        shell: liveThreadShell(provenanceThreadId, { activeRunId: ownerRunId }),
+        runs: [{ id: ownerRunId }],
+      }),
+    );
+    expect(owner).toBeNull();
+  }),
+);
+
+it.effect("every registered write tool carries provenance stamping", () =>
+  Effect.gen(function* () {
+    const effectHandlerLayers = Layer.mergeAll(
+      McpToolAccess.HandlersLayer.layer(AttachmentHandlers.layer),
+      McpToolAccess.HandlersLayer.layer(IssuesHandlers.layer),
+      McpToolAccess.HandlersLayer.layer(PullRequestsHandlers.layer),
+    ).pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(AssetSigner.AssetSigner)({}),
+          Layer.mock(PendingUploadOwners.PendingUploadOwners)({ owns: () => true }),
+          Layer.mock(Orchestrator.OrchestratorV2)({}),
+          Layer.mock(IssueService.IssueService)({}),
+          Layer.mock(ThreadIssueService.ThreadIssueService)({}),
+          Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
+          Layer.mock(PullRequestWatchService.PullRequestWatchService)({}),
+          Layer.mock(PullRequestService.PullRequestService)({}),
+          Layer.mock(GitManager.GitManager)({}),
+          Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
+          Layer.mock(ProjectService.ProjectService)({}),
+          Layer.mock(ServerSettings.ServerSettingsService)({}),
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    );
+    yield* Layer.build(effectHandlerLayers).pipe(Effect.scoped);
+
+    const entries = McpHttpServer.registeredToolAccess();
+    expect(entries.length).toBeGreaterThan(0);
+    for (const entry of entries) {
+      expect(entry.kind, entry.tool).toBeDefined();
+      if (entry.kind === "write") {
+        expect(entry.stampsWrites, entry.tool).toBe(true);
+      } else {
+        expect(entry.kind, entry.tool).toBe("read");
+        expect(entry.stampsWrites, entry.tool).toBe(false);
+      }
+    }
+    expect(entries.some((entry) => entry.kind === "write")).toBe(true);
+  }),
+);
 
 // `@ts-expect-error` fails the build if one ever compiles. Never called.
 export const refusedAtCompileTime = () => {

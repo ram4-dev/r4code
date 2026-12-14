@@ -24,6 +24,7 @@ import {
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
+  UNATTRIBUTABLE_MEMBER_ID,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
@@ -818,7 +819,8 @@ describe("orchestrator MCP toolkit", () => {
         );
         expect(statusAgain.isError).not.toBe(true);
         // A task wait reads result transfers and runs from the child; the parent's stay unread.
-        expect(runReads).toHaveLength(runReadsBeforeStatus + 1);
+        // The dispatch edge also reads the calling run's provenance for this write.
+        expect(runReads).toHaveLength(runReadsBeforeStatus + 2);
         expect(transferReads).toHaveLength(transferReadsBeforeStatus + 1);
         expect(
           threadRecordReads
@@ -899,7 +901,10 @@ describe("orchestrator MCP toolkit", () => {
       Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
       Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
       Layer.provide(
-        Layer.mock(ProjectService.ProjectService)({ workspaceScanDirectory: Effect.succeed }),
+        Layer.mock(ProjectService.ProjectService)({
+          workspaceScanDirectory: Effect.succeed,
+          getById: () => Effect.succeedNone,
+        }),
       ),
       Layer.provide(
         Layer.merge(Layer.mock(RemoteDelegation.RemoteDelegation)({}), HandoffTestkit.layerUnused),
@@ -1146,8 +1151,8 @@ describe("orchestrator MCP toolkit", () => {
       ]);
       expect(yield* requestStatus).toBe("pending");
 
-      // The same editor launders the answer through a third thread: `t3_thread_send` writes the
-      // message, so an agent wrote it and it carries no member.
+      // The same editor relays the answer through a third thread: `t3_thread_send` stamps the
+      // calling run's member, so the write stays the editor's.
       const thirdThreadId = ThreadId.make("thread:bot-answer-third");
       yield* orchestrator.dispatch({
         type: "thread.create",
@@ -1175,8 +1180,9 @@ describe("orchestrator MCP toolkit", () => {
         createdBy: "agent",
         creationSource: "mcp",
         senderThreadId: editorThreadId,
+        requestedByMemberId: "member:beto",
       });
-      expect(thirdProjection.messages.at(-1)).not.toHaveProperty("requestedByMemberId");
+      expect(thirdProjection.runs.at(-1)?.requestedByMemberId).toBe("member:beto");
       // The third thread's run is live, so the refusal is the rule, not an ended caller run.
       expect(thirdProjection.runs.some((run) => run.status === "running")).toBe(true);
       const launderedCall = yield* respond(thirdThreadId);
@@ -1499,6 +1505,104 @@ describe("orchestrator MCP toolkit", () => {
         },
       ]);
       expect(yield* harness.requestStatus).toBe("pending");
+    }).pipe(Effect.provide(botAnswerLayer(botThreadId)));
+  });
+
+  it.effect("thread and task MCP writes stamp the calling run's marker", () => {
+    const botThreadId = ThreadId.make("thread:marker-writes-bot-run");
+    const requestId = RuntimeRequestId.make("request:marker-writes-bot");
+    return Effect.gen(function* () {
+      const harness = yield* botQuestionHarness(botThreadId, requestId);
+      const markerCaller = ThreadId.make("thread:marker-writes-caller");
+      const markerTarget = ThreadId.make("thread:marker-writes-target");
+      yield* harness.createThread(markerCaller, "Marker agent");
+      yield* harness.createThread(markerTarget, "Marker target");
+      yield* harness.sendMessage(
+        markerCaller,
+        "start",
+        "Marker work.",
+        "defer_start",
+        UNATTRIBUTABLE_MEMBER_ID,
+      );
+      yield* harness.markRunning(markerCaller);
+
+      const sent = yield* harness.invokeAs(
+        "t3_thread_send",
+        { threadId: markerTarget, message: "Marker relay." },
+        markerCaller,
+      );
+      expect(sent.isError).not.toBe(true);
+      const targetProjection = yield* harness.orchestrator.getThreadProjection(markerTarget);
+      expect(targetProjection.messages.at(-1)?.requestedByMemberId).toBe(UNATTRIBUTABLE_MEMBER_ID);
+      expect(targetProjection.runs.at(-1)?.requestedByMemberId).toBe(UNATTRIBUTABLE_MEMBER_ID);
+
+      const queueThreadId = ThreadId.make("thread:marker-writes-queue");
+      yield* harness.createThread(queueThreadId, "Marker queue");
+      yield* harness.sendMessage(
+        queueThreadId,
+        "active",
+        "Current work.",
+        "defer_start",
+        "member:bea",
+      );
+      yield* harness.markRunning(queueThreadId);
+      yield* harness.sendMessage(
+        queueThreadId,
+        "queued",
+        "Queued work.",
+        "queue_after_active",
+        "member:bea",
+      );
+      const queued = (yield* harness.orchestrator.getThreadProjection(queueThreadId)).runs.find(
+        (run) => run.status === "queued",
+      )!;
+      const edited = yield* harness.invokeAs(
+        "t3_queue",
+        {
+          action: "edit",
+          threadId: queueThreadId,
+          queuedRunId: queued.id,
+          text: "Marker rewrite.",
+        },
+        markerCaller,
+      );
+      expect(edited.isError).not.toBe(true);
+      const editedProjection = yield* harness.orchestrator.getThreadProjection(queueThreadId);
+      const editedRun = editedProjection.runs.find((run) => run.id === queued.id)!;
+      expect(editedRun.requestedByMemberId).toBe(UNATTRIBUTABLE_MEMBER_ID);
+      expect(
+        editedProjection.messages.find((message) => message.id === editedRun.userMessageId)
+          ?.requestedByMemberId,
+      ).toBe(UNATTRIBUTABLE_MEMBER_ID);
+
+      const created = yield* harness.invokeAs(
+        "create_threads",
+        { threads: [{ prompt: "Child work." }] },
+        markerCaller,
+      );
+      expect(created.isError).not.toBe(true);
+      const createdThreadId = (
+        created.structuredContent as { readonly threads: ReadonlyArray<{ threadId: ThreadId }> }
+      ).threads[0]!.threadId;
+      const childProjection = yield* harness.orchestrator.getThreadProjection(createdThreadId);
+      expect(childProjection.messages.at(-1)?.requestedByMemberId).toBe(UNATTRIBUTABLE_MEMBER_ID);
+      expect(childProjection.runs.at(-1)?.requestedByMemberId).toBe(UNATTRIBUTABLE_MEMBER_ID);
+
+      const delegated = yield* harness.invokeAs(
+        "delegate_task",
+        { task: "Marker delegated work.", mode: "async" },
+        markerCaller,
+      );
+      expect(delegated.isError).not.toBe(true);
+      const delegatedThreadId = (
+        delegated.structuredContent as { readonly childThreadId: ThreadId | null }
+      ).childThreadId!;
+      const delegatedProjection =
+        yield* harness.orchestrator.getThreadProjection(delegatedThreadId);
+      expect(delegatedProjection.messages.at(-1)?.requestedByMemberId).toBe(
+        UNATTRIBUTABLE_MEMBER_ID,
+      );
+      expect(delegatedProjection.runs.at(-1)?.requestedByMemberId).toBe(UNATTRIBUTABLE_MEMBER_ID);
     }).pipe(Effect.provide(botAnswerLayer(botThreadId)));
   });
 

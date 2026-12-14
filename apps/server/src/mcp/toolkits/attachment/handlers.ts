@@ -12,6 +12,7 @@ import * as Upload from "../../../assets/AttachmentUpload.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as McpWriteProvenance from "../../McpWriteProvenance.ts";
 import { isThreadManagementError, threadManagementFailure } from "../../OrchestratorMcpService.ts";
 import { dispatchFailure, newCommandId, readThread, unavailable } from "../../threadAccess.ts";
 import { AttachmentToolkit } from "./tools.ts";
@@ -105,6 +106,9 @@ export const layer = McpToolAccess.toLayer(
             );
             const commandId = yield* newCommandId();
             const messageId = MessageId.make(commandId);
+            const requestedByMemberId = McpWriteProvenance.requestedByMemberIdOf(
+              yield* McpWriteProvenance.McpWriteProvenance,
+            );
             const result = yield* ThreadMessageIntake.sendToThread({
               projectId: projection.thread.projectId,
               threadId: projection.thread.id,
@@ -114,6 +118,7 @@ export const layer = McpToolAccess.toLayer(
               text: input.message ?? "",
               attachments,
               mode: "auto",
+              ...(requestedByMemberId === undefined ? {} : { requestedByMemberId }),
               createdBy: "agent",
               creationSource: "mcp",
             }).pipe(

@@ -2,6 +2,7 @@ import {
   BOARD_AGENT_REPLY_LIMIT,
   BOARD_READ_MAX_LIMIT,
   BOARD_OWNER_PARTICIPANT_ID,
+  UNATTRIBUTABLE_MEMBER_ID,
   type BoardDelivery,
   type BoardParticipant,
   type BoardParticipantId,
@@ -413,7 +414,7 @@ export const make = Effect.gen(function* () {
    * hop further; any other run starts a new chain. The member is always the run's.
    */
   const agentChain = Effect.fnUntraced(function* (threadId: ThreadId) {
-    const fresh = { hop: 0, requestedByMemberId: null as string | null };
+    const fresh = { hop: 0, requestedByMemberId: UNATTRIBUTABLE_MEMBER_ID as string | null };
     const shell = yield* threads.getThreadShell(threadId);
     if (shell === null || shell.activeRunId === null) return fresh;
     const { runs } = yield* threads.getProjectThreadRecords(

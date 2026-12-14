@@ -32,6 +32,7 @@ import {
   callerLinkOrigin,
 } from "./linkOrigin.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import * as McpWriteProvenance from "./McpWriteProvenance.ts";
 import { confineSharedProjectAgent } from "./sharedProjectConfinement.ts";
 import { resolveInteractionMode, resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import {
@@ -122,6 +123,41 @@ export class Declaration<out Handler> {
   }
 }
 
+interface DeclarationMeta {
+  readonly kind: "read" | "write";
+  readonly stampsWrites: boolean;
+}
+
+const declarationMetadata = new WeakMap<object, DeclarationMeta>();
+const toolkitDeclarations = new WeakMap<object, ReadonlyArray<RecordedToolDeclaration>>();
+
+export interface RecordedToolDeclaration {
+  readonly tool: string;
+  readonly kind: DeclarationMeta["kind"] | undefined;
+  readonly stampsWrites: boolean;
+}
+
+export const toolAccessDeclarations = (toolkit: object): ReadonlyArray<RecordedToolDeclaration> =>
+  toolkitDeclarations.get(toolkit) ?? [];
+
+const rememberDeclaration = <Handler>(
+  declaration: Declaration<Handler>,
+  meta: DeclarationMeta,
+): Declaration<Handler> => {
+  declarationMetadata.set(declaration, meta);
+  return declaration;
+};
+
+const combineDeclarationMeta = (
+  first: DeclarationMeta,
+  second: DeclarationMeta,
+): DeclarationMeta => ({
+  kind: first.kind === "write" || second.kind === "write" ? "write" : "read",
+  stampsWrites:
+    (first.kind !== "write" || first.stampsWrites) &&
+    (second.kind !== "write" || second.stampsWrites),
+});
+
 const refuseReadOnlyClient = McpInvocationContext.McpInvocationContext.pipe(
   Effect.flatMap((scope) =>
     scope.client?.access === "read-only"
@@ -151,9 +187,12 @@ const requireThreadCaller = McpInvocationContext.McpInvocationContext.pipe(
 );
 
 export const reads = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
-  declare(
-    (params: P) => handle(params),
-    () => Effect.void,
+  rememberDeclaration(
+    declare(
+      (params: P) => handle(params),
+      () => Effect.void,
+    ),
+    { kind: "read", stampsWrites: false },
   );
 
 // Each of these reads holds one of the server's four SQLite readers for seconds on a large
@@ -165,16 +204,25 @@ export const readsHistory = <P, A, E, R>(handle: (params: P) => Effect.Effect<A,
   reads((params: P) => historyReads.withPermits(1)(handle(params)));
 
 export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
-  declare((params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))), undefined);
+  rememberDeclaration(
+    declare(
+      (params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))),
+      undefined,
+    ),
+    { kind: "read", stampsWrites: false },
+  );
 
 export const actsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
-  declare(
-    (params: P) =>
-      requireThreadCaller.pipe(
-        Effect.andThen(writingCaller),
-        Effect.flatMap(() => handle(params)),
-      ),
-    undefined,
+  rememberDeclaration(
+    declare(
+      (params: P) =>
+        requireThreadCaller.pipe(
+          Effect.andThen(writingCaller),
+          Effect.flatMap(() => handle(params)),
+        ),
+      undefined,
+    ),
+    { kind: "write", stampsWrites: true },
   );
 
 /**
@@ -189,17 +237,20 @@ export const writes = <P, A, E, R>(
     readonly linkedCallers?: "allowed";
   },
 ) =>
-  declare(
-    (params: P) =>
-      orchestratingCaller.pipe(
-        Effect.tap((caller) =>
-          options?.linkedCallers === "allowed"
-            ? Effect.void
-            : assertNotLinked(caller, "change this environment's scheduled tasks"),
+  rememberDeclaration(
+    declare(
+      (params: P) =>
+        orchestratingCaller.pipe(
+          Effect.tap((caller) =>
+            options?.linkedCallers === "allowed"
+              ? Effect.void
+              : assertNotLinked(caller, "change this environment's scheduled tasks"),
+          ),
+          Effect.flatMap(() => handle(params)),
         ),
-        Effect.flatMap(() => handle(params)),
-      ),
-    () => orchestratingCaller,
+      () => orchestratingCaller,
+    ),
+    { kind: "write", stampsWrites: true },
   );
 
 /**
@@ -214,21 +265,27 @@ export const writesOwnerWork = <P, A, E, R>(
     Effect.tap((caller) => assertNotLinked(caller, what)),
     Effect.tap((caller) => assertBroadestAccess(caller, what)),
   );
-  return declare(
-    (params: P) => check.pipe(Effect.flatMap(() => handle(params))),
-    () => check,
+  return rememberDeclaration(
+    declare(
+      (params: P) => check.pipe(Effect.flatMap(() => handle(params))),
+      () => check,
+    ),
+    { kind: "write", stampsWrites: true },
   );
 };
 
 /** Requires handler capability checks, not thread control; linked work is refused the same way. */
 export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
-  declare(
-    (params: P) =>
-      writingCaller.pipe(
-        Effect.tap((caller) => assertNotLinked(caller, "start work here that is not its link's")),
-        Effect.flatMap(() => handle(params)),
-      ),
-    () => writingCaller,
+  rememberDeclaration(
+    declare(
+      (params: P) =>
+        writingCaller.pipe(
+          Effect.tap((caller) => assertNotLinked(caller, "start work here that is not its link's")),
+          Effect.flatMap(() => handle(params)),
+        ),
+      () => writingCaller,
+    ),
+    { kind: "write", stampsWrites: true },
   );
 
 export const writesThreads = <P, A, E, R>(
@@ -237,35 +294,38 @@ export const writesThreads = <P, A, E, R>(
   /** Set when the call also changes environment state a fenced link may not, naming it after "cannot". */
   notLinked?: string,
 ) =>
-  declare(
-    (params: P) =>
-      Effect.gen(function* () {
-        const caller = yield* writingCaller;
-        if (notLinked !== undefined) yield* assertNotLinked(caller, notLinked);
-        for (const threadId of threads(params)) {
-          if (threadId === undefined || threadId === caller.scope.thread?.threadId) continue;
-          const target = yield* caller.threads
-            .getThreadShell(threadId)
-            .pipe(Effect.mapError(unavailable));
-          if (target !== null && target.deletedAt === null) {
-            yield* assertTargetWithinLimits(caller.limits, target);
-            yield* assertSameLink(caller, target);
+  rememberDeclaration(
+    declare(
+      (params: P) =>
+        Effect.gen(function* () {
+          const caller = yield* writingCaller;
+          if (notLinked !== undefined) yield* assertNotLinked(caller, notLinked);
+          for (const threadId of threads(params)) {
+            if (threadId === undefined || threadId === caller.scope.thread?.threadId) continue;
+            const target = yield* caller.threads
+              .getThreadShell(threadId)
+              .pipe(Effect.mapError(unavailable));
+            if (target !== null && target.deletedAt === null) {
+              yield* assertTargetWithinLimits(caller.limits, target);
+              yield* assertSameLink(caller, target);
+            }
           }
-        }
-        // Modes can rise after this check; the orchestrator rechecks under lock and records refusal before handlers wrap errors.
-        const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
-        return yield* handle(params).pipe(
-          Effect.provideService(DispatchModeLimit, { ...caller.limits, refused }),
-          Effect.catch((error) =>
-            Effect.flatMap(Ref.get(refused), (refusal) =>
-              Effect.fail<E | OrchestratorMcpFailure>(
-                refusal === undefined ? error : escalationDenied(refusal),
+          // Modes can rise after this check; the orchestrator rechecks under lock and records refusal before handlers wrap errors.
+          const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
+          return yield* handle(params).pipe(
+            Effect.provideService(DispatchModeLimit, { ...caller.limits, refused }),
+            Effect.catch((error) =>
+              Effect.flatMap(Ref.get(refused), (refusal) =>
+                Effect.fail<E | OrchestratorMcpFailure>(
+                  refusal === undefined ? error : escalationDenied(refusal),
+                ),
               ),
             ),
-          ),
-        );
-      }),
-    () => writingCaller,
+          );
+        }),
+      () => writingCaller,
+    ),
+    { kind: "write", stampsWrites: true },
   );
 
 const escalationDenied = (refusal: DispatchModeRefusal) =>
@@ -308,14 +368,17 @@ export const startsThreads = <P, A, E, R>(
       linkOrigin: callerLinkOrigin(caller),
     } satisfies StartedModes;
   });
-  return declare(
-    (params: P) =>
-      Effect.gen(function* () {
-        const caller = yield* writingCaller;
-        if (linked !== "stamped") yield* assertNotLinked(caller, linked.refused);
-        return yield* handle(params, yield* started(caller, params));
-      }),
-    (params: P) => Effect.flatMap(writingCaller, (caller) => started(caller, params)),
+  return rememberDeclaration(
+    declare(
+      (params: P) =>
+        Effect.gen(function* () {
+          const caller = yield* writingCaller;
+          if (linked !== "stamped") yield* assertNotLinked(caller, linked.refused);
+          return yield* handle(params, yield* started(caller, params));
+        }),
+      (params: P) => Effect.flatMap(writingCaller, (caller) => started(caller, params)),
+    ),
+    { kind: "write", stampsWrites: true },
   );
 };
 
@@ -328,17 +391,24 @@ export const either = <P, A, E, R, A2, E2, R2>(
   const remotes = [remoteCheckOf(first), remoteCheckOf(second)] as ReadonlyArray<
     RemoteCheck<P> | undefined
   >;
-  return declare(
-    (params: P): Effect.Effect<A | A2, E | E2, R | R2> =>
-      useFirst(params) ? checkedHandler(first)(params) : checkedHandler(second)(params),
-    (params) =>
-      remotes[useFirst(params) ? 0 : 1]?.(params) ??
-      Effect.fail(
-        new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: "This action acts as the calling thread, which is here. Omit environmentId.",
-        }),
-      ),
+  const meta = combineDeclarationMeta(
+    declarationMetadata.get(first) ?? { kind: "read", stampsWrites: false },
+    declarationMetadata.get(second) ?? { kind: "read", stampsWrites: false },
+  );
+  return rememberDeclaration(
+    declare(
+      (params: P): Effect.Effect<A | A2, E | E2, R | R2> =>
+        useFirst(params) ? checkedHandler(first)(params) : checkedHandler(second)(params),
+      (params) =>
+        remotes[useFirst(params) ? 0 : 1]?.(params) ??
+        Effect.fail(
+          new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "This action acts as the calling thread, which is here. Omit environmentId.",
+          }),
+        ),
+    ),
+    meta,
   );
 };
 
@@ -350,10 +420,13 @@ export const afterForwarding = <P, A, E, R, E2, R2>(
   declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
   forwarded: Forwarded<P, A, E2, R2>,
 ) =>
-  declare(
-    checkedHandler(declaration) as (params: P) => Effect.Effect<A, E | E2, R | R2>,
-    remoteCheckOf(declaration) as RemoteCheck<P> | undefined,
-    forwarded,
+  rememberDeclaration(
+    declare(
+      checkedHandler(declaration) as (params: P) => Effect.Effect<A, E | E2, R | R2>,
+      remoteCheckOf(declaration) as RemoteCheck<P> | undefined,
+      forwarded,
+    ),
+    declarationMetadata.get(declaration) ?? { kind: "read", stampsWrites: false },
   );
 
 const fullAccessRequired =
@@ -384,13 +457,16 @@ export const writesEnvironment = <P, A, E, R>(
       assertFullAccessNamingLink(caller, fullAccessRequired, changesEnvironment),
     ),
   );
-  return declare(
-    (params: P) => check.pipe(Effect.flatMap(() => handle(params, check))),
-    // Linked work never reaches a link at all; that is checked as the call goes.
-    () =>
-      orchestratingCaller.pipe(
-        Effect.tap((caller) => assertFullAccess(caller, fullAccessRequired)),
-      ),
+  return rememberDeclaration(
+    declare(
+      (params: P) => check.pipe(Effect.flatMap(() => handle(params, check))),
+      // Linked work never reaches a link at all; that is checked as the call goes.
+      () =>
+        orchestratingCaller.pipe(
+          Effect.tap((caller) => assertFullAccess(caller, fullAccessRequired)),
+        ),
+    ),
+    { kind: "write", stampsWrites: true },
   );
 };
 
@@ -458,6 +534,26 @@ const THREAD_ONLY = new Set<unknown>([
  * environment, which checks the rest. The handler here never sees
  * `environmentId`, so it cannot leak into what it writes.
  */
+const recordToolkitDeclarations = <Tools extends Record<string, Tool.Any>>(
+  toolkit: Toolkit.Toolkit<Tools>,
+  declarations: Handlers<Tools>,
+) => {
+  toolkitDeclarations.set(
+    toolkit,
+    Object.entries<Declaration<unknown>>(declarations).flatMap(([tool, declaration]) => {
+      if (toolkit.tools[tool] === undefined) return [];
+      const meta = declarationMetadata.get(declaration);
+      return [
+        {
+          tool,
+          kind: meta?.kind,
+          stampsWrites: meta?.stampsWrites ?? false,
+        },
+      ];
+    }),
+  );
+};
+
 const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record<string, Tool.Any>>(
   toolkit: Toolkit.Toolkit<Tools>,
   declarations: Handlers<Tools>,
@@ -469,6 +565,11 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
   for (const [name, declaration] of Object.entries<Declaration<unknown>>(declarations)) {
     const tool = toolkit.tools[name];
     if (tool === undefined) continue;
+    const meta = declarationMetadata.get(declaration);
+    if (meta?.kind === "write" && !meta.stampsWrites)
+      return yield* Effect.die(
+        `${name} writes but does not declare provenance stamping; only declared write tools may be registered.`,
+      );
     const remote = remoteCheckOf(declaration);
     if (
       remote === undefined &&
@@ -505,6 +606,9 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
   }
   // The MCP result of a declared failure is its message, so its code is noted here for analytics.
   for (const [name, handle] of Object.entries(handlers)) {
+    const declaration = declarations[name as keyof Handlers<Tools>];
+    const meta = declaration === undefined ? undefined : declarationMetadata.get(declaration);
+    const stampsWrite = meta?.kind === "write" && meta.stampsWrites;
     handlers[name] = (params: unknown) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
@@ -517,9 +621,18 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
               params.environmentId as EnvironmentId | undefined,
             ) !== undefined,
         );
-        const result = yield* (
-          handle as (params: unknown) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>
-        )(params);
+        const invoke = () =>
+          (handle as (params: unknown) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>)(
+            params,
+          );
+        const result = yield* stampsWrite
+          ? Effect.gen(function* () {
+              const provenance = yield* McpWriteProvenance.writeProvenanceOf(scope);
+              return yield* invoke().pipe(
+                Effect.provideService(McpWriteProvenance.McpWriteProvenance, provenance),
+              );
+            })
+          : invoke();
         return narrow === undefined ? result : narrow(result);
       }).pipe(
         Effect.tapError(
@@ -531,16 +644,32 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         ),
       );
   }
+  recordToolkitDeclarations(toolkit, declarations);
   return handlers as Toolkit.HandlersFrom<Tools>;
 });
+
+export const __testing = {
+  /** A declaration that claims to write without the provenance stamping declaration. */
+  unstampedWrite: <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
+    rememberDeclaration(
+      declare(
+        (params: P) => handle(params),
+        () => Effect.void,
+      ),
+      { kind: "write", stampsWrites: false },
+    ),
+  declarationMetadata: (declaration: Declaration<unknown>) => declarationMetadata.get(declaration),
+};
 
 export const toLayer = <Tools extends Record<string, Tool.Any>, EX = never, RX = never>(
   toolkit: Toolkit.Toolkit<Tools>,
   build: Handlers<Tools> | Effect.Effect<Handlers<Tools>, EX, RX>,
 ): HandlersLayer<Tools, EX, Exclude<RX, Scope.Scope>> => {
   // Checked as soon as they are given, so a forged declaration fails here.
-  const withDeclarations = (declarations: Handlers<Tools>) =>
-    routed(toolkit, declarations, checkedHandlers(declarations));
+  const withDeclarations = (declarations: Handlers<Tools>) => {
+    recordToolkitDeclarations(toolkit, declarations);
+    return routed(toolkit, declarations, checkedHandlers(declarations));
+  };
   return handlersLayer(
     toolkit.toLayer(
       Effect.isEffect(build) ? Effect.flatMap(build, withDeclarations) : withDeclarations(build),

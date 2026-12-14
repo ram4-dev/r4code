@@ -1,5 +1,6 @@
 import {
   BOARD_OWNER_PARTICIPANT_ID,
+  isUnattributableMemberId,
   type BoardParticipantId,
   type BoardPostId,
   CommandId,
@@ -722,7 +723,10 @@ export const make = Effect.gen(function* () {
     if (run === undefined) return Option.none();
     if (run.status !== "running") return Option.some(BOT_ANSWER_RUN_ENDED);
     if (actor.kind === "owner") return Option.none();
-    return run.requestedByMemberId === actor.memberId
+    return run.requestedByMemberId !== null &&
+      !isUnattributableMemberId(run.requestedByMemberId) &&
+      !isUnattributableMemberId(actor.memberId) &&
+      run.requestedByMemberId === actor.memberId
       ? Option.none()
       : Option.some(BOT_ANSWER_OTHER_MEMBER);
   });
@@ -740,7 +744,19 @@ export const make = Effect.gen(function* () {
       const threadId = run.threadId;
       yield* registry.bindThread(threadId, run.botId);
       yield* registry.beginRun(threadId, runTurnMessageId(run, threadId), run.requestedByMemberId);
-      const shell = yield* threads.getThreadShell(threadId);
+      const shellRead = yield* threads.getThreadShell(threadId).pipe(
+        Effect.map((shell) => ({ ok: true as const, shell })),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Bot run recovery failed", { runId: run.runId, cause }).pipe(
+            Effect.andThen(
+              settleRun(run, "failed", "The run's thread could not be followed.", threadId),
+            ),
+            Effect.as({ ok: false as const }),
+          ),
+        ),
+      );
+      if (!shellRead.ok) return;
+      const shell = shellRead.shell;
       const resume =
         shell === null && found.value.status === "active"
           ? repository

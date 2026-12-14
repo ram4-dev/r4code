@@ -21,6 +21,7 @@ import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import type { PersistenceSqlError } from "../persistence/Errors.ts";
 import * as Repository from "../persistence/ProjectBots.ts";
@@ -220,31 +221,54 @@ export const botCredentialGrant = Effect.fnUntraced(function* (
 /** @public */
 export const make = Effect.gen(function* () {
   const repository = yield* Repository.ProjectBotRepository;
+  const sql = yield* SqlClient.SqlClient;
   const records = yield* repository.listBots().pipe(Effect.orDie);
   const runThreads = yield* repository.runThreads().pipe(Effect.orDie);
   const openRunThreads = yield* repository.openRunThreads().pipe(Effect.orDie);
+  const openThreadIds = [...new Set(openRunThreads.map((entry) => entry.threadId))];
+  const serverTurns =
+    openThreadIds.length === 0
+      ? []
+      : yield* sql<{ readonly thread_id: string; readonly message_id: string | null }>`
+          SELECT thread_id, json_extract(payload_json, '$.userMessageId') AS message_id
+          FROM orchestration_v2_projection_runs
+          WHERE ${sql.in("thread_id", openThreadIds)}
+            AND json_extract(payload_json, '$.serverStarted') = 1
+        `.pipe(Effect.orDie);
+  const admittedByThread = new Map<ThreadId, Set<MessageId>>();
+  for (const turn of serverTurns) {
+    if (turn.message_id === null || turn.message_id.length === 0) continue;
+    const threadId = turn.thread_id as ThreadId;
+    const admitted = admittedByThread.get(threadId) ?? new Set<MessageId>();
+    admitted.add(MessageId.make(turn.message_id));
+    admittedByThread.set(threadId, admitted);
+  }
   const bots = yield* Ref.make<ReadonlyMap<ProjectBotId, ProjectBot>>(
     new Map(records.map((record) => [record.botId, fromRecord(record)])),
   );
   const threads = yield* Ref.make<ReadonlyMap<ThreadId, ProjectBotId>>(
     new Map(runThreads.map((entry) => [entry.threadId, entry.botId])),
   );
-  const openRuns = yield* Ref.make<
-    ReadonlyMap<
-      ThreadId,
-      { readonly admitted: ReadonlySet<MessageId>; readonly requestedByMemberId: string | null }
-    >
-  >(
-    new Map(
-      openRunThreads.map((entry) => [
-        entry.threadId,
-        {
-          admitted: new Set([runTurnMessageId(entry, entry.threadId)]),
-          requestedByMemberId: entry.requestedByMemberId,
-        },
-      ]),
-    ),
-  );
+  const windows = new Map<
+    ThreadId,
+    { readonly admitted: Set<MessageId>; readonly requestedByMemberId: string | null }
+  >();
+  for (const entry of openRunThreads) {
+    const window = windows.get(entry.threadId) ?? {
+      admitted: new Set(admittedByThread.get(entry.threadId) ?? []),
+      requestedByMemberId: entry.requestedByMemberId,
+    };
+    // The still-running row's own turn belongs to its window even if its run row is missing.
+    window.admitted.add(runTurnMessageId(entry, entry.threadId));
+    windows.set(entry.threadId, window);
+  }
+  const openRuns =
+    yield* Ref.make<
+      ReadonlyMap<
+        ThreadId,
+        { readonly admitted: ReadonlySet<MessageId>; readonly requestedByMemberId: string | null }
+      >
+    >(windows);
   const changes = yield* PubSub.unbounded<ProjectId>();
 
   const bot: ProjectBotRegistry["Service"]["bot"] = (botId) =>

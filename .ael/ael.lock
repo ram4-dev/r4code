@@ -23,14 +23,14 @@
     "invariant.thread_call_ends_once": {
       "verifier_files": {
         "apps/server/src/threadCall/OpenAiRealtimeVoice.test.ts": {
-          "content_hash": "25ddc8a531b8e10139a9b95ab0582bd0db36af093ceaf01772d3a4e40c01f521"
+          "content_hash": "8d17af7fe640b917cd242c0101f02b0b0a4023dc6cd4e82876995412682619ac"
         }
       }
     },
     "invariant.voice_quoted_result_blocks_tasks": {
       "verifier_files": {
         "apps/server/src/threadCall/OpenAiRealtimeVoice.test.ts": {
-          "content_hash": "25ddc8a531b8e10139a9b95ab0582bd0db36af093ceaf01772d3a4e40c01f521"
+          "content_hash": "8d17af7fe640b917cd242c0101f02b0b0a4023dc6cd4e82876995412682619ac"
         }
       }
     },

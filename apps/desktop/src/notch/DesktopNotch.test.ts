@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import { beforeEach, expect, vi } from "vite-plus/test";
 import { it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -140,12 +141,9 @@ it.effect("loads the panel with a private channel and returns it to the main win
   );
 });
 
-it.effect("hides the panel when the main window that feeds it closes", () => {
-  const closed: Array<() => void> = [];
-  const mainWindow = {
-    isDestroyed: vi.fn(() => false),
-    once: vi.fn((_event: string, listener: () => void) => closed.push(listener)),
-  };
+it.effect("hides the reused panel when any main window closes", () => {
+  const listenersA: Array<() => void> = [];
+  const listenersB: Array<() => void> = [];
   const panel = {
     setAlwaysOnTop: vi.fn(),
     setVisibleOnAllWorkspaces: vi.fn(),
@@ -156,17 +154,32 @@ it.effect("hides the panel when the main window that feeds it closes", () => {
     hide: vi.fn(),
     isDestroyed: vi.fn(() => false),
   };
+  const mainA = {
+    isDestroyed: vi.fn(() => false),
+    once: vi.fn((_event: string, listener: () => void) => listenersA.push(listener)),
+  };
+  const mainB = {
+    isDestroyed: vi.fn(() => false),
+    once: vi.fn((_event: string, listener: () => void) => listenersB.push(listener)),
+  };
+  let currentMain: Electron.BrowserWindow | null = null;
   return Effect.gen(function* () {
     const notch = yield* DesktopNotch.DesktopNotch;
+    currentMain = mainA as unknown as Electron.BrowserWindow;
     yield* notch.showPanel(true);
-    expect(closed).toHaveLength(1);
-    closed[0]!();
+    expect(listenersA).toHaveLength(1);
+    yield* notch.showPanel(false);
+    // A new main window after the Dock reopens the app.
+    currentMain = mainB as unknown as Electron.BrowserWindow;
+    yield* notch.showPanel(true);
+    expect(listenersB).toHaveLength(1);
+    listenersB[0]!();
     expect(panel.hide).toHaveBeenCalled();
   }).pipe(
     Effect.provide(
       layerTest({
         create: vi.fn(() => Effect.succeed(panel as unknown as Electron.BrowserWindow)),
-        main: Effect.succeedSome(mainWindow as unknown as Electron.BrowserWindow),
+        main: Effect.sync(() => (currentMain === null ? Option.none() : Option.some(currentMain))),
       }),
     ),
   );

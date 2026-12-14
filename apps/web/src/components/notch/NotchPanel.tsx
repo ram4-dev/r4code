@@ -16,8 +16,8 @@ import { redactNotchDecision } from "./notchView.logic";
 
 /**
  * What fills the notch window: only what the main window decided, drawn. Every interaction goes
- * back over the channel; the one thing read here on its own is the host's lock, so a locked screen
- * redacts the panel even when the main window is no longer there to redraw it.
+ * back over the channel. The host's lock arrives only as pushed changes: this window is not a
+ * trusted IPC sender, so it never asks for it.
  */
 export function NotchPanel() {
   const gt = useGT();
@@ -60,21 +60,10 @@ export function NotchPanel() {
     };
   }, [token]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the lock belongs to the desktop host, which is the only source that survives the main window
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the lock is pushed by the desktop host; the panel is not a trusted IPC sender and must not ask for it
   useEffect(() => {
     if (!bridge) return;
-    let live = true;
-    void bridge
-      .getNotchLocked()
-      .then((value) => {
-        if (live) setHostLocked(value);
-      })
-      .catch(() => undefined);
-    const stop = bridge.onNotchLockChange(setHostLocked);
-    return () => {
-      live = false;
-      stop();
-    };
+    return bridge.onNotchLockChange(setHostLocked);
   }, [bridge]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports the drawn height to the desktop host, which sizes the notch window to it
@@ -96,9 +85,9 @@ export function NotchPanel() {
   if (token === null) return null;
   if (view === null) return null;
 
-  // Without a host (the browser test, the web app) the drawn lock is all there is; with one, only a
-  // confirmed unlock may show the title and the choices.
-  const locked = view.locked || (bridge !== undefined && hostLocked !== false);
+  // An unknown lock must not redact by itself: while the main window is alive its view already
+  // carries the authoritative lock, and only a pushed lock from the host redacts the panel.
+  const locked = view.locked || hostLocked === true;
   const decision =
     view.decision === null || !locked ? view.decision : redactNotchDecision(view.decision);
   const asksReason = decision !== null && decision.choices.some((choice) => choice.requireReason);

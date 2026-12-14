@@ -52,6 +52,23 @@ export const make = Effect.gen(function* () {
   const livePanel = (): Electron.BrowserWindow | null =>
     panel !== null && !panel.isDestroyed() ? panel : null;
 
+  let watchedMain: Electron.BrowserWindow | null = null;
+
+  // The panel is reused across main windows: each new main window must hide it when it closes.
+  const watchMainWindow = Effect.fn("desktop.notch.watchMainWindow")(function* (
+    panelWindow: Electron.BrowserWindow,
+  ) {
+    const mainWindow = yield* electronWindow.main;
+    if (Option.isNone(mainWindow)) return;
+    const main = mainWindow.value;
+    if (main === watchedMain || main.isDestroyed()) return;
+    watchedMain = main;
+    main.once("closed", () => {
+      if (watchedMain === main) watchedMain = null;
+      if (!panelWindow.isDestroyed()) panelWindow.hide();
+    });
+  });
+
   const createPanel = Effect.fn("desktop.notch.createPanel")(function* (contentHeight: number) {
     const { x, y, width, height } = notchPanelGeometry(
       Electron.screen.getPrimaryDisplay(),
@@ -92,13 +109,6 @@ export const make = Effect.gen(function* () {
     window.once("closed", () => {
       if (panel === window) panel = null;
     });
-    // The main window feeds the panel; with it gone nothing answers, so the panel must not stay.
-    const mainWindow = yield* electronWindow.main;
-    if (Option.isSome(mainWindow) && !mainWindow.value.isDestroyed()) {
-      mainWindow.value.once("closed", () => {
-        if (!window.isDestroyed()) window.hide();
-      });
-    }
     yield* Effect.promise(() =>
       window.loadURL(
         `${getDesktopUrl(environment.isDevelopment)}#/notch?channel=${encodeURIComponent(channel)}`,
@@ -164,6 +174,7 @@ export const make = Effect.gen(function* () {
       if (window === null) return;
       // 0 is the main window asking to show before the panel measured; keep its current bounds.
       if (state.height > 0) window.setBounds(notchPanelGeometry(display, contentHeight));
+      yield* watchMainWindow(window);
       // showInactive: the panel appears without taking focus from the app the user is typing in.
       window.showInactive();
     }),
@@ -176,7 +187,10 @@ export const make = Effect.gen(function* () {
       }
       // The height belongs to the renderer's measurement, so opening only reveals the default.
       const window = current ?? (yield* openPanel(NOTCH_PANEL_DEFAULT_CONTENT_HEIGHT));
-      window?.showInactive();
+      if (window !== null) {
+        yield* watchMainWindow(window);
+        window.showInactive();
+      }
       // Answered even when the panel failed to open: a later call reuses the same channel.
       return channel;
     }),

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
-import { render, stubGlobal } from "../../../test/render";
+import { render } from "../../../test/render";
 import { NotchPanel } from "./NotchPanel";
 import {
   notchChannelName,
@@ -170,25 +170,32 @@ describe("NotchPanel", () => {
     expect(screen.getByRole("button", { name: "Open thread" }).query()).toBeNull();
   });
 
-  it("redacts the drawn decision when the host reports a lock on its own", async () => {
-    const token = "host-lock-token";
-    const lockListeners: Array<(locked: boolean) => void> = [];
-    using _bridge = stubGlobal("desktopBridge", {
-      getNotchLocked: () => Promise.resolve(false),
+  it("follows pushed lock changes and never asks the host, whose guard rejects the panel", async () => {
+    const token = "pushed-lock-token";
+    const listeners: Array<(locked: boolean) => void> = [];
+    const getNotchLocked = vi.fn(() => Promise.reject(new Error("untrusted sender")));
+    const bridge = {
+      getNotchLocked,
       onNotchLockChange: (listener: (locked: boolean) => void) => {
-        lockListeners.push(listener);
+        listeners.push(listener);
         return () => {};
       },
-    });
-    await using screen = await renderPanel(token);
-    using link = openChannel(token);
-
-    link.post({ type: "view", view: view() });
-    await expect.element(screen.getByText("Deploy to production?")).toBeVisible();
-
-    for (const listener of lockListeners) listener(true);
-    await expect.element(screen.getByText("Deploy to production?")).not.toBeInTheDocument();
-    await expect.element(screen.getByRole("button", { name: "Ship" })).not.toBeInTheDocument();
-    expect(screen.getByRole("status").query()).not.toBeNull();
+    };
+    Object.defineProperty(window, "desktopBridge", { value: bridge, configurable: true });
+    try {
+      await using screen = await renderPanel(token);
+      using link = openChannel(token);
+      link.post({ type: "view", view: view() });
+      // An unlocked view draws even though the panel's own query would be rejected.
+      await expect.element(screen.getByText("Deploy to production?")).toBeVisible();
+      expect(getNotchLocked).not.toHaveBeenCalled();
+      listeners[0]!(true);
+      await expect.element(screen.getByText("Deploy to production?")).not.toBeInTheDocument();
+      await expect.element(screen.getByRole("button", { name: "Ship" })).not.toBeInTheDocument();
+      listeners[0]!(false);
+      await expect.element(screen.getByText("Deploy to production?")).toBeVisible();
+    } finally {
+      delete (window as { desktopBridge?: unknown }).desktopBridge;
+    }
   });
 });

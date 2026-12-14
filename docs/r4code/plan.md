@@ -134,7 +134,7 @@ Estado: la preferencia vive en la configuración del cliente (`projectDefaultEnv
 ### R1 · Validación del conjunto
 
 - [ ] Desde el servidor desplegable ejecutar PR → revisión → mención → pregunta → respuesta en otro dispositivo. Reiniciar, reconectar, comprobar visibilidad, actividad y estado de la decisión. Ejecutar el recorrido de voz y la prueba por bot en sus cuentas de ensayo.
-- [ ] Por cambio correr unitarias e integración afectadas, typecheck, lint, build y E2E por la entrada desplegable. Para UI, evidencia en el cliente real y revisión de Ramiro antes de merge. Medir sobre la misma carga que en trunk, con p95 y tasa de error. Documentar migración, restauración desde backup, revocación, desactivación por capacidad y vuelta a la última versión compatible. [Runbook](../operations/00_development.md) · [Pruebas de T3](../internals/15_testing.md)
+- [ ] Por cambio correr unitarias e integración afectadas, typecheck, lint, build y E2E por la entrada desplegable. Para UI, evidencia en el cliente real y revisión de Ramiro antes de merge. Medir sobre la misma carga que en trunk, con p95 y tasa de error. Documentar migración, restauración desde backup, revocación, desactivación por capacidad y vuelta a la última versión compatible. [Runbook](../operations/00_development.md) · [Operación de release](../operations/06_release-operations.md) · [Manifiesto del release](release-manifest.json) · [Pruebas de T3](../internals/15_testing.md)
 
 ## Seguimiento en GitHub
 

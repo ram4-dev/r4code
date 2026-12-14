@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "release": "r1",
+  "status": "candidate",
+  "sha": "6e2eda6ecfe72cc7b61046eeb7e571c97b2b1bb3",
+  "serverVersion": "0.1.14",
+  "orchestrationProtocolVersion": 2,
+  "databaseMigration": "136_ProjectBots",
+  "capabilities": [
+    {
+      "issue": 1,
+      "name": "distribution identity with separate data and updates",
+      "pr": 19,
+      "sha": "32368b9fb2"
+    },
+    { "issue": 5, "name": "default host per project", "pr": 22, "sha": "bc590b14a5" },
+    { "issue": 6, "name": "project actors and per-project access", "pr": 24, "sha": "844f7284fb" },
+    { "issue": 7, "name": "project board and mentions", "pr": 34, "sha": "acf6899c69" },
+    { "issue": 8, "name": "asynchronous decisions", "pr": 35, "sha": "da2469788f" },
+    { "issue": 9, "name": "GitHub automation for reviews", "pr": 33, "sha": "c05fe02574" },
+    { "issue": 10, "name": "notch decisions", "pr": 45, "sha": "ebbdf630f1" },
+    {
+      "issue": 11,
+      "name": "native voice call from web and desktop",
+      "pr": 39,
+      "sha": "bbc95482eb"
+    },
+    { "issue": 12, "name": "voice over another harness", "pr": 41, "sha": "12d23e34d8" },
+    { "issue": 13, "name": "native project bots", "pr": 40, "sha": "dfef9a8952" }
+  ],
+  "lastCompatibleClient": {
+    "version": "0.1.14",
+    "orchestrationProtocolVersion": 2,
+    "reason": "This release keeps orchestration protocol 2 and database migration 136_ProjectBots, so every client build that speaks protocol 2 works against it. A client older than protocol 2 is refused at connect with orchestration_protocol_incompatible."
+  },
+  "evidence": {
+    "walkthrough": {
+      "script": "scripts/release-walkthrough.ts",
+      "status": "pass",
+      "entry": "apps/server/dist/bin.mjs",
+      "sha": "6e2eda6ecfe72cc7b61046eeb7e571c97b2b1bb3",
+      "ranAt": "2026-12-14T15:44:22.273Z",
+      "checks": ["pr-review", "mention", "decision", "restart"],
+      "chain": "PR 12 / head SHA / review thread -> board mention -> Revisor thread -> workflow question -> second-session answers before and after restart",
+      "secondSessionReceipts": true
+    },
+    "load": {
+      "script": "scripts/release-load.ts",
+      "status": "pass",
+      "requests": 1000,
+      "concurrency": 4,
+      "repeat": 3,
+      "errorRate": 0,
+      "trunkP95Ms": {
+        "board.read": [9.7, 5.3],
+        "board.post": [11, 8.4],
+        "board.participants": [5.4, 5.2],
+        "total": [9.4, 7.6]
+      },
+      "releaseP95Ms": {
+        "board.read": [5.7, 5.2],
+        "board.post": [8.8, 9],
+        "board.participants": [4.7, 4.7],
+        "total": [7.5, 8.4]
+      }
+    },
+    "backupRestore": {
+      "status": "drilled locally",
+      "detail": "restored userdata and workflows into a new home: workflow start release-walkthrough registered and created a waiting run; restoring userdata only failed with 'No workflow named release-walkthrough is registered'; rehearsal copy neutralised with workflowsEnabled false, all configured providers and explicit codex/claudeAgent defaults disabled, project provider overrides deleted, recipes stripped of read/publish/issue permissions, scheduled tasks disabled, queued/running/publishing GitHub versions and pending webhook rows retired, pending_settle_scripts cleared, checkpoint.capture outbox effects removed, auto_pull cleared and defaultAutoPull false with projectAutoPullOverrides empty, worktree cleanup and auto-settlement off, project scripts emptied, started with env -i (PATH, scratch HOME and GH_CONFIG_DIR, R4CODE_HOME) and REH required; stayed with 0 threads, no publication, no settle script marker in the production worktree, production worktrees intact after the cleanup sweep, production workspace HEAD unchanged with 0 refs added, no provider spawn with production cwd, and 0 pending settle/checkpoint rows"
+    },
+    "operations": "docs/operations/06_release-operations.md"
+  }
+}

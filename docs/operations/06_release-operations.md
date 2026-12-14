@@ -65,19 +65,25 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   ```
 
   Then neutralise what the copy could do on startup, in its settings and database. A copy of
-  production keeps absolute `worktreePath` values that point at the production checkout, so removing
-  remote credentials is not enough: the copy must not run settle scripts, worktree cleanup,
-  auto-settlement, checkpoint captures, scheduled tasks, workflows or providers. In
-  `$REH/userdata/settings.json` this turns off workflows and every provider instance, sets
-  `worktreeCleanup` to `{ "mode": "off" }` at the top level and in every project override, clears the
-  `storageCleanup` worktree retention rules, sets `sidebarAutoSettleOnMerge: false` and
-  `sidebarAutoSettleAfterDays: null` at both levels, and empties the project scripts
-  (`defaultProjectScripts: []` at both levels, `projectSettingsFolded: true`). In the copy's database
-  it disables scheduled tasks, removes the GitHub recipe permissions, retires GitHub versions in
+  production keeps absolute paths that point at the production checkout and its repositories, so
+  removing remote credentials is not enough: the copy must not run settle scripts, worktree cleanup,
+  auto-settlement, checkpoint captures, auto-pull, provider turns, scheduled tasks or workflows. In
+  `$REH/userdata/settings.json` this turns off workflows and every provider instance, lists `codex`
+  and `claudeAgent` explicitly with `enabled: false` (unconfigured defaults would otherwise be
+  enabled), sets `defaultAutoPull: false` and clears `projectAutoPullOverrides`, and in every project
+  override deletes `providerInstances` (an override could re-enable a disabled provider), sets
+  `defaultAutoPull: false`, sets `worktreeCleanup` to `{ "mode": "off" }`, sets
+  `sidebarAutoSettleOnMerge: false` and `sidebarAutoSettleAfterDays: null`, and empties the project
+  scripts (`defaultProjectScripts: []`); at the top level it also sets `worktreeCleanup` to
+  `{ "mode": "off" }`, clears the `storageCleanup` worktree retention rules, sets
+  `sidebarAutoSettleOnMerge: false` and `sidebarAutoSettleAfterDays: null`, and empties the project
+  scripts (`defaultProjectScripts: []`, `projectSettingsFolded: true`). In the copy's database it
+  disables scheduled tasks, removes the GitHub recipe permissions, retires GitHub versions in
   `queued`, `running` or `publishing`, clears `scheduled_task_webhook_pending` and
   `pending_settle_scripts` (a settle script queued before the stop would otherwise run in a production
   worktree), deletes `checkpoint.capture` effects from `orchestration_v2_effect_outbox` (they would
-  write git refs in a production worktree), and empties each project's stored `scripts_json`:
+  write git refs in a production worktree), clears every project's `auto_pull`, and empties each
+  project's stored `scripts_json`:
 
   ```sh
   REH="$REH" node - <<'JS'
@@ -101,15 +107,21 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
     DELETE FROM scheduled_task_webhook_pending;
     DELETE FROM pending_settle_scripts;
     DELETE FROM orchestration_v2_effect_outbox WHERE effect_type = 'checkpoint.capture';
-    UPDATE projection_projects SET scripts_json = '[]';
+    UPDATE projection_projects SET auto_pull = 0, scripts_json = '[]';
   `);
   db.close();
   const settingsPath = `${process.env.REH}/userdata/settings.json`;
   const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
   settings.workflowsEnabled = false;
-  for (const instance of Object.values(settings.providerInstances ?? {})) {
+  settings.providerInstances ??= {};
+  for (const instance of Object.values(settings.providerInstances)) {
     instance.enabled = false;
   }
+  for (const id of ["codex", "claudeAgent"]) {
+    settings.providerInstances[id] ??= { driver: id, enabled: false };
+  }
+  settings.defaultAutoPull = false;
+  settings.projectAutoPullOverrides = {};
   settings.worktreeCleanup = { mode: "off" };
   settings.storageCleanup = {
     worktreeKeepWhen: "uncommitted-changes",
@@ -133,6 +145,8 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   ]);
   for (const projectId of projects) {
     const entry = (settings.projectSettingsOverrides[projectId] ??= {});
+    delete entry.providerInstances;
+    entry.defaultAutoPull = false;
     entry.worktreeCleanup = { mode: "off" };
     entry.sidebarAutoSettleOnMerge = false;
     entry.sidebarAutoSettleAfterDays = null;
@@ -147,18 +161,25 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   not published`: no run starts and nothing is sent to GitHub. A settle script queued before the stop
   does not run in production, worktree cleanup has no retention rule to apply, auto-settlement cannot
   settle or clean up production threads, pending checkpoint captures do not touch production git refs,
-  and no workflow or provider turn starts. Stopping the server and retrying is safe, because the
+  projects do not auto-pull, project overrides cannot re-enable a provider, and the unconfigured
+  `codex` and `claudeAgent` defaults are listed as disabled, so in this version no workflow or
+  provider turn starts. This is a best-effort neutralisation of the startup paths this runbook knows
+  in the copy's data and settings, not a sandbox: a future startup worker or an unlisted provider
+  default could still act on production. r4code#65 tracks the robust fix, a server-side rehearsal mode
+  that disables the effect workers at startup. Stopping the server and retrying is safe, because the
   settings and SQL above can be run again before the next start.
 
-  Start the copy with a scratch `HOME` and `GH_CONFIG_DIR`, and with tokens removed from its
-  environment: `env -u GITHUB_TOKEN -u GH_TOKEN` alone is not enough, because `gh` keeps its login in the
-  user's home and the GitHub credential lookup falls back to it. Use a fresh home and gh config directory
-  for the copy, or a user that never ran `gh auth login`:
+  Start the copy with a minimal explicit environment: `env -i` with only `PATH`, the scratch `HOME`
+  and `GH_CONFIG_DIR`, and `R4CODE_HOME`, so no GitHub token, provider key (`ANTHROPIC_API_KEY`,
+  `OPENAI_API_KEY`, and the rest) or other operator variable is inherited. `env -u` alone is not
+  enough, because `gh` keeps its login in the user's home and the GitHub credential lookup falls back
+  to it. The first line stops the block if `REH` is not set in this shell, so `--base-dir` can never
+  fall back to an empty default home:
 
   ```sh
+  : "${REH:?set REH to the rehearsal copy directory}"
   REH_HOME=$(mktemp -d /var/tmp/r4code-rehearsal-home.XXXXXX)
-  env -u GITHUB_TOKEN -u GH_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN -u GH_HOST \
-    HOME="$REH_HOME" GH_CONFIG_DIR="$REH_HOME/.config/gh" \
+  env -i PATH="$PATH" HOME="$REH_HOME" GH_CONFIG_DIR="$REH_HOME/.config/gh" \
     R4CODE_HOME="$REH" r4code serve --base-dir "$REH" --port 4999 --no-browser
   ```
 

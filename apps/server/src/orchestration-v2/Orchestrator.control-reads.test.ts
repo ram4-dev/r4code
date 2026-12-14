@@ -39,7 +39,11 @@ import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { BOT_ANSWER_RUN_ENDED, ProjectBotRegistry } from "../bots/ProjectBotRegistry.ts";
+import {
+  BOT_ANSWER_OTHER_MEMBER,
+  BOT_ANSWER_RUN_ENDED,
+  ProjectBotRegistry,
+} from "../bots/ProjectBotRegistry.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
@@ -439,8 +443,21 @@ it.effect("a bot's live approval is answered once, and not after its run ended",
     updatedAt: DateTime.makeUnsafe("2026-12-09T00:00:00.000Z"),
   };
   // The run the bot opened for this thread; the test closes it by dropping the entry.
-  const openTurn = Ref.makeUnsafe<ReadonlyMap<ThreadId, ReadonlySet<MessageId>>>(
-    new Map([[threadId, new Set([MessageId.make("bot-run:bot-approval")])]]),
+  const openTurn = Ref.makeUnsafe<
+    ReadonlyMap<
+      ThreadId,
+      { readonly admitted: ReadonlySet<MessageId>; readonly requestedByMemberId: string | null }
+    >
+  >(
+    new Map([
+      [
+        threadId,
+        {
+          admitted: new Set([MessageId.make("bot-run:bot-approval")]),
+          requestedByMemberId: "member:bea",
+        },
+      ],
+    ]),
   );
   return Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -549,6 +566,70 @@ it.effect("a bot's live approval is answered once, and not after its run ended",
       ["runtime-request.respond"],
     );
 
+    // Another member cannot answer the run: its identity is neither the one it acts for nor the owner.
+    yield* seedApproval("other-member");
+    const otherMemberId = CommandId.make("respond:bot-other-member");
+    const otherMember = yield* orchestrator
+      .dispatch({
+        type: "runtime-request.respond",
+        commandId: otherMemberId,
+        threadId,
+        requestId: RuntimeRequestId.make("other-member"),
+        decision: "accept",
+        requestedByMemberId: "member:beto",
+      })
+      .pipe(Effect.flip);
+    assert.equal(otherMember.cause, BOT_ANSWER_OTHER_MEMBER);
+    const afterOtherMember = yield* projections.getThreadProjection(threadId);
+    assert.equal(
+      afterOtherMember.runtimeRequests.find((request) => request.id === "other-member")?.status,
+      "pending",
+    );
+    assert.equal(afterOtherMember.messages.length, 1);
+    assert.deepEqual(yield* outbox.listByCommandId(otherMemberId), []);
+    const afterOtherMemberHistory = yield* projections.getTimelinePage(threadId, {
+      limit: 20,
+      view: "messages",
+    });
+    assert.equal(afterOtherMemberHistory.items.length, history.items.length);
+
+    // The member the run acts for answers it, as does the owner who needed no member.
+    yield* seedApproval("acting-member");
+    const memberId = CommandId.make("respond:bot-acting-member");
+    yield* orchestrator.dispatch({
+      type: "runtime-request.respond",
+      commandId: memberId,
+      threadId,
+      requestId: RuntimeRequestId.make("acting-member"),
+      decision: "accept",
+      requestedByMemberId: "member:bea",
+    });
+    const afterMember = yield* projections.getThreadProjection(threadId);
+    assert.equal(
+      afterMember.runtimeRequests.find((request) => request.id === "acting-member")?.status,
+      "resolved",
+    );
+    assert.deepEqual(
+      (yield* outbox.listByCommandId(memberId)).map((effect) => effect.request.type),
+      ["runtime-request.respond"],
+    );
+
+    yield* seedApproval("owner");
+    const ownerId = CommandId.make("respond:bot-owner");
+    yield* orchestrator.dispatch({
+      type: "runtime-request.respond",
+      commandId: ownerId,
+      threadId,
+      requestId: RuntimeRequestId.make("owner"),
+      decision: "accept",
+    });
+    assert.equal(
+      (yield* projections.getThreadProjection(threadId)).runtimeRequests.find(
+        (request) => request.id === "owner",
+      )?.status,
+      "resolved",
+    );
+
     // Once the run settles the same answer is refused, and nothing is recorded or sent.
     yield* Ref.update(openTurn, (all) => {
       const next = new Map(all);
@@ -584,17 +665,33 @@ it.effect("a bot's live approval is answered once, and not after its run ended",
             isBotThread: (id) => Effect.succeed(id === threadId),
             openRunTurn: (id) =>
               Ref.get(openTurn).pipe(
-                Effect.map((all) => Option.fromNullishOr(all.get(id)?.values().next().value)),
+                Effect.map((all) =>
+                  Option.fromNullishOr(all.get(id)?.admitted.values().next().value),
+                ),
+              ),
+            openRunAnswerer: (id) =>
+              Ref.get(openTurn).pipe(
+                Effect.map((all) => {
+                  const window = all.get(id);
+                  return window === undefined
+                    ? Option.none()
+                    : Option.some({ requestedByMemberId: window.requestedByMemberId });
+                }),
               ),
             admitAnswerTurn: (id, messageId) =>
               Ref.update(openTurn, (all) => {
                 const window = all.get(id);
                 return window === undefined
                   ? all
-                  : new Map(all).set(id, new Set(window).add(messageId));
+                  : new Map(all).set(id, {
+                      ...window,
+                      admitted: new Set(window.admitted).add(messageId),
+                    });
               }),
             admitsRunTurn: (id, messageId) =>
-              Ref.get(openTurn).pipe(Effect.map((all) => all.get(id)?.has(messageId) === true)),
+              Ref.get(openTurn).pipe(
+                Effect.map((all) => all.get(id)?.admitted.has(messageId) === true),
+              ),
           }),
         ),
       ),

@@ -14,6 +14,7 @@ import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
+  callerRequestedByMemberId,
   dispatchFailure,
   newCommandId,
   readCaller,
@@ -287,6 +288,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           threadId: input.threadId,
           requestId,
         });
+        const requestedByMemberId = yield* callerRequestedByMemberId();
         const result = yield* threads
           .dispatch({
             type: "runtime-request.respond",
@@ -294,6 +296,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             commandId: yield* newCommandId(),
             requestId,
             answers,
+            ...(requestedByMemberId === undefined ? {} : { requestedByMemberId }),
           })
           .pipe(Effect.mapError(dispatchFailure));
         return { sequence: result.sequence };

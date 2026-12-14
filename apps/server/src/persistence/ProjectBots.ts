@@ -150,6 +150,7 @@ export class ProjectBotRepository extends Context.Service<
         readonly threadId: ThreadId;
         readonly runId: ProjectBotRunId;
         readonly postId: BoardPostId | null;
+        readonly requestedByMemberId: string | null;
       }>,
       PersistenceSqlError
     >;
@@ -457,8 +458,9 @@ export const make = Effect.gen(function* () {
       readonly thread_id: string;
       readonly run_id: string;
       readonly post_id: string | null;
+      readonly requested_by_member_id: string | null;
     }>`
-      SELECT thread_id, run_id, post_id FROM project_bot_runs
+      SELECT thread_id, run_id, post_id, requested_by_member_id FROM project_bot_runs
       WHERE status = 'running' AND thread_id IS NOT NULL
     `.pipe(
       Effect.map((rows) =>
@@ -466,6 +468,7 @@ export const make = Effect.gen(function* () {
           threadId: row.thread_id as ThreadId,
           runId: row.run_id as ProjectBotRunId,
           postId: row.post_id as BoardPostId | null,
+          requestedByMemberId: row.requested_by_member_id,
         })),
       ),
       Effect.mapError(failed("openRunThreads")),

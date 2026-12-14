@@ -5,21 +5,28 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
+  EventId,
   isProviderNativeSubagentThread,
   MessageId,
   type ModelSelection,
+  NodeId,
   OrchestratorMcpDelegateTaskResult,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadReadResult,
+  type ProjectBot,
+  ProjectBotId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderOptionDescriptor,
   type ServerProvider,
+  RuntimeRequestId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as DateTime from "effect/DateTime";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as HandoffTestkit from "../peer/handoff/ThreadHandoff.testkit.ts";
@@ -30,10 +37,15 @@ import * as Tracer from "effect/Tracer";
 import { McpSchema, McpServer } from "effect/ai";
 
 import { CodexOrchestratorReplayHarness } from "../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as ProjectBotRegistry from "../bots/ProjectBotRegistry.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -41,6 +53,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   decodeProviderReplayNdjson,
   materializeReplayTranscriptWorkspace,
@@ -816,4 +829,300 @@ describe("orchestrator MCP toolkit", () => {
       }).pipe(Effect.provide(layerTest));
     }),
   );
+
+  const botAnswerAdapter = {
+    instanceId: codexInstanceId,
+    driver: ProviderDriverKind.make("codex"),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+    planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+    openSession: () => Effect.die("No provider process starts in this test"),
+  } as ProviderAdapter.ProviderAdapterV2["Service"];
+
+  const botAnswerBot: ProjectBot = {
+    botId: ProjectBotId.make("bot1"),
+    projectId,
+    name: "Review Bot",
+    instructions: "",
+    modelSelection: codexSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    toolOverrides: {},
+    credentialRefs: [],
+    maxConcurrentRuns: 1,
+    notes: "",
+    notesVersion: 0,
+    status: "active",
+    createdAt: DateTime.makeUnsafe("2026-12-09T00:00:00.000Z"),
+    updatedAt: DateTime.makeUnsafe("2026-12-09T00:00:00.000Z"),
+  };
+
+  it.effect("an editor's own thread cannot answer a bot's run", () => {
+    const botThreadId = ThreadId.make("thread:bot-answer-run");
+    const editorThreadId = ThreadId.make("thread:bot-answer-editor");
+    const memberThreadId = ThreadId.make("thread:bot-answer-member");
+    const requestId = RuntimeRequestId.make("request:bot-answer");
+    const answers = { color: "Blue", sizes: [], note: "" };
+    const database = SqlitePersistence.layerMemory;
+    const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
+      { name: "bot-answer" },
+      ProviderAdapterRegistry.layerFromAdapters([botAnswerAdapter]),
+      { databaseLayer: database, runEffectWorker: false },
+    );
+    const layerOrchestration = Layer.merge(
+      layerOrchestrator,
+      ThreadManagementService.layer.pipe(
+        Layer.provide(layerOrchestrator),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(database))),
+      ),
+    );
+    const layerTest = Layer.merge(layerOrchestratorToolkit, McpHttpServer.layerThreadToolkit).pipe(
+      Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+      Layer.provideMerge(layerOrchestration),
+      Layer.provide(ProviderAdapterRegistry.layerFromAdapters([botAnswerAdapter])),
+      Layer.provideMerge(
+        SecretRequests.layer.pipe(
+          Layer.provide(layerMemorySecretStore),
+          Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+          Layer.provide(layerOrchestration),
+        ),
+      ),
+      Layer.provide(
+        ProviderRegistryMock.layer([
+          makeProviderSnapshot({
+            instanceId: codexInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: codexModel,
+          }),
+        ]),
+      ),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(layerUnusedScheduledTaskStub),
+      Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
+      Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+      Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
+      Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+      Layer.provide(
+        Layer.mock(ProjectService.ProjectService)({ workspaceScanDirectory: Effect.succeed }),
+      ),
+      Layer.provide(
+        Layer.merge(Layer.mock(RemoteDelegation.RemoteDelegation)({}), HandoffTestkit.layerUnused),
+      ),
+      // The bot's run acts for `member:bea`; only they or the owner may answer it.
+      Layer.provide(
+        Layer.mock(ProjectBotRegistry.ProjectBotRegistry)({
+          botForThread: (threadId) =>
+            Effect.succeed(threadId === botThreadId ? Option.some(botAnswerBot) : Option.none()),
+          isBotThread: (threadId) => Effect.succeed(threadId === botThreadId),
+          openRunTurn: (threadId) =>
+            Effect.succeed(
+              threadId === botThreadId
+                ? Option.some(MessageId.make(`bot-run:${botThreadId}`))
+                : Option.none(),
+            ),
+          openRunAnswerer: (threadId) =>
+            Effect.succeed(
+              threadId === botThreadId
+                ? Option.some({ requestedByMemberId: "member:bea" })
+                : Option.none(),
+            ),
+          admitsRunTurn: (threadId, messageId) =>
+            Effect.succeed(
+              threadId === botThreadId && messageId === MessageId.make(`bot-run:${botThreadId}`),
+            ),
+          admitAnswerTurn: () => Effect.void,
+          beginRun: () => Effect.void,
+          endRun: () => Effect.void,
+        }),
+      ),
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const server = yield* McpServer.McpServer;
+      const now = yield* DateTime.now;
+      const scope = (threadId: ThreadId): McpInvocationContext.McpInvocationScope => ({
+        environmentId: EnvironmentId.make("environment:mcp-orchestrator"),
+        requestNamespace: `mcp-bot-answer-${threadId}`,
+        thread: {
+          threadId,
+          providerSessionId: `session:${threadId}`,
+          providerInstanceId: codexInstanceId,
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+      });
+      for (const [threadId, title] of [
+        [botThreadId, "Bot run"],
+        [editorThreadId, "Editor"],
+        [memberThreadId, "Member"],
+      ] as const) {
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId,
+          title,
+          modelSelection: codexSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+      }
+
+      // A question the bot's run asked, still waiting for its answer.
+      const nodeId = NodeId.make(`${botThreadId}:node`);
+      const itemId = TurnItemId.make(`${botThreadId}:item`);
+      yield* eventSink.write({
+        commandId: CommandId.make(`${botThreadId}:seed`),
+        events: [
+          {
+            id: EventId.make(`${botThreadId}:node-event`),
+            type: "node.updated",
+            threadId: botThreadId,
+            nodeId,
+            occurredAt: now,
+            payload: {
+              id: nodeId,
+              threadId: botThreadId,
+              runId: null,
+              parentNodeId: null,
+              rootNodeId: nodeId,
+              kind: "user_input_request",
+              status: "waiting",
+              countsForRun: false,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              runtimeRequestId: requestId,
+              checkpointScopeId: null,
+              startedAt: now,
+              completedAt: null,
+            },
+          },
+          {
+            id: EventId.make(`${botThreadId}:request-event`),
+            type: "runtime-request.updated",
+            threadId: botThreadId,
+            nodeId,
+            occurredAt: now,
+            payload: {
+              id: requestId,
+              nodeId,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: { type: "message" },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          },
+          {
+            id: EventId.make(`${botThreadId}:item-event`),
+            type: "turn-item.updated",
+            threadId: botThreadId,
+            nodeId,
+            occurredAt: now,
+            payload: {
+              id: itemId,
+              type: "user_input_request",
+              threadId: botThreadId,
+              runId: null,
+              nodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 0,
+              status: "waiting",
+              title: null,
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+              requestId,
+              questions: [
+                { id: "color", header: "Color", question: "Which color?", options: [] },
+                {
+                  id: "sizes",
+                  header: "Sizes",
+                  question: "Which sizes?",
+                  options: [],
+                  multiSelect: true,
+                },
+                {
+                  id: "note",
+                  header: "Note",
+                  question: "Anything else?",
+                  options: [],
+                  required: false,
+                },
+              ],
+            },
+          },
+        ],
+      });
+
+      // A member's own thread asks the tool; its run stays deferred, so the test needs no provider.
+      const sendAs = (threadId: ThreadId, requestedByMemberId: string) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:send`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:message`),
+          text: "Answer the bot's question if you can.",
+          attachments: [],
+          modelSelection: codexSelection,
+          dispatchMode: { type: "defer_start" },
+          requestedByMemberId,
+        });
+      const respond = (callingThreadId: ThreadId) =>
+        server
+          .callTool({
+            name: "t3_pending_request",
+            arguments: { action: "respond", threadId: botThreadId, requestId, answers },
+          })
+          .pipe(
+            Effect.provideService(
+              McpInvocationContext.McpInvocationContext,
+              scope(callingThreadId),
+            ),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+      const requestStatus = Effect.map(
+        orchestrator.getThreadProjection(botThreadId),
+        (projection) =>
+          projection.runtimeRequests.find((request) => request.id === requestId)?.status,
+      );
+
+      yield* sendAs(editorThreadId, "member:beto");
+      // The deferred run keeps this test provider-free; its message carries the member a live turn would.
+      const editorProjection = yield* orchestrator.getThreadProjection(editorThreadId);
+      expect(editorProjection.messages.at(-1)?.requestedByMemberId).toBe("member:beto");
+      expect(editorProjection.runs.at(-1)?.requestedByMemberId).toBe("member:beto");
+      const editorCall = yield* respond(editorThreadId);
+      expect(editorCall.isError).toBe(true);
+      expect(editorCall.content).toEqual([
+        {
+          type: "text",
+          text: expect.stringContaining(ProjectBotRegistry.BOT_ANSWER_OTHER_MEMBER),
+        },
+      ]);
+      expect(yield* requestStatus).toBe("pending");
+
+      yield* sendAs(memberThreadId, "member:bea");
+      const memberCall = yield* respond(memberThreadId);
+      expect(memberCall.isError).not.toBe(true);
+      expect(memberCall.structuredContent).toEqual({ sequence: expect.any(Number) });
+      expect(yield* requestStatus).toBe("resolved");
+    }).pipe(Effect.provide(layerTest));
+  });
 });

@@ -449,7 +449,11 @@ export const make = Effect.gen(function* () {
             // Bound before launch, so the start check and MCP credentials already see the bot.
             yield* registry.bindThread(threadId, botId);
             // Open before launch for the run's own message, so no other turn in the thread belongs.
-            yield* registry.beginRun(threadId, runTurnMessageId(run, threadId));
+            yield* registry.beginRun(
+              threadId,
+              runTurnMessageId(run, threadId),
+              run.requestedByMemberId,
+            );
             yield* changed(bot.projectId);
             yield* launchRun(bot, { ...run, threadId }, threadId).pipe(
               Effect.ignoreCause({ log: true }),
@@ -735,7 +739,7 @@ export const make = Effect.gen(function* () {
       }
       const threadId = run.threadId;
       yield* registry.bindThread(threadId, run.botId);
-      yield* registry.beginRun(threadId, runTurnMessageId(run, threadId));
+      yield* registry.beginRun(threadId, runTurnMessageId(run, threadId), run.requestedByMemberId);
       const shell = yield* threads.getThreadShell(threadId);
       const resume =
         shell === null && found.value.status === "active"

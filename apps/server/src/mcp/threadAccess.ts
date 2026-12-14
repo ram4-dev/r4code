@@ -200,6 +200,21 @@ export const loadCaller = Effect.fn("mcp.loadCaller")(function* () {
   } satisfies Caller;
 });
 
+/**
+ * The member whose turn asks through this agent thread; a session with no thread, or a thread the
+ * owner runs, resolves to none.
+ */
+export const callerRequestedByMemberId = Effect.fn("mcp.callerRequestedByMemberId")(function* () {
+  const { scope } = yield* loadCaller();
+  if (scope.thread === undefined) return undefined;
+  const { projection } = yield* readThread(undefined, ["runs", "messages"]);
+  const messageOf = (run: (typeof projection.runs)[number] | undefined) =>
+    projection.messages.find((entry) => entry.id === run?.userMessageId);
+  const live = projection.runs.find((run) => run.status === "running");
+  const message = messageOf(live) ?? messageOf(projection.runs.at(-1));
+  return message?.requestedByMemberId;
+});
+
 /** `name` opens the refusal, as `Thread "id"` or `Bot "name"`. */
 export const assertModesWithinLimits = (
   limits: CallerLimits,

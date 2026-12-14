@@ -134,7 +134,11 @@ import * as Stream from "effect/Stream";
 
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
-import { BOT_ANSWER_RUN_ENDED, ProjectBotRegistry } from "../bots/ProjectBotRegistry.ts";
+import {
+  BOT_ANSWER_OTHER_MEMBER,
+  BOT_ANSWER_RUN_ENDED,
+  ProjectBotRegistry,
+} from "../bots/ProjectBotRegistry.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import {
   isCheckpointRestoreIsolated,
@@ -12514,13 +12518,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         Option.isSome(bots) && Option.isSome(bot)
           ? yield* bots.value.openRunTurn(command.threadId)
           : Option.none<MessageId>();
+      const botAnswerer =
+        Option.isSome(bots) && Option.isSome(bot)
+          ? yield* bots.value.openRunAnswerer(command.threadId)
+          : Option.none<{ readonly requestedByMemberId: string | null }>();
       // A cancel closes a request; anything else is an answer and needs the run still open.
-      if (Option.isSome(bot) && command.decision !== "cancel" && Option.isNone(botRunOpen)) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: BOT_ANSWER_RUN_ENDED,
-        });
+      if (Option.isSome(bot) && command.decision !== "cancel") {
+        if (Option.isNone(botRunOpen) || Option.isNone(botAnswerer)) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: BOT_ANSWER_RUN_ENDED,
+          });
+        }
+        // The session resolves the caller: absent is the owner, otherwise the member whose turn asked.
+        if (
+          command.requestedByMemberId !== undefined &&
+          command.requestedByMemberId !== botAnswerer.value.requestedByMemberId
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: BOT_ANSWER_OTHER_MEMBER,
+          });
+        }
       }
       if (
         command.feedback !== undefined &&

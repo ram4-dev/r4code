@@ -3,6 +3,7 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -54,19 +55,26 @@ export const make = Effect.gen(function* () {
 
   let watchedMain: Electron.BrowserWindow | null = null;
 
-  // The panel is reused across main windows: each new main window must hide it when it closes.
-  const watchMainWindow = Effect.fn("desktop.notch.watchMainWindow")(function* (
-    panelWindow: Electron.BrowserWindow,
-  ) {
+  // The panel is reused across main windows: each new main window must hide whichever panel is
+  // live when it closes.
+  const watchMainWindow = Effect.fn("desktop.notch.watchMainWindow")(function* () {
     const mainWindow = yield* electronWindow.main;
-    if (Option.isNone(mainWindow)) return;
+    if (Option.isNone(mainWindow)) {
+      livePanel()?.hide();
+      return false;
+    }
     const main = mainWindow.value;
-    if (main === watchedMain || main.isDestroyed()) return;
+    if (main.isDestroyed()) {
+      livePanel()?.hide();
+      return false;
+    }
+    if (main === watchedMain) return true;
     watchedMain = main;
     main.once("closed", () => {
       if (watchedMain === main) watchedMain = null;
-      if (!panelWindow.isDestroyed()) panelWindow.hide();
+      livePanel()?.hide();
     });
+    return true;
   });
 
   const createPanel = Effect.fn("desktop.notch.createPanel")(function* (contentHeight: number) {
@@ -140,17 +148,50 @@ export const make = Effect.gen(function* () {
 
   // The lock is not a notch concern: the web and desktop clients read it on every platform.
   const runSync = Effect.runSyncWith(yield* Effect.context());
+  const runFork = Effect.runForkWith(yield* Effect.context());
   // The main window is the one that decides and answers, so the lock has to reach every
   // renderer, not only the panel.
+  let lockRetryFiber: Fiber.Fiber<void, never> | undefined;
+  const clearLockRetry = () => {
+    if (lockRetryFiber === undefined) return;
+    const fiber = lockRetryFiber;
+    lockRetryFiber = undefined;
+    runFork(Fiber.interrupt(fiber));
+  };
   const broadcast = (locked: boolean) => {
+    clearLockRetry();
     runSync(Ref.set(lockedRef, locked));
     runSync(electronWindow.sendAll(NOTCH_LOCK_CHANGED_CHANNEL, locked));
   };
+  const scheduleLockRetry = () => {
+    if (lockRetryFiber !== undefined) return;
+    lockRetryFiber = runFork(
+      Effect.gen(function* () {
+        while (true) {
+          yield* Effect.sleep("1 second");
+          const locked = readScreenLocked();
+          if (locked === null) continue;
+          lockRetryFiber = undefined;
+          broadcast(locked);
+          return;
+        }
+      }),
+    );
+  };
+  yield* Effect.addFinalizer(() =>
+    Effect.suspend(() => {
+      const fiber = lockRetryFiber;
+      lockRetryFiber = undefined;
+      return fiber === undefined ? Effect.void : Fiber.interrupt(fiber);
+    }),
+  );
   const onLocked = () => broadcast(true);
   const onUnlocked = () => broadcast(false);
   // powerMonitor exists only after `ready`; subscribing late keeps startup unblocked.
   const installLockListeners = () => {
-    runSync(Ref.set(lockedRef, readScreenLocked()));
+    const locked = readScreenLocked();
+    if (locked === null) scheduleLockRetry();
+    else runSync(Ref.set(lockedRef, locked));
     Electron.powerMonitor.on("lock-screen", onLocked);
     Electron.powerMonitor.on("unlock-screen", onUnlocked);
   };
@@ -174,7 +215,7 @@ export const make = Effect.gen(function* () {
       if (window === null) return;
       // 0 is the main window asking to show before the panel measured; keep its current bounds.
       if (state.height > 0) window.setBounds(notchPanelGeometry(display, contentHeight));
-      yield* watchMainWindow(window);
+      if (!(yield* watchMainWindow())) return;
       // showInactive: the panel appears without taking focus from the app the user is typing in.
       window.showInactive();
     }),
@@ -187,8 +228,7 @@ export const make = Effect.gen(function* () {
       }
       // The height belongs to the renderer's measurement, so opening only reveals the default.
       const window = current ?? (yield* openPanel(NOTCH_PANEL_DEFAULT_CONTENT_HEIGHT));
-      if (window !== null) {
-        yield* watchMainWindow(window);
+      if (window !== null && (yield* watchMainWindow())) {
         window.showInactive();
       }
       // Answered even when the panel failed to open: a later call reuses the same channel.

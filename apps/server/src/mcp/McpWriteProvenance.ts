@@ -33,11 +33,15 @@ export const writeProvenanceOf = Effect.fn("McpWriteProvenance.forCaller")(funct
     .getThreadShell(threadId)
     .pipe(Effect.catchCause(() => Effect.succeed(null)));
   if (shell === null || shell.activeRunId === null) return Option.some(UNATTRIBUTABLE_MEMBER_ID);
-  const projection = yield* threads.value
-    .getProjectThreadRecords({ projectId: shell.projectId, threadId }, ["runs"])
-    .pipe(Effect.catchCause(() => Effect.succeed(null)));
-  if (projection === null) return Option.some(UNATTRIBUTABLE_MEMBER_ID);
-  const run = projection.runs.find((candidate) => candidate.id === shell.activeRunId);
+  const run = yield* Effect.gen(function* () {
+    const projection = yield* threads.value.getProjectThreadRecords(
+      { projectId: shell.projectId, threadId },
+      ["runs"],
+    );
+    if (projection === null) return undefined;
+    if (!Array.isArray(projection.runs)) return undefined;
+    return projection.runs.find((candidate) => candidate.id === shell.activeRunId);
+  }).pipe(Effect.catchCause(() => Effect.succeed(undefined)));
   if (run === undefined) return Option.some(UNATTRIBUTABLE_MEMBER_ID);
   return Option.fromNullishOr(run.requestedByMemberId);
 });

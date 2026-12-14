@@ -368,6 +368,24 @@ it.effect.each([
   }),
 );
 
+it.effect("computes unattributable provenance for a partial projection without runs", () =>
+  Effect.gen(function* () {
+    const provenance = yield* McpWriteProvenance.writeProvenanceOf(
+      threadCaller(provenanceThreadId),
+    ).pipe(
+      Effect.provide(
+        Layer.mock(ThreadManagement.ThreadManagementService)({
+          getThreadShell: () =>
+            Effect.succeed(liveThreadShell(provenanceThreadId, { activeRunId: memberRunId })),
+          getProjectThreadRecords: () =>
+            Effect.succeed({ thread: { id: provenanceThreadId } } as never),
+        }),
+      ),
+    );
+    expect(provenance).toEqual(Option.some(UNATTRIBUTABLE_MEMBER_ID));
+  }),
+);
+
 it.effect("stamps the calling run's provenance into a write at dispatch", () =>
   Effect.gen(function* () {
     const member = yield* callProvenance(

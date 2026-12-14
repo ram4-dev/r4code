@@ -228,6 +228,7 @@ export const make = Effect.gen(function* () {
     sql`
       UPDATE project_board_deliveries SET status = ${input.status}
       WHERE post_id = ${input.postId} AND recipient_id = ${input.recipient}
+        AND status = 'pending'
     `.pipe(Effect.asVoid, Effect.mapError(failed("setDeliveryStatus")));
 
   return {

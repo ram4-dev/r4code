@@ -41,7 +41,7 @@ function atRev(root, rev, path) {
   }
 }
 
-// Hash del .ael/ de una revisión, sin tocar el árbol de trabajo.
+// Hash del .ael/ de una revisión de git, sin tocar el árbol de trabajo; null si esa revisión no lo tiene.
 function treeHashAt(root, rev) {
   let files;
   try {
@@ -68,15 +68,29 @@ export function verify(root = '.', base = null) {
   if (!existsSync(join(root, ALLOWED))) return {ok: false, reason: `Falta ${ALLOWED}.`};
 
   const baseAllowed = base ? atRev(root, base, ALLOWED) : null;
+  const baseTree = base ? treeHashAt(root, base) : null;
   let trusted = join(root, ALLOWED);
   let temp = null;
   if (baseAllowed !== null) {
-    if (readFileSync(join(root, ALLOWED), 'utf8') !== baseAllowed && treeHashAt(root, base) === current) {
+    if (readFileSync(join(root, ALLOWED), 'utf8') !== baseAllowed && baseTree === current) {
       return {ok: false, reason: `Cambiaron ${ALLOWED} sin cambiar .ael/: una clave nueva tiene que venir con un cambio de spec firmado por una clave que la base ya confiaba.`};
     }
     temp = mkdtempSync(join(tmpdir(), 'rstack-allowed-'));
     trusted = join(temp, 'allowed_signers');
     writeFileSync(trusted, baseAllowed);
+  }
+  // El recibo tiene que decir de qué estado partía: así un recibo viejo no vuelve a servir para
+  // reinstalar ese mismo `.ael/` desde otro punto de partida. Si el spec no cambió respecto de la
+  // base, no hay transición que atar y alcanza con que la firma cierre.
+  if (base && baseTree !== current) {
+    if (!('base' in receipt)) {
+      if (temp) rmSync(temp, {recursive: true, force: true});
+      return {ok: false, reason: `La firma no dice de qué base partía. Volvé a firmar el cambio con \`node hooks/ael-accept.mjs sign --base ${base}\` (rstack 1.4.12 o posterior).`};
+    }
+    if ((receipt.base ?? null) !== baseTree) {
+      if (temp) rmSync(temp, {recursive: true, force: true});
+      return {ok: false, reason: `El recibo se firmó partiendo de ${receipt.base ? `.ael/ ${receipt.base.slice(0, 12)}` : 'un repo sin .ael/'}, pero la base del PR tiene ${baseTree ? `.ael/ ${baseTree.slice(0, 12)}` : 'sin .ael/'}: volvé a firmar sobre la base actual.`};
+    }
   }
 
   try {

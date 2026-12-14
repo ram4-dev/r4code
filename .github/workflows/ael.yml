@@ -25,7 +25,16 @@ jobs:
           echo "target=$TARGET" >> "$GITHUB_OUTPUT"
           if git cat-file -e "$TARGET:.ael/kcl.mod" 2>/dev/null; then echo "adopts=false" >> "$GITHUB_OUTPUT"; else echo "adopts=true" >> "$GITHUB_OUTPUT"; fi
       - name: La aceptación del spec cierra
-        run: node .rstack/ael/verify.mjs --base "${{ steps.base.outputs.target }}"
+        run: |
+          # El verificador sale de la base, no del PR: un PR no puede editar el que lo juzga.
+          TARGET="${{ steps.base.outputs.target }}"
+          if git cat-file -e "$TARGET:.rstack/ael/verify.mjs" 2>/dev/null; then
+            CHECKS="$(mktemp -d)"
+            git show "$TARGET:.rstack/ael/verify.mjs" > "$CHECKS/verify.mjs"
+            node "$CHECKS/verify.mjs" --base "$TARGET"
+          else
+            node .rstack/ael/verify.mjs --base "$TARGET"
+          fi
       - name: El código respeta .ael/
         if: steps.base.outputs.adopts != 'true'
         run: ael check --yes --strict --base "${{ steps.base.outputs.target }}"

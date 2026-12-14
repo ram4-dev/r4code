@@ -131,6 +131,29 @@ const NON_COMPLETING_TERMINAL_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["stat
   "rolled_back",
 ]);
 
+/**
+ * The message whose turn this run continues. A restart continuation carries a message of its own,
+ * but it is still the turn the first run in its chain was started with.
+ */
+const turnSourceMessageId = (
+  runs: ReadonlyArray<
+    Pick<OrchestrationV2Run, "id" | "userMessageId" | "restartContinuationOfRunId">
+  >,
+  run: Pick<OrchestrationV2Run, "id" | "userMessageId" | "restartContinuationOfRunId">,
+): MessageId => {
+  let source = run;
+  for (let hops = 0; hops <= runs.length; hops++) {
+    const continuationOf = source.restartContinuationOfRunId;
+    const previous =
+      continuationOf === undefined
+        ? undefined
+        : runs.find((candidate) => candidate.id === continuationOf);
+    if (previous === undefined) break;
+    source = previous;
+  }
+  return source.userMessageId;
+};
+
 function abandonedProviderTurns(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "attempts" | "providerTurns">,
   run: Pick<OrchestrationV2Run, "ordinal">,
@@ -893,6 +916,7 @@ export const layer: Layer.Layer<
         botStartRefusal(
           botRegistry,
           projection.thread.id,
+          turnSourceMessageId(projection.runs, run),
           projection.thread.projectId,
           admitsPausedBot,
         );

@@ -3038,7 +3038,7 @@ it.effect("a paused bot finishes the run it started but starts no later turn in 
                     : Option.none(),
                 ),
               isBotThread: (id) => Effect.succeed(id === threadId),
-              isRunOpen: () => Effect.succeed(true),
+              admitsRunTurn: () => Effect.succeed(true),
               beginRun: () => Effect.void,
               endRun: () => Effect.void,
             }),
@@ -3178,7 +3178,11 @@ it.effect("a paused bot starts the turn a restart continues", () =>
                   id === threadId ? Option.some({ ...pausedBot, projectId }) : Option.none(),
                 ),
               isBotThread: (id) => Effect.succeed(id === threadId),
-              isRunOpen: () => Effect.succeed(true),
+              // The window the bot opened for its first message admits the continuation's turn.
+              admitsRunTurn: (id, messageId) =>
+                Effect.succeed(
+                  id === threadId && messageId === MessageId.make("message:bot-start"),
+                ),
               beginRun: () => Effect.void,
               endRun: () => Effect.void,
             }),
@@ -3194,8 +3198,10 @@ it.effect("an active bot starts no later turn in its thread once the run ends", 
     const { started, layer } = yield* nextTurnSelectionHarness("bot-start-active");
     const threadId = ThreadId.make("thread:bot-start-active");
     const activeBot = { botId: "bot1", name: "Review Bot", status: "active" } as ProjectBot;
-    // The run's window: opened while it runs, closed once it settles.
-    const openRuns = new Set<ThreadId>([threadId]);
+    // The run's window: opened for the message it was woken by, closed once it settles.
+    const openRuns = new Map<ThreadId, MessageId>([
+      [threadId, MessageId.make("message:bot-start")],
+    ]);
     yield* Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
@@ -3277,10 +3283,128 @@ it.effect("an active bot starts no later turn in its thread once the run ends", 
                     : Option.none(),
                 ),
               isBotThread: (id) => Effect.succeed(id === threadId),
-              isRunOpen: (id) => Effect.sync(() => openRuns.has(id)),
-              beginRun: (id) =>
+              admitsRunTurn: (id, messageId) => Effect.sync(() => openRuns.get(id) === messageId),
+              beginRun: (id, messageId) =>
                 Effect.sync(() => {
-                  openRuns.add(id);
+                  openRuns.set(id, messageId);
+                }),
+              endRun: (id) =>
+                Effect.sync(() => {
+                  openRuns.delete(id);
+                }),
+            }),
+          ),
+        ),
+      ),
+    );
+  }),
+);
+
+it.effect("an active bot refuses a second turn queued in its run thread while the first runs", () =>
+  Effect.gen(function* () {
+    const { started, layer } = yield* nextTurnSelectionHarness("bot-queued-turn");
+    const threadId = ThreadId.make("thread:bot-queued-turn");
+    const projectId = ProjectId.make("project:bot-queued-turn");
+    const activeBot = { botId: "bot1", name: "Review Bot", status: "active" } as ProjectBot;
+    // The window the run opened for its own message, still open while the row reads running.
+    const openRuns = new Map<ThreadId, MessageId>([
+      [threadId, MessageId.make("message:bot-start")],
+    ]);
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create"),
+        threadId,
+        projectId,
+        title: "Bot run",
+        modelSelection: runSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "server",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("bot-start"),
+        threadId,
+        messageId: MessageId.make("message:bot-start"),
+        text: "Review the diff.",
+        attachments: [],
+        modelSelection: runSelection,
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "server",
+      });
+      yield* worker.drain();
+      assert.equal(started.length, 1);
+
+      // A member's second message waits in the thread while the run's own turn is still going.
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("bot-queued"),
+        threadId,
+        messageId: MessageId.make("message:bot-queued"),
+        text: "And the tests?",
+        attachments: [],
+        modelSelection: runSelection,
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain();
+      assert.equal(started.length, 1);
+      const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.userMessageId === MessageId.make("message:bot-queued"),
+      )!;
+      // Ending the first turn promotes the queued message while the run's window is still open.
+      // Whether the turn is refused or starts, the run moves off queued exactly once here.
+      const promoted = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === queued.id &&
+            (event.payload.status === "cancelled" || event.payload.status === "running"),
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
+      yield* orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("bot-stop"),
+        threadId,
+        runId: started[0]!.runId,
+      });
+      yield* worker.drain();
+      yield* Fiber.join(promoted);
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(started.length, 1);
+      assert.equal(after.runs.find((run) => run.id === queued.id)?.status, "cancelled");
+      const refusal = after.turnItems.find((item) => item.type === "error");
+      assert.equal(refusal?.title, "Turn not started");
+      assert.equal(
+        refusal?.type === "error" ? refusal.failure.message : undefined,
+        "The bot runs only the mentions it was woken by.",
+      );
+    }).pipe(
+      Effect.provide(
+        layer.pipe(
+          Layer.provide(
+            Layer.mock(ProjectBotRegistry)({
+              botForThread: (id) =>
+                Effect.succeed(
+                  id === threadId ? Option.some({ ...activeBot, projectId }) : Option.none(),
+                ),
+              isBotThread: (id) => Effect.succeed(id === threadId),
+              admitsRunTurn: (id, messageId) => Effect.sync(() => openRuns.get(id) === messageId),
+              beginRun: (id, messageId) =>
+                Effect.sync(() => {
+                  openRuns.set(id, messageId);
                 }),
               endRun: (id) =>
                 Effect.sync(() => {

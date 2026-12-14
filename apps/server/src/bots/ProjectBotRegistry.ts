@@ -1,8 +1,11 @@
 import {
+  type BoardPostId,
+  MessageId,
   ModelSelection,
   ProjectBot,
   ProjectBotCredentialRef,
   type ProjectBotId,
+  type ProjectBotRunId,
   type ProjectId,
   ProviderInteractionMode,
   RuntimeMode,
@@ -74,6 +77,16 @@ const fromRecord = (record: Repository.ProjectBotRecord): ProjectBot => ({
 });
 
 /**
+ * The message a run's own turn carries: its wake id on the board, or the run's id when no post
+ * woke it. A restart continuation keeps its run's id, so both land on the same turn.
+ */
+export const runTurnMessageId = (
+  run: { readonly runId: ProjectBotRunId; readonly postId: BoardPostId | null },
+  threadId: ThreadId,
+): MessageId =>
+  MessageId.make(run.postId === null ? `bot-run:${run.runId}` : `board:${run.postId}:${threadId}`);
+
+/**
  * Every bot and the threads its runs started, held in memory so the provider start and MCP
  * session checks are map lookups. Every write goes to the database first.
  */
@@ -102,11 +115,12 @@ export class ProjectBotRegistry extends Context.Service<
     ) => Effect.Effect<ProjectBot, PersistenceSqlError | Repository.ProjectBotNotesConflict>;
     /** Call once the run's thread is stored, before the thread is launched. */
     readonly bindThread: (threadId: ThreadId, botId: ProjectBotId) => Effect.Effect<void>;
-    /** Opens the run of this thread, so its turns start and count against the bot's limit. */
-    readonly beginRun: (threadId: ThreadId) => Effect.Effect<void>;
+    /** Opens the run of this thread for the turn its message starts, before they launch. */
+    readonly beginRun: (threadId: ThreadId, messageId: MessageId) => Effect.Effect<void>;
     /** Closes it once the run settles; later turns in the thread belong to no run. */
     readonly endRun: (threadId: ThreadId) => Effect.Effect<void>;
-    readonly isRunOpen: (threadId: ThreadId) => Effect.Effect<boolean>;
+    /** Whether this turn is the one the thread's open run admitted. */
+    readonly admitsRunTurn: (threadId: ThreadId, messageId: MessageId) => Effect.Effect<boolean>;
     readonly publishChange: (projectId: ProjectId) => Effect.Effect<void>;
     /** Projects whose bots, runs or events change from now on. */
     readonly subscribeChanges: () => Effect.Effect<
@@ -120,12 +134,13 @@ export class ProjectBotRegistry extends Context.Service<
 /**
  * Why a turn in a bot's thread may not start now, or undefined when it may. A thread no bot owns
  * is never refused here. The bot started its run's first turn, or continues it after a restart,
- * while active, so a pause lets that turn finish and refuses only later ones. Turns belong to a
- * run only while it is open.
+ * while active, so a pause lets that turn finish and refuses only later ones. Only the turn the
+ * run opened its window for belongs to it; any other turn is a message the bot never read.
  */
 export const botStartRefusal = Effect.fnUntraced(function* (
   registry: Option.Option<ProjectBotRegistry["Service"]>,
   threadId: ThreadId,
+  messageId: MessageId,
   projectId: ProjectId,
   admitsPausedBot: boolean,
 ) {
@@ -143,7 +158,7 @@ export const botStartRefusal = Effect.fnUntraced(function* (
     return `The bot ${bot.value.name} is paused.`;
   }
   if (bot.value.status === "archived") return `The bot ${bot.value.name} is archived.`;
-  if (!(yield* registry.value.isRunOpen(threadId))) {
+  if (!(yield* registry.value.admitsRunTurn(threadId, messageId))) {
     return "The bot runs only the mentions it was woken by.";
   }
   return undefined;
@@ -175,7 +190,11 @@ export const make = Effect.gen(function* () {
   const threads = yield* Ref.make<ReadonlyMap<ThreadId, ProjectBotId>>(
     new Map(runThreads.map((entry) => [entry.threadId, entry.botId])),
   );
-  const openRuns = yield* Ref.make<ReadonlySet<ThreadId>>(new Set(openRunThreads));
+  const openRuns = yield* Ref.make<ReadonlyMap<ThreadId, MessageId>>(
+    new Map(
+      openRunThreads.map((entry) => [entry.threadId, runTurnMessageId(entry, entry.threadId)]),
+    ),
+  );
   const changes = yield* PubSub.unbounded<ProjectId>();
 
   const bot: ProjectBotRegistry["Service"]["bot"] = (botId) =>
@@ -258,18 +277,18 @@ export const make = Effect.gen(function* () {
   const bindThread: ProjectBotRegistry["Service"]["bindThread"] = (threadId, botId) =>
     Ref.update(threads, (all) => new Map(all).set(threadId, botId));
 
-  const beginRun: ProjectBotRegistry["Service"]["beginRun"] = (threadId) =>
-    Ref.update(openRuns, (all) => new Set(all).add(threadId));
+  const beginRun: ProjectBotRegistry["Service"]["beginRun"] = (threadId, messageId) =>
+    Ref.update(openRuns, (all) => new Map(all).set(threadId, messageId));
 
   const endRun: ProjectBotRegistry["Service"]["endRun"] = (threadId) =>
     Ref.update(openRuns, (all) => {
-      const next = new Set(all);
+      const next = new Map(all);
       next.delete(threadId);
       return next;
     });
 
-  const isRunOpen: ProjectBotRegistry["Service"]["isRunOpen"] = (threadId) =>
-    Ref.get(openRuns).pipe(Effect.map((all) => all.has(threadId)));
+  const admitsRunTurn: ProjectBotRegistry["Service"]["admitsRunTurn"] = (threadId, messageId) =>
+    Ref.get(openRuns).pipe(Effect.map((all) => all.get(threadId) === messageId));
 
   return ProjectBotRegistry.of({
     bot,
@@ -281,7 +300,7 @@ export const make = Effect.gen(function* () {
     bindThread,
     beginRun,
     endRun,
-    isRunOpen,
+    admitsRunTurn,
     publishChange,
     subscribeChanges: Effect.fn("ProjectBotRegistry.subscribeChanges")(() =>
       PubSub.subscribe(changes),

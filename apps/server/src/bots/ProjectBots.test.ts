@@ -7,6 +7,7 @@ import {
   boardMemberParticipantId,
   boardThreadParticipantId,
   type BoardPostInput,
+  MessageId,
   type ProjectBot,
   ProjectBotId,
   type ProjectBotCreateInput,
@@ -391,16 +392,37 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
 
       const notes = yield* bots.updateNotes(threadId, "Bea prefers small diffs.");
       expect(notes.notes).toBe("Bea prefers small diffs.");
-      // The run is open, so another turn in its thread belongs to it.
+      // The run is open for the message it was woken by, and only for that turn.
       expect(
-        yield* ProjectBotRegistry.botStartRefusal(someRegistry, threadId, projectA, false),
+        yield* ProjectBotRegistry.botStartRefusal(
+          someRegistry,
+          threadId,
+          launch.initialMessage!.messageId!,
+          projectA,
+          false,
+        ),
       ).toBeUndefined();
+      expect(
+        yield* ProjectBotRegistry.botStartRefusal(
+          someRegistry,
+          threadId,
+          MessageId.make("message:queued-in-bot-thread"),
+          projectA,
+          false,
+        ),
+      ).toBe("The bot runs only the mentions it was woken by.");
       yield* Deferred.succeed(endOf(threads, threadId), "completed");
 
       const ended = yield* once(projectA, (snapshot) => snapshot.runs[0]?.status === "completed");
-      // A settled run opens no later turn in its thread.
+      // A settled run opens no later turn in its thread, not even the one it ran.
       expect(
-        yield* ProjectBotRegistry.botStartRefusal(someRegistry, threadId, projectA, false),
+        yield* ProjectBotRegistry.botStartRefusal(
+          someRegistry,
+          threadId,
+          launch.initialMessage!.messageId!,
+          projectA,
+          false,
+        ),
       ).toBe("The bot runs only the mentions it was woken by.");
       expect(ended.runs[0]).toMatchObject({
         threadId,
@@ -447,7 +469,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
       expect(direct).toBe("refused");
 
       yield* mention({ kind: "owner" }, post("a1", bot.botId));
-      const threadId = (yield* Queue.take(threads.launched)).threadId!;
+      const launch = yield* Queue.take(threads.launched);
+      const threadId = launch.threadId!;
       // The run cannot post on another project's board, nor start once moved out of its own.
       const elsewhere = yield* board
         .post(
@@ -474,10 +497,22 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
       );
       expect(delivered?.deliveries.map((delivery) => delivery.status)).toEqual(["refused"]);
       expect(
-        yield* ProjectBotRegistry.botStartRefusal(registry, threadId, projectB, true),
+        yield* ProjectBotRegistry.botStartRefusal(
+          registry,
+          threadId,
+          launch.initialMessage!.messageId!,
+          projectB,
+          true,
+        ),
       ).toContain("only runs in its own project");
       expect(
-        yield* ProjectBotRegistry.botStartRefusal(registry, threadId, projectA, true),
+        yield* ProjectBotRegistry.botStartRefusal(
+          registry,
+          threadId,
+          launch.initialMessage!.messageId!,
+          projectA,
+          true,
+        ),
       ).toBeUndefined();
     }).pipe(Effect.provide(layer)),
   );
@@ -551,11 +586,28 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         event: event("run_started", runId),
       });
 
-      // Built from the rows: no beginRun opened this run's window.
+      // Built from the rows: no beginRun opened this run's window, and the admitted turn is the
+      // one its run's message carries.
+      const runMessageId = MessageId.make(`bot-run:${runId}`);
       const open = yield* ProjectBotRegistry.make;
       expect(
-        yield* ProjectBotRegistry.botStartRefusal(Option.some(open), threadId, projectA, false),
+        yield* ProjectBotRegistry.botStartRefusal(
+          Option.some(open),
+          threadId,
+          runMessageId,
+          projectA,
+          false,
+        ),
       ).toBeUndefined();
+      expect(
+        yield* ProjectBotRegistry.botStartRefusal(
+          Option.some(open),
+          threadId,
+          MessageId.make("message:queued-in-bot-thread"),
+          projectA,
+          false,
+        ),
+      ).toBe("The bot runs only the mentions it was woken by.");
 
       yield* repository.transitionRun({
         runId,
@@ -566,7 +618,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
       });
       const settled = yield* ProjectBotRegistry.make;
       expect(
-        yield* ProjectBotRegistry.botStartRefusal(Option.some(settled), threadId, projectA, false),
+        yield* ProjectBotRegistry.botStartRefusal(
+          Option.some(settled),
+          threadId,
+          runMessageId,
+          projectA,
+          false,
+        ),
       ).toBe("The bot runs only the mentions it was woken by.");
     }).pipe(Effect.provide(layerRepository)),
   );
@@ -787,17 +845,30 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         const bot = yield* bots.create(owner, botInput());
         yield* mention({ kind: "owner" }, post("q1", bot.botId));
         yield* mention({ kind: "owner" }, post("q2", bot.botId));
-        const first = (yield* Queue.take(threads.launched)).threadId!;
+        const first = yield* Queue.take(threads.launched);
+        const firstThreadId = first.threadId!;
 
         yield* bots.setStatus(owner, { projectId: projectA, botId: bot.botId, status: "paused" });
         // The run's own first turn may still start; a later turn in its thread may not.
         expect(
-          yield* ProjectBotRegistry.botStartRefusal(registry, first, projectA, true),
+          yield* ProjectBotRegistry.botStartRefusal(
+            registry,
+            firstThreadId,
+            first.initialMessage!.messageId!,
+            projectA,
+            true,
+          ),
         ).toBeUndefined();
-        expect(yield* ProjectBotRegistry.botStartRefusal(registry, first, projectA, false)).toBe(
-          "The bot Review Bot is paused.",
-        );
-        yield* Deferred.succeed(endOf(threads, first), "completed");
+        expect(
+          yield* ProjectBotRegistry.botStartRefusal(
+            registry,
+            firstThreadId,
+            first.initialMessage!.messageId!,
+            projectA,
+            false,
+          ),
+        ).toBe("The bot Review Bot is paused.");
+        yield* Deferred.succeed(endOf(threads, firstThreadId), "completed");
         const paused = yield* once(projectA, (snapshot) =>
           snapshot.runs.some((run) => run.status === "completed"),
         );
@@ -896,11 +967,27 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
       yield* editor("bea");
       const bot = yield* bots.create(owner, botInput());
       yield* mention({ kind: "member", memberId: "bea" }, post("w1", bot.botId));
-      const threadId = (yield* Queue.take(threads.launched)).threadId!;
-      // The run's own turn is admitted while the run is running.
+      const launch = yield* Queue.take(threads.launched);
+      const threadId = launch.threadId!;
+      // The run's own turn is admitted while the run is running; a member's queued one is not.
       expect(
-        yield* ProjectBotRegistry.botStartRefusal(registry, threadId, projectA, false),
+        yield* ProjectBotRegistry.botStartRefusal(
+          registry,
+          threadId,
+          launch.initialMessage!.messageId!,
+          projectA,
+          false,
+        ),
       ).toBeUndefined();
+      expect(
+        yield* ProjectBotRegistry.botStartRefusal(
+          registry,
+          threadId,
+          MessageId.make("message:member-queued"),
+          projectA,
+          false,
+        ),
+      ).toBe("The bot runs only the mentions it was woken by.");
 
       // The turn ends: the row is settled first, the rest of the settle is still pending.
       yield* Deferred.succeed(endOf(threads, threadId), "completed");
@@ -908,9 +995,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
       expect((yield* repository.runForThread(threadId))?.status).toBe("completed");
 
       // A member's message queued in the thread now starts for no run, with no bot credentials.
-      expect(yield* ProjectBotRegistry.botStartRefusal(registry, threadId, projectA, false)).toBe(
-        "The bot runs only the mentions it was woken by.",
-      );
+      expect(
+        yield* ProjectBotRegistry.botStartRefusal(
+          registry,
+          threadId,
+          launch.initialMessage!.messageId!,
+          projectA,
+          false,
+        ),
+      ).toBe("The bot runs only the mentions it was woken by.");
       expect(yield* Queue.size(threads.launched)).toBe(0);
       yield* Deferred.succeed(release, undefined);
     }).pipe(Effect.provide(layerWith(heldSettle(settled, release))));

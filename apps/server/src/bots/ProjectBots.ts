@@ -3,7 +3,6 @@ import {
   type BoardParticipantId,
   type BoardPostId,
   CommandId,
-  MessageId,
   type OrchestrationV2Actor,
   type ProjectBot,
   ProjectBotError,
@@ -34,7 +33,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as Repository from "../persistence/ProjectBots.ts";
-import { ProjectBotRegistry, settingsJsonOf } from "./ProjectBotRegistry.ts";
+import { ProjectBotRegistry, runTurnMessageId, settingsJsonOf } from "./ProjectBotRegistry.ts";
 
 /** Who changes a bot or mentions it, as the board names participants. */
 export interface ProjectBotActor {
@@ -330,9 +329,7 @@ export const make = Effect.gen(function* () {
         workspaceStrategy: { type: "root" },
         initialMessage: {
           // A board post's run keeps the board's wake id, so an answer continues the post's chain.
-          messageId: MessageId.make(
-            run.postId === null ? `bot-run:${run.runId}` : `board:${run.postId}:${threadId}`,
-          ),
+          messageId: runTurnMessageId(run, threadId),
           text: runPrompt({ bot, projectTitle: title, run }),
           attachments: [],
           ...(run.requestedByMemberId === null
@@ -409,8 +406,8 @@ export const make = Effect.gen(function* () {
             free--;
             // Bound before launch, so the start check and MCP credentials already see the bot.
             yield* registry.bindThread(threadId, botId);
-            // Open before launch, so the run's own first turn starts and no other belongs to it.
-            yield* registry.beginRun(threadId);
+            // Open before launch for the run's own message, so no other turn in the thread belongs.
+            yield* registry.beginRun(threadId, runTurnMessageId(run, threadId));
             yield* changed(bot.projectId);
             yield* launchRun(bot, { ...run, threadId }, threadId).pipe(
               Effect.ignoreCause({ log: true }),
@@ -681,7 +678,7 @@ export const make = Effect.gen(function* () {
       }
       const threadId = run.threadId;
       yield* registry.bindThread(threadId, run.botId);
-      yield* registry.beginRun(threadId);
+      yield* registry.beginRun(threadId, runTurnMessageId(run, threadId));
       const shell = yield* threads.getThreadShell(threadId);
       const resume =
         shell === null && found.value.status === "active"

@@ -295,6 +295,19 @@ ael.Decision("wire_schema_is_app_agnostic") {
     governs = [ref.component("contracts")]
 }
 
+ael.Decision("board_delivery_converges_per_recipient") {
+    title = "A board delivery converges per recipient"
+    statement = "A post stores one delivery per mentioned participant in the same transaction as the post, and each delivery leaves pending for exactly one terminal state: notified, refused, held, woken or failed. Only a pending delivery is attempted again, and an attempt is keyed by the post and the recipient, so a retry, a resent post, or a restart that finds it pending all converge on a single wake for that recipient. Attempts run after the post's commit, off the post's path, and a store or wake failure on one recipient leaves that delivery pending or failed without stranding the other deliveries of the same post."
+    rationale = "A mention is the work on the board: a post that promises a wake and leaves it pending is a message that silently never arrives, and the client cannot tell it apart from one that landed. Delivery is the only place where the durable record and the side effect (a thread wake or a bot run) can diverge, so repeating an attempt has to be free and a partial failure has to stay visible in the record instead of ending the fiber that delivers the rest."
+    rejected_alternatives = {
+        all_or_nothing_delivery = "Waking every recipient from one uninterruptible step makes one busy store or one removed thread cost the wakes of everyone else on the post, and leaves no row that says who is still owed one."
+        retry_the_whole_post = "Re-running a post from its start re-sends the recipients that already landed unless each attempt is keyed by recipient, and it still cannot show which delivery is outstanding."
+        in_memory_delivery_queue = "A queue that lives in the process loses every pending wake on restart, which is the one state the board already persists."
+        delivery_worker_queue = "A separate worker would need its own durable queue and its own recovery path; the delivery rows are already that queue, and a restart or a resend can resume from them."
+    }
+    governs = [ref.component("server")]
+}
+
 # ---------------------------------------------------------------------------
 # Constraints and requirements drawn from stated intent.
 # ---------------------------------------------------------------------------

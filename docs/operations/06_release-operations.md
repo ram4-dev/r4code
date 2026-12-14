@@ -65,9 +65,12 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   ```
 
   Then disable what the copy could do. In `$REH/userdata/settings.json` set `"workflowsEnabled": false`
-  and set `"enabled": false` on every entry of `providerInstances` (keep its other fields). Disable every
-  scheduled task and retire pending GitHub deliveries in the copy's database so startup neither schedules
-  nor publishes them:
+  and set `"enabled": false` on every entry of `providerInstances` (keep its other fields). In the copy's
+  database, disable every scheduled task, remove the GitHub recipe permissions and retire everything
+  that startup could still dispatch or publish. `scheduled_task_webhook_pending` holds deliveries that
+  are waiting, dispatching, running or failed before their recipe effect was recorded, and
+  `scheduled_task_github_versions` holds the recipe state, including `queued` rows that a dispatch
+  failure or startup would otherwise move to `publishing`:
 
   ```sh
   REH="$REH" node - <<'JS'
@@ -75,25 +78,45 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   const db = new DatabaseSync(`${process.env.REH}/userdata/statev2.sqlite`);
   db.exec(`
     UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL;
+    UPDATE scheduled_tasks
+      SET github_json = json_set(
+        github_json,
+        '$.permissions.readPullRequest', json('false'),
+        '$.permissions.publishReview', json('false'),
+        '$.permissions.createIssue', json('false')
+      )
+      WHERE github_json IS NOT NULL;
     UPDATE scheduled_task_github_versions
       SET state = 'failed', error = 'rehearsal copy: not published'
-      WHERE state IN ('running', 'publishing');
+      WHERE state IN ('queued', 'running', 'publishing');
+    DELETE FROM scheduled_task_webhook_pending;
   `);
   db.close();
   JS
   ```
 
-  Start the copy with tokens and provider keys removed from its environment (for example with `env -u
-  GITHUB_TOKEN -u GH_TOKEN`) and with its home pointing at the copy:
+  With this step a recipe that had `createIssue: true` on a `queued` version, or a delivery row left
+  `dispatching` or `failed` in `scheduled_task_webhook_pending`, stays `failed` with `rehearsal copy:
+  not published`: no run starts and nothing is sent to GitHub. Stopping the server and retrying is safe,
+  because the SQL above can be run again before the next start.
+
+  Start the copy with a scratch `HOME` and `GH_CONFIG_DIR`, and with tokens removed from its
+  environment: `env -u GITHUB_TOKEN -u GH_TOKEN` alone is not enough, because `gh` keeps its login in the
+  user's home and the GitHub credential lookup falls back to it. Use a fresh home and gh config directory
+  for the copy, or a user that never ran `gh auth login`:
 
   ```sh
-  env -u GITHUB_TOKEN -u GH_TOKEN R4CODE_HOME="$REH" r4code serve --base-dir "$REH" --port 4999 --no-browser
+  REH_HOME=$(mktemp -d /var/tmp/r4code-rehearsal-home.XXXXXX)
+  env -u GITHUB_TOKEN -u GH_TOKEN -u GH_ENTERPRISE_TOKEN \
+    HOME="$REH_HOME" GH_CONFIG_DIR="$REH_HOME/.config/gh" \
+    R4CODE_HOME="$REH" r4code serve --base-dir "$REH" --port 4999 --no-browser
   ```
 
   Check the copy with read-only client commands (`r4code board read`, `r4code thread show`, and `r4code
-  workflow list` for run history) or the web client, then stop it. Do not open thread worktrees or post to the board from
-  the copy: the projects' working directories are the production paths. Never start a second server on
-  the live home: the ownership lock refuses it.
+  workflow list` for run history) or the web client, then stop it. While it runs, the copy's log and
+  database must show no `publishing` version left behind and no attempt to reach GitHub. Do not open
+  thread worktrees or post to the board from the copy: the projects' working directories are the
+  production paths. Never start a second server on the live home: the ownership lock refuses it.
 
 - **Tell paired clients apart from old data.** A client built before the migration keeps working only while
   the protocol it speaks is the one the new server serves. See [rollback](#roll-back-to-the-last-compatible-release).
@@ -123,12 +146,16 @@ Use the home the server actually runs with (`$R4CODE_HOME`, the `--base-dir` giv
    device and session before pairing clients again.
 5. Start the server with the version that matches the backup's schema, or a newer one that migrates it.
 6. Verify that the definitions load, not only that history reads. `r4code workflow list` only lists runs;
-   to prove a definition is registered, start it: `r4code workflow start <name> --input '<json>' --key
-   restore-check-1 --json` must create a run (use a copy of the restored home with external effects off
-   as in [rehearsal](#upgrade-and-migration), or a definition known to only ask and stop, and cancel the
-   run afterwards). After restoring only `userdata`, that command exits 1 with `No workflow named <name>
-   is registered`. Then run `r4code doctor`, sign in from one paired client, and check that projects,
-   board posts, open decisions and bot runs are the ones the backup held.
+   to prove a definition is registered, start it on a copy of the restored home that has external
+   effects off as in [rehearsal](#upgrade-and-migration). That copy starts with `workflowsEnabled:
+   false`, which refuses `workflow start`, so set `"workflowsEnabled": true` in the copy's
+   `userdata/settings.json` for this check while providers stay disabled and no credentials or network
+   are available. Then `r4code workflow start <name> --input '<json>' --key restore-check-1 --json` must
+   create a run; cancel it (`r4code workflow cancel <run-id>`) and stop that copy's server when done. Do
+   not run a definition on the live restored deployment unless you know its first steps only ask. After
+   restoring only `userdata`, that command exits 1 with `No workflow named <name> is registered`. Then
+   run `r4code doctor`, sign in from one paired client, and check that projects, board posts, open
+   decisions and bot runs are the ones the backup held.
 7. Re-pair anything the backup predates. Sessions, pairing links and project-member grants that were
    created after the backup do not exist there, so those clients must pair again.
 
@@ -192,9 +219,12 @@ Server rollback, in order:
    the code.
 3. Install the previous version with `r4code update <version> --allow-downgrade`, then start the server (or
    let the service restart) and check the version it reports.
-4. Verify with `r4code doctor`, then prove the backed-up definitions start on a copy of the restored home
-   (`r4code workflow start <name> --input '<json>' --key rollback-check-1 --json`), and pair one client
-   to confirm the project, board and open decisions are the backed-up ones.
+4. Verify with `r4code doctor`, then prove the backed-up definitions start on a copy of the restored
+   home with external effects off and `"workflowsEnabled": true` only in that copy (the check in
+   [restore step 6](#restore-from-a-backup)):
+   `r4code workflow start <name> --input '<json>' --key rollback-check-1 --json` must create a run, which
+   you cancel afterwards. Pair one client to confirm the project, board and open decisions are the
+   backed-up ones.
 
 Client rollback has one rule: keep every client at or above the manifest's `lastCompatibleClient`. A client
 states its orchestration protocol version when it connects, and the server refuses a different one with
@@ -207,7 +237,8 @@ the manifest names the last client build that is safe before the release changes
 After a rollback, check the restored deployment with `r4code doctor`, open a project and its board from
 a paired client, and confirm that any open decision is visible. Do not answer a real open decision as a
 test of the rollback: answering it changes real work. Check that the backed-up workflow definitions
-start on a copy of the restored home. The [walkthrough](#release-checklist) proves the whole flow end to end with
+start on a copy of the restored home, as in [restore step 6](#restore-from-a-backup). The
+[walkthrough](#release-checklist) proves the whole flow end to end with
 simulated GitHub deliveries, a native bot on the replay harness and decisions answered by a second
 session, but it runs in its own new home against the build, not against the restored installation.
 

@@ -711,7 +711,7 @@ it.effect("a bot's live approval is answered once, and not after its run ended",
                     : Option.some({ requestedByMemberId: window.requestedByMemberId });
                 }),
               ),
-            admitAnswerTurn: (id, messageId) =>
+            admitServerTurn: (id, messageId) =>
               Ref.update(openTurn, (all) => {
                 const window = all.get(id);
                 return window === undefined

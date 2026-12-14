@@ -137,7 +137,7 @@ export class ProjectBotRegistry extends Context.Service<
       threadId: ThreadId,
     ) => Effect.Effect<Option.Option<{ readonly requestedByMemberId: string | null }>>;
     /** Admits a server-generated continuation of the open run; a settled run admits nothing. */
-    readonly admitAnswerTurn: (threadId: ThreadId, messageId: MessageId) => Effect.Effect<void>;
+    readonly admitServerTurn: (threadId: ThreadId, messageId: MessageId) => Effect.Effect<void>;
     readonly publishChange: (projectId: ProjectId) => Effect.Effect<void>;
     /** Projects whose bots, runs or events change from now on. */
     readonly subscribeChanges: () => Effect.Effect<
@@ -370,7 +370,7 @@ export const make = Effect.gen(function* () {
       }),
     );
 
-  const admitAnswerTurn: ProjectBotRegistry["Service"]["admitAnswerTurn"] = (threadId, messageId) =>
+  const admitServerTurn: ProjectBotRegistry["Service"]["admitServerTurn"] = (threadId, messageId) =>
     Ref.update(openRuns, (all) => {
       const window = all.get(threadId);
       return window === undefined
@@ -395,7 +395,7 @@ export const make = Effect.gen(function* () {
     admitsRunTurn,
     openRunTurn,
     openRunAnswerer,
-    admitAnswerTurn,
+    admitServerTurn,
     publishChange,
     subscribeChanges: Effect.fn("ProjectBotRegistry.subscribeChanges")(() =>
       PubSub.subscribe(changes),

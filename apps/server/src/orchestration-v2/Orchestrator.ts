@@ -12905,7 +12905,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : { requestedByMemberId: command.requestedByMemberId }),
         };
         if (Option.isSome(bots) && Option.isSome(bot)) {
-          yield* bots.value.admitAnswerTurn(command.threadId, answer.messageId);
+          yield* bots.value.admitServerTurn(command.threadId, answer.messageId);
         }
         yield* dispatchMessage(answer, events, effects, Option.isSome(bot) ? true : undefined);
         // A restart or a maintenance turn can turn the steer into a new turn, and only a steer

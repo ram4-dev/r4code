@@ -3572,6 +3572,165 @@ it.effect("a bot's usage-limit continuation starts only while its run is open", 
   }),
 );
 
+it.effect("a bot's provider continuation runs only while its run is open", () =>
+  Effect.gen(function* () {
+    const { started, layer } = yield* nextTurnSelectionHarness(
+      "bot-continuation-window",
+      false,
+      false,
+    );
+    const threadId = ThreadId.make("thread:bot-continuation-window");
+    const projectId = ProjectId.make("project:bot-continuation-window");
+    const activeBot = { botId: "bot1", name: "Review Bot", status: "active" } as ProjectBot;
+    // The window the bot's run opened: every server turn it admits belongs to that run.
+    const openRuns = new Map<ThreadId, Set<MessageId>>([
+      [threadId, new Set([MessageId.make("message:bot-start")])],
+    ]);
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const registry = yield* ProjectBotRegistry;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create"),
+        threadId,
+        projectId,
+        title: "Bot run",
+        modelSelection: runSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "server",
+      });
+      yield* orchestrator.dispatch(
+        {
+          type: "message.dispatch",
+          commandId: CommandId.make("bot-start"),
+          threadId,
+          messageId: MessageId.make("message:bot-start"),
+          text: "Review the diff.",
+          attachments: [],
+          modelSelection: runSelection,
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "server",
+        },
+        { serverStartedTurn: true },
+      );
+      yield* worker.drain();
+      assert.equal(started.length, 1);
+
+      // The continuation the service sends once a background task finishes.
+      const continuation = (name: string) =>
+        orchestrator.dispatch(
+          {
+            type: "message.dispatch",
+            commandId: CommandId.make(`provider-continuation:${name}`),
+            threadId,
+            messageId: MessageId.make(`provider-continuation:${name}`),
+            text: "Background task completed.",
+            notification: {
+              source: { kind: "background_task" },
+              outcome: "updated",
+              summary: "Background activity updated",
+            },
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "agent",
+            creationSource: "server",
+          },
+          { serverStartedTurn: true },
+        );
+      // The service admits the continuation's message before it dispatches, as an answer does.
+      yield* registry.admitServerTurn(threadId, MessageId.make("provider-continuation:task"));
+      yield* continuation("task");
+      yield* worker.drain();
+      // The run's own turn ends, so the queued continuation takes the next turn of the run.
+      yield* orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("bot-stop"),
+        threadId,
+        runId: started[0]!.runId,
+      });
+      yield* worker.drain();
+      yield* orchestrator.resumeQueuedRuns;
+      yield* worker.drain();
+
+      // The queued continuation starts exactly one turn of its own, in the run it continues.
+      assert.deepEqual(
+        started.map((startedTurn) => startedTurn.message.messageId),
+        [MessageId.make("message:bot-start"), MessageId.make("provider-continuation:task")],
+      );
+
+      // The run settles, so the window closes and the same continuation starts nothing.
+      yield* orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("bot-stop-continuation"),
+        threadId,
+        runId: started[1]!.runId,
+      });
+      yield* worker.drain();
+      yield* registry.endRun(threadId);
+      yield* continuation("late");
+      yield* worker.drain();
+      yield* orchestrator.resumeQueuedRuns;
+      yield* worker.drain();
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(started.length, 2);
+      const late = after.runs.toSorted((left, right) => left.ordinal - right.ordinal).at(-1)!;
+      assert.equal(late.userMessageId, MessageId.make("provider-continuation:late"));
+      assert.equal(late.status, "cancelled");
+      const refusal = after.turnItems.find(
+        (item) =>
+          item.type === "error" &&
+          item.runId === late.id &&
+          item.failure.message === BOT_RUN_WINDOW_CLOSED,
+      );
+      assert.equal(refusal?.title, "Turn not started");
+      // A repeated continuation retries nothing: the run list stays as the refusal left it.
+      yield* continuation("late");
+      yield* worker.drain();
+      assert.deepEqual(
+        (yield* orchestrator.getThreadProjection(threadId)).runs.map((run) => run.id),
+        after.runs.map((run) => run.id),
+      );
+      assert.equal(started.length, 2);
+    }).pipe(
+      Effect.provide(
+        layer.pipe(
+          Layer.provideMerge(
+            Layer.mock(ProjectBotRegistry)({
+              botForThread: (id) =>
+                Effect.succeed(
+                  id === threadId ? Option.some({ ...activeBot, projectId }) : Option.none(),
+                ),
+              isBotThread: (id) => Effect.succeed(id === threadId),
+              admitsRunTurn: (id, messageId) =>
+                Effect.sync(() => openRuns.get(id)?.has(messageId) === true),
+              openRunTurn: (id) =>
+                Effect.sync(() => Option.fromNullishOr(openRuns.get(id)?.values().next().value)),
+              beginRun: (id, messageId) =>
+                Effect.sync(() => {
+                  openRuns.set(id, new Set([messageId]));
+                }),
+              admitServerTurn: (id, messageId) =>
+                Effect.sync(() => {
+                  openRuns.get(id)?.add(messageId);
+                }),
+              endRun: (id) =>
+                Effect.sync(() => {
+                  openRuns.delete(id);
+                }),
+            }),
+          ),
+        ),
+      ),
+    );
+  }),
+);
+
 it.effect("an active bot starts no later turn in its thread once the run ends", () =>
   Effect.gen(function* () {
     const { started, layer } = yield* nextTurnSelectionHarness("bot-start-active");

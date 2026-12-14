@@ -2889,7 +2889,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
                       : Option.some({ requestedByMemberId: window.requestedByMemberId });
                   }),
                 ),
-              admitAnswerTurn: (id, messageId) =>
+              admitServerTurn: (id, messageId) =>
                 Ref.update(openTurn, (all) => {
                   const window = all.get(id);
                   return window === undefined
@@ -3133,7 +3133,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
                       : Option.some({ requestedByMemberId: window.requestedByMemberId });
                   }),
                 ),
-              admitAnswerTurn: (id, messageId) =>
+              admitServerTurn: (id, messageId) =>
                 Ref.update(openTurn, (all) => {
                   const window = all.get(id);
                   return window === undefined

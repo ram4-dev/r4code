@@ -925,7 +925,7 @@ describe("orchestrator MCP toolkit", () => {
             Effect.succeed(
               threadId === botThreadId && messageId === MessageId.make(`bot-run:${botThreadId}`),
             ),
-          admitAnswerTurn: () => Effect.void,
+          admitServerTurn: () => Effect.void,
           beginRun: () => Effect.void,
           endRun: () => Effect.void,
         }),

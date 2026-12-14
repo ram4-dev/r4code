@@ -1123,6 +1123,20 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
+export const NotchPanelState = Schema.Struct({
+  visible: Schema.Boolean,
+  count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  height: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+export type NotchPanelState = typeof NotchPanelState.Type;
+
+export const NotchLayoutSchema = Schema.Struct({
+  /** The menu bar's height: the panel draws its content below it. */
+  menuBarHeight: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  width: Schema.Int.check(Schema.isGreaterThan(0)),
+});
+export type NotchLayout = typeof NotchLayoutSchema.Type;
+
 export interface DesktopBridge {
   getAppBranding: () => DesktopAppBranding | null;
   getDatabaseMigrationProgress?: () => Promise<DatabaseMigrationProgress | null>;
@@ -1133,6 +1147,21 @@ export interface DesktopBridge {
   restartAudioService?: () => Promise<boolean>;
   setNotificationBadge: (badge: { count: number; image: string | null }) => Promise<void>;
   onNotificationBadgeClear: (listener: () => void) => () => void;
+  /** Shows or hides the notch panel and tells it its height. macOS only. */
+  setNotchPanel: (state: NotchPanelState) => Promise<void>;
+  /**
+   * Asks to show or hide the notch panel and returns the private channel this app run's panel
+   * listens on, or null when hidden or unsupported.
+   */
+  showNotchPanel: (visible: boolean) => Promise<string | null>;
+  /** Where the panel goes on the main screen, or null when this platform has no notch. */
+  getNotchLayout: () => Promise<NotchLayout | null>;
+  /**
+   * Whether the screen is locked; `null` when the host cannot confirm it, which callers must treat
+   * as locked.
+   */
+  getNotchLocked: () => Promise<boolean | null>;
+  onNotchLockChange: (listener: (locked: boolean) => void) => () => void;
   onTrackpadScrollBegin: (listener: () => void) => () => void;
   onTrackpadScrollEnd: (listener: () => void) => () => void;
   /**

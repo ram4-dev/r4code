@@ -127,6 +127,20 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ipcRenderer.on(IpcChannels.SET_NOTIFICATION_BADGE_CHANNEL, handler);
     return () => ipcRenderer.removeListener(IpcChannels.SET_NOTIFICATION_BADGE_CHANNEL, handler);
   },
+  setNotchPanel: (state) => ipcRenderer.invoke(IpcChannels.SET_NOTCH_PANEL_CHANNEL, state),
+  showNotchPanel: (visible) => ipcRenderer.invoke(IpcChannels.SHOW_NOTCH_PANEL_CHANNEL, visible),
+  getNotchLayout: () => ipcRenderer.invoke(IpcChannels.GET_NOTCH_LAYOUT_CHANNEL, undefined),
+  getNotchLocked: () => ipcRenderer.invoke(IpcChannels.GET_NOTCH_LOCKED_CHANNEL, undefined),
+  onNotchLockChange: (listener) => {
+    const wrappedListener = (_event: Electron.IpcRendererEvent, locked: unknown) => {
+      if (typeof locked === "boolean") listener(locked);
+    };
+
+    ipcRenderer.on(IpcChannels.NOTCH_LOCK_CHANGED_CHANNEL, wrappedListener);
+    return () => {
+      ipcRenderer.removeListener(IpcChannels.NOTCH_LOCK_CHANGED_CHANNEL, wrappedListener);
+    };
+  },
   onTrackpadScrollBegin: (listener) => {
     const handler = () => listener();
     ipcRenderer.on(IpcChannels.TRACKPAD_SCROLL_BEGIN_CHANNEL, handler);

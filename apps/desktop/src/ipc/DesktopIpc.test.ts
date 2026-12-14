@@ -2,12 +2,15 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { assert, it } from "@effect/vitest";
-import { vi } from "vite-plus/test";
+import { expect, vi } from "vite-plus/test";
 
 vi.mock("electron", () => ({}));
 
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
+import * as DesktopNotch from "../notch/DesktopNotch.ts";
+import * as CHANNELS from "./channels.ts";
 import * as DesktopIpc from "./DesktopIpc.ts";
+import * as NotchIpc from "./methods/notch.ts";
 
 it.effect("answers only the main window's top frame", () =>
   Effect.gen(function* () {
@@ -63,5 +66,57 @@ it.effect("answers only the main window's top frame", () =>
       appSubframe: ["rejected", undefined],
       previewGuest: ["rejected", undefined],
     });
+  }),
+);
+
+it.effect("rejects the notch panel's lock query, which is why the panel must not ask", () =>
+  Effect.gen(function* () {
+    const mainFrame = {};
+    const invoke = new Map<string, DesktopIpc.DesktopIpcHandleListener>();
+    const notch = {
+      locked: Effect.succeed(true),
+    } as unknown as DesktopNotch.DesktopNotch["Service"];
+    const ipc = yield* DesktopIpc.DesktopIpc.pipe(
+      Effect.provide(
+        DesktopIpc.layer({
+          removeHandler: (channel) => void invoke.delete(channel),
+          handle: (channel, listener) => void invoke.set(channel, listener),
+          removeAllListeners: () => {},
+          on: () => {},
+        }).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.mock(ElectronWindow.ElectronWindow, {
+                main: Effect.succeedSome({
+                  webContents: { id: 1, mainFrame },
+                } as unknown as Electron.BrowserWindow),
+              }),
+              Layer.succeed(DesktopNotch.DesktopNotch, notch),
+            ),
+          ),
+        ),
+      ),
+    );
+    yield* ipc
+      .handle(NotchIpc.getNotchLocked)
+      .pipe(Effect.provideService(DesktopNotch.DesktopNotch, notch));
+    const main = yield* Effect.promise(() =>
+      Promise.resolve(
+        invoke.get(CHANNELS.GET_NOTCH_LOCKED_CHANNEL)!(
+          { sender: { id: 1 }, senderFrame: mainFrame },
+          undefined,
+        ),
+      ),
+    );
+    const panel = yield* Effect.promise(() =>
+      Promise.resolve(
+        invoke.get(CHANNELS.GET_NOTCH_LOCKED_CHANNEL)!(
+          { sender: { id: 2 }, senderFrame: {} },
+          undefined,
+        ),
+      ).catch(() => "rejected"),
+    );
+    expect(main).toBe(true);
+    expect(panel).toBe("rejected");
   }),
 );

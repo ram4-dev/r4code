@@ -14126,6 +14126,30 @@
   "c437138069a08cb9": "Ten obraz jest zbyt duży lub nie ma użytecznych wymiarów. Spróbuj go zapisać.",
   "4f4ef19ac038646d": "Kopiowanie obrazów jest niedostępne w tej przeglądarce.",
   "d884ad0270324bcf": "Nie udało się przekonwertować obrazu na PNG.",
+  "e5f193a0d80a7e5c": "Na tę decyzję odpowiadasz, otwierając wątek.",
+  "3f31231fa6218c62": "Ekran jest zablokowany.",
+  "3aabcf1b09fc82de": "Nie masz uprawnień, aby odpowiedzieć na tę decyzję.",
+  "1d39721dec3ec263": "Ta decyzja jest już zamknięta.",
+  "c7c67208932eeecb": "Ta decyzja wygasła.",
+  "7e63d5e9e741c3a0": "Ta opcja wymaga uzasadnienia.",
+  "59cf03893b8a2e8b": "Wymagana decyzja",
+  "642ee600463129a9": "Decyzje w notchu",
+  "e861546c2df47d46": "Reason",
+  "5e258cadc58568b4": "Why",
+  "3bb9d2fd4b001292": "Pokaż decyzje",
+  "5842b46b42306304": "Decyzje ukryte: ekran zablokowany",
+  "16d86be8274969b7": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " z ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "8b84f392ef7cc8e1": "Ta opcja wymaga uzasadnienia.",
   "4c55f95d7bf70897": "Nie udało się odczytać ustawień",
   "a88b5d1676f9a308": "Nadal trwa łączenie",
   "a57764994115b134": "Nie udało się wczytać zapisanych ustawień.",
@@ -19182,6 +19206,21 @@
       "c": "Więcej informacji"
     }
   ],
+  "dc6158cf9fe0382e": "Panel notcha",
+  "a61dd7d9cea9c104": "Powiadomienia systemowe",
+  "b4949a7024aeaef2": "Oba",
+  "d5a4c33eb7212f5d": "5 minut",
+  "33bb34f0c7261736": "15 minut",
+  "40eb267f079ffd5e": "30 minut",
+  "51bc0e376d49308f": "1 godzina",
+  "2d48e20fc158d905": "4 godziny",
+  "8b063a1aaa4d9386": [["minutes"], " minut"],
+  "663365039d82e30b": "Pokazuje pytania czekające na Ciebie pod notchem i pozwala odpowiedzieć bez otwierania wątku.",
+  "767b27cda34b947e": "Decyzje w notchu wymagają aplikacji desktopowej na Macu.",
+  "6cb30dc317b6c66f": "Gdzie pojawiają się decyzje",
+  "e2a118676c9dd424": "Trzyma panel zwinięty, dopóki go nie otworzysz, i nigdy nie odtwarza dźwięku.",
+  "7410c38db7330eac": "Zachowaj ciszę decyzji",
+  "04a8620022c6d2d4": "Ukryj po",
   "b98758fde5f1896b": "Alerty systemowe, gdy wątek się zakończy, zakończy się niepowodzeniem albo wymaga danych lub zatwierdzenia. Dotyczy tego urządzenia, gdy T3 Code jest otwarty.",
   "8f3543ce0f2efc8f": "Powiadomienia wymagają obsługiwanej przeglądarki przez HTTPS lub aplikacji pulpitowej. Sam dźwięk nadal jest dostępny.",
   "ef17f1556922239b": "Powiadomienia są niedostępne w tej przeglądarce. Sam dźwięk nadal jest dostępny.",
@@ -22666,6 +22705,10 @@
   "6481013eafb34fdb": "pull request bezczynność automatyczne dokończenie scal zamknij panel boczny",
   "f1c5283ef348ebb4": "wątek limit czasu aktywność panel boczny",
   "06fc34ffaa476b64": "powiadomienie dźwięk alert zakończenie wejście zatwierdzenie pulpit",
+  "ff99226c1330d224": "macos notch odpowiedź pytanie decyzja pasek menu",
+  "9ef71689ed3e29bf": "notch powiadomienie powierzchnia",
+  "a7415fb1cc62b8db": "notch cisza cicho zwinięty",
+  "d9565a9fe995efd3": "notch wygaśnięcie limit czasu minuty",
   "e53926e46882fb86": "powiadomienie toast wyskakujące zakończenie wejście zatwierdzenie niepowodzenie",
   "5ac8ffe5a0115823": "locale translation english deutsch german español spanish français french português portuguese brasil brazilian chinese 中文 japanese 日本語 korean 한국어 russian русский swedish svenska sprache idioma langue 语言 言語 언어 язык",
   "c07429ef849c64c3": "znacznik czasu zegar ustawienia regionalne system przeglądarka system operacyjny 12 godzinny 24 godzinny",
@@ -23947,6 +23990,7 @@
   "4ac409f8bf70ce6e": "Inne",
   "2347a5614dd11baf": "Approval",
   "99d1652dc32c0403": "Question",
+  "e0ecf1688819b2c0": "No longer waiting",
   "7d6347e616f3d1dd": "Nie udało się wczytać uruchomień workflowów",
   "e9afc8b777d5ad22": "Tego uruchomienia tu nie ma",
   "cfb5a6c51e948b3f": "Ten link nie wskazuje, z którego uruchomienia to pochodzi.",
@@ -23970,7 +24014,6 @@
   "9df234c85ea4dd13": "Uruchomienia",
   "cf89c8609f7d9be1": "Pytania",
   "ddb4eff81475fcdd": "Zamknięte gdzie indziej",
-  "e0ecf1688819b2c0": "No longer waiting",
   "53df0600313b6fc3": [
     [
       "count",
@@ -24054,6 +24097,7 @@
   "3b0f1659172107e4": "Wszystkie rodzaje",
   "33f61ceb98a7f91d": "Od najstarszych",
   "fafb84c35e1cd95d": "Od najnowszych",
+  "92b3fd4692be3196": "To pytanie zostało zamknięte gdzie indziej, więc nie można na nie tu odpowiedzieć. Naciśnij J, aby przejść do następnego.",
   "5609160185fd6322": [
     "zadane",
     " ",
@@ -24063,7 +24107,6 @@
     }
   ],
   "c98009be9a273b31": "Otwórz uruchomienie",
-  "92b3fd4692be3196": "To pytanie zostało zamknięte gdzie indziej, więc nie można na nie tu odpowiedzieć. Naciśnij J, aby przejść do następnego.",
   "4533c2667c3e567d": [
     "Odpowiedziano: ",
     {

@@ -157,3 +157,9 @@ export const COMPLETE_LEGACY_LOCAL_STORAGE_CHANNEL = "desktop:complete-legacy-lo
 export const RESTART_AUDIO_SERVICE_CHANNEL = "desktop:restart-audio-service";
 
 export const START_FILE_DRAG_CHANNEL = "desktop:start-file-drag";
+
+export const SET_NOTCH_PANEL_CHANNEL = "desktop:set-notch-panel";
+export const SHOW_NOTCH_PANEL_CHANNEL = "desktop:show-notch-panel";
+export const GET_NOTCH_LAYOUT_CHANNEL = "desktop:get-notch-layout";
+export const GET_NOTCH_LOCKED_CHANNEL = "desktop:get-notch-locked";
+export const NOTCH_LOCK_CHANGED_CHANNEL = "desktop:notch-lock-changed";

@@ -23,6 +23,8 @@ import { ThreadWorkspaceDialogHost } from "../components/chat/ThreadWorkspaceDia
 import { ThreadHandoffDialogHost } from "../components/chat/ThreadHandoffDialog";
 import { UseInAnotherAppDialogHost } from "../components/mcp/UseInAnotherAppDialog";
 import { AddProjectToMachineDialogHost } from "../components/AddProjectToMachineDialog";
+import { NotchDecisionCoordinator } from "../components/notch/NotchDecisionCoordinator";
+import { NotchPanel } from "../components/notch/NotchPanel";
 import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
 import { WorktreeLayoutApprovalDialogHost } from "../components/WorktreeLayoutApprovalDialogHost";
 import { DevReplayHost } from "../components/DevReplayHost";
@@ -65,9 +67,20 @@ import { readProject } from "../state/entities";
 import { getDesktopSnapShotBridge } from "../lib/desktopSnapShot";
 import { isChunkLoadError } from "../lib/chunkReloadGuard";
 import { shouldResumeSnapShotSetupOnStartup } from "../lib/snapShotSetupResume";
+import { isNotchWindow } from "../notch/window";
 
 export const Route = createRootRoute({
   beforeLoad: async ({ location }) => {
+    // The notch window loads this same app at #/notch and only decides questions, so none of the
+    // pages, pairing or redirects that steer the full app apply to it.
+    if (isNotchWindow()) {
+      return {
+        authGateState: {
+          status: "guest",
+        } as const,
+      };
+    }
+
     // Guest links open on the owner's tunnel host in a browser with no T3 session, and must
     // not trigger pairing or an environment connection.
     if (location.pathname === GUEST_PAGE_PATH) {
@@ -169,6 +182,8 @@ function RootRouteBranch() {
     authGateState.status === "hosted-static",
   );
 
+  if (isNotchWindow()) return <NotchPanel />;
+
   if (pathname === GUEST_PAGE_PATH) return <Outlet />;
 
   if (
@@ -198,6 +213,7 @@ function RootRouteBranch() {
         <>
           <DesktopAppActivationCoordinator />
           <DesktopWebLinkCoordinator />
+          {isElectron ? <NotchDecisionCoordinator /> : null}
         </>
       ) : null}
       {isElectron ? <RunningThreadKeepAlive /> : null}

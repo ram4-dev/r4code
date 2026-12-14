@@ -286,6 +286,20 @@ export const NotificationMode = Schema.Literals([
 ]);
 export type NotificationMode = typeof NotificationMode.Type;
 
+export const NotchDecisionSurface = Schema.Literals(["notch", "notifications", "both"]);
+export type NotchDecisionSurface = typeof NotchDecisionSurface.Type;
+const DEFAULT_NOTCH_DECISION_SURFACE: NotchDecisionSurface = "notch";
+const MIN_NOTCH_DECISION_EXPIRY_MINUTES = 1;
+const MAX_NOTCH_DECISION_EXPIRY_MINUTES = 24 * 60;
+export const NotchDecisionExpiryMinutes = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MIN_NOTCH_DECISION_EXPIRY_MINUTES,
+    maximum: MAX_NOTCH_DECISION_EXPIRY_MINUTES,
+  }),
+);
+export type NotchDecisionExpiryMinutes = typeof NotchDecisionExpiryMinutes.Type;
+const DEFAULT_NOTCH_DECISION_EXPIRY_MINUTES: NotchDecisionExpiryMinutes = 30;
+
 export const QuitConfirmationMode = Schema.Literals(["direct", "hold", "double-click"]);
 export type QuitConfirmationMode = typeof QuitConfirmationMode.Type;
 const DEFAULT_QUIT_CONFIRMATION_MODE: QuitConfirmationMode = "hold";
@@ -432,6 +446,15 @@ export const ClientSettingsSchema = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
   ),
   inAppNotificationsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  // The notch is opt-in per device.
+  notchDecisionsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  notchDecisionSurface: NotchDecisionSurface.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_NOTCH_DECISION_SURFACE)),
+  ),
+  notchDecisionSilent: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  notchDecisionExpiryMinutes: NotchDecisionExpiryMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_NOTCH_DECISION_EXPIRY_MINUTES)),
+  ),
   diffColorScheme: DiffColorScheme.pipe(
     Schema.withDecodingDefault(Effect.succeed("red-green" as const)),
   ),
@@ -2190,6 +2213,10 @@ export function requiredScopesForProjectMutation(
 export const ClientSettingsPatch = Schema.Struct({
   notificationMode: Schema.optionalKey(NotificationMode),
   inAppNotificationsEnabled: Schema.optionalKey(Schema.Boolean),
+  notchDecisionsEnabled: Schema.optionalKey(Schema.Boolean),
+  notchDecisionSurface: Schema.optionalKey(NotchDecisionSurface),
+  notchDecisionSilent: Schema.optionalKey(Schema.Boolean),
+  notchDecisionExpiryMinutes: Schema.optionalKey(NotchDecisionExpiryMinutes),
   diffColorScheme: Schema.optionalKey(DiffColorScheme),
   chatWidth: Schema.optionalKey(ChatWidth),
   htmlPreviewWidth: Schema.optionalKey(HtmlPreviewWidth),

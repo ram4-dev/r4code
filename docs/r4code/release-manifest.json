@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "release": "r1",
   "status": "candidate",
-  "sha": "da0e3e102811718a72bf0676d99752eb61948a6d",
+  "sha": "6048277a8c508aae09df0dec510af9bda5468f0a",
   "serverVersion": "0.1.14",
   "orchestrationProtocolVersion": 2,
   "databaseMigration": "136_ProjectBots",
@@ -30,8 +30,8 @@
       "script": "scripts/release-walkthrough.ts",
       "status": "pass",
       "entry": "apps/server/dist/bin.mjs",
-      "sha": "da0e3e102811718a72bf0676d99752eb61948a6d",
-      "ranAt": "2026-12-14T14:30:47.807Z",
+      "sha": "6048277a8c508aae09df0dec510af9bda5468f0a",
+      "ranAt": "2026-12-14T14:48:38.788Z",
       "checks": ["pr-review", "mention", "decision", "restart"]
     },
     "load": {

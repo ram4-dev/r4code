@@ -76,6 +76,22 @@ const uuid = () => NodeCrypto.randomUUID();
 type Child = ReturnType<typeof import("node:child_process").spawn>;
 
 const prepareHome = async (home: string): Promise<{ workspace: string; projectId: string }> => {
+  for (const existing of [
+    NodePath.join(home, "userdata/settings.json"),
+    NodePath.join(home, "userdata/server-runtime.json"),
+  ]) {
+    if (
+      await NodeFSP.access(existing).then(
+        () => true,
+        () => false,
+      )
+    ) {
+      throw new Error(
+        `refusing to use ${home}: it already has ${NodePath.relative(home, existing)}; the walkthrough only runs on a new home`,
+      );
+    }
+  }
+
   await NodeFSP.mkdir(NodePath.join(home, "userdata"), { recursive: true });
   await NodeFSP.mkdir(NodePath.join(home, "workflows"), { recursive: true });
   await NodeFSP.mkdir(NodePath.join(home, "workspaces"), { recursive: true });
@@ -246,7 +262,11 @@ const stopServer = async (child: Child, pid: number): Promise<void> => {
     });
 
   try {
-    process.kill(pid, "SIGTERM");
+    if (pid > 0) {
+      process.kill(pid, "SIGTERM");
+    } else {
+      child.kill("SIGTERM");
+    }
   } catch {
     // already gone
   }
@@ -254,7 +274,11 @@ const stopServer = async (child: Child, pid: number): Promise<void> => {
   if (await waitForExit(30_000)) return;
 
   try {
-    process.kill(pid, "SIGKILL");
+    if (pid > 0) {
+      process.kill(pid, "SIGKILL");
+    } else {
+      child.kill("SIGKILL");
+    }
   } catch {
     // already gone
   }
@@ -671,6 +695,7 @@ const stepRestart = async (input: {
   projectId: string;
   port: number;
   server: RunningServer;
+  readonly track?: (server: RunningServer) => void;
   expected: {
     sequence: number;
     postText: string;
@@ -706,8 +731,10 @@ const stepRestart = async (input: {
   });
   await stopServer(input.server.child, input.server.pid);
   const restarted = await startServer(input.home, input.port);
+  input.track?.({ child: restarted.child, pid: -1 });
   const runtime = await waitForRuntime(input.home, 60_000, input.server.pid);
   const server: RunningServer = { child: restarted.child, pid: runtime.pid };
+  input.track?.(server);
   const owner = await makeClient(input.home, runtime.origin, "owner-after-restart");
   const second = await makeClient(input.home, runtime.origin, "second-after-restart");
   const board = (await Effect.runPromise(
@@ -871,6 +898,7 @@ const main = async (): Promise<void> => {
   try {
     const prepared = await prepareHome(home);
     const started = await startServer(home, port);
+    server = { child: started.child, pid: -1 };
     const runtime = await waitForRuntime(home, 60_000);
     server = { child: started.child, pid: runtime.pid };
     owner = await makeClient(home, runtime.origin, "owner");
@@ -910,6 +938,9 @@ const main = async (): Promise<void> => {
         projectId: prepared.projectId,
         port,
         server: server!,
+        track: (next) => {
+          server = next;
+        },
         expected,
       });
       server = outcome.server;
@@ -955,7 +986,9 @@ const main = async (): Promise<void> => {
   process.exit(report.ok ? 0 : 1);
 };
 
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+if (import.meta.main) {
+  main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

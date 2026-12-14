@@ -51,8 +51,11 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   R4CODE_HOME=/var/tmp/r4code-rehearsal r4code serve --base-dir /var/tmp/r4code-rehearsal --port 4999
   ```
 
-  Then run the [walkthrough](#release-checklist) against that port. Never start a second server on the
-  live home: the ownership lock refuses it.
+  Check the copy with the read-only client commands (`r4code board read`, `r4code thread show`) or the
+  web client, then stop it. Do not point the [walkthrough](#release-checklist) at the copy or at a live
+  home: the walkthrough writes `settings.json` and creates a project, a bot, a task and board posts, so
+  it always runs in its own new home and refuses one that already has `userdata/settings.json` or a
+  server runtime. Never start a second server on the live home: the ownership lock refuses it.
 
 - **Tell paired clients apart from old data.** A client built before the migration keeps working only while
   the protocol it speaks is the one the new server serves. See [rollback](#roll-back-to-the-last-compatible-release).
@@ -138,9 +141,11 @@ The web build the server serves itself ships with the server, so it always match
 mobile client forward with its own updater; there is no downgrade path for a mobile install, which is why
 the manifest names the last client build that is safe before the release changes the protocol.
 
-After a rollback, run the walkthrough against the restored deployment before handing it back: it proves
-the flow end to end with simulated GitHub deliveries, a native bot on the replay harness, and an answered
-decision.
+After a rollback, check the restored deployment with `r4code doctor`, open a project and its board from
+a paired client, and answer an open decision if there is one. The [walkthrough](#release-checklist)
+proves the same flow end to end with simulated GitHub deliveries, a native bot on the replay harness and
+an answered decision, but it runs in its own new home against the build, not against the restored
+installation.
 
 ## Release checklist
 
@@ -155,6 +160,8 @@ For each release that changes the server, in this order:
    stops the release.
 4. Run the walkthrough on the deployable server:
    `node scripts/release-walkthrough.ts --entry apps/server/dist/bin.mjs --report walkthrough.json`.
+   It creates a new temporary home, starts its own server there and removes the home at the end, so it
+   never touches the deployment's `~/.r4code`; `--home` only names a new directory to create or keep.
 5. Fill `docs/r4code/release-manifest.json` with the SHA that was deployed, the version, the migration and
    the last compatible client, and run `node scripts/release-manifest.ts --check` on that commit.
 6. Record in the release notes what the manifest and the two reports say.

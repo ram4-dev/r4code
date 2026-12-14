@@ -15,6 +15,7 @@
 | checks a ignorar | Ninguno.                                                                                                                                                                                                                                                                                 |
 | prohibido        | Pushear a upstream o main desde el worker, desplegar, publicar credenciales o transcripciones privadas, ejecutar un cambio de producción y consumir cuentas personales sin autorización para el ensayo.                                                                                  |
 | riesgo alto      | Identidad, permisos, conectores, tokens, audio y migraciones.                                                                                                                                                                                                                            |
+| `chat de diseño` | `r4code` en Agent Notifications. Ahí vive el hilo de diseño de cada issue y el registro del Architect (`rstack/architect#1`). Lo usa el worker cuando el despacho pide diseño AEL, y el Architect para auditar.                                                                          |
 
 La factory toma hasta tres issues a la vez para este repositorio. GitHub decide los bloqueos obligatorios. Para P1, P2 y R1 el dueño aplica `agent:ready` cuando se resuelve la condición de proveedor o se fija el alcance del release en el [plan](r4code/plan.md).
 

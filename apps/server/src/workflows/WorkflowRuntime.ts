@@ -353,6 +353,9 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   const lock = yield* Semaphore.make(1);
   let ready = Deferred.makeUnsafe<Workflows.Workflows["Service"]>();
   let engineScope: Scope.Closeable | undefined;
+  /** Calls inside the engine `ready` gives, which a reload lets end before it closes the one it replaces. */
+  let calls = 0;
+  let idle: Deferred.Deferred<void> | undefined;
   let running: ReadonlyArray<WorkflowDefinition> = [];
   let imported = false;
   /** Each file and its local imports as last looked at, so one that did not change is not loaded again. */
@@ -425,44 +428,67 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     return built;
   });
 
-  const boot = Effect.fn("WorkflowRuntime.boot")(
-    function* (definitions: ReadonlyArray<WorkflowDefinition>) {
-      const next = Deferred.makeUnsafe<Workflows.Workflows["Service"]>();
-      ready = next;
-      const previous = running;
-      if (engineScope !== undefined) yield* Scope.close(engineScope, Exit.void);
-      engineScope = undefined;
-      running = [];
-      if (definitions.length === 0 && !imported && !(yield* kept)) {
-        yield* Deferred.succeed(next, Workflows.disabled);
-        return null;
-      }
-      const built = yield* build(definitions);
-      if (Exit.isSuccess(built)) {
-        running = definitions;
-        yield* Deferred.succeed(next, Context.get(built.value, Workflows.Workflows));
-        if (definitions.length > 0) {
-          yield* Effect.logInfo("Workflows registered", {
-            directory,
-            workflows: definitions.map(engineTag),
-          });
-        }
-        return null;
-      }
-      // What ran before comes back, so definitions that cannot start take nothing down.
-      const restored = yield* build(previous);
-      if (Exit.isSuccess(restored)) {
-        running = previous;
-        yield* Deferred.succeed(next, Context.get(restored.value, Workflows.Workflows));
-      } else {
-        // Nobody may be left waiting on an engine that never came up.
-        yield* Deferred.succeed(next, Workflows.disabled);
-      }
-      return `The workflow engine did not start: ${text(Cause.squash(built.cause))}`;
-    },
+  /** Waits for the calls that began on the engine a reload is replacing to end. */
+  const drain = Effect.suspend(() => {
+    if (calls === 0) return Effect.void;
+    const ended = Deferred.makeUnsafe<void>();
+    idle = ended;
+    return Deferred.await(ended).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          idle = undefined;
+        }),
+      ),
+    );
+  });
+
+  /**
+   * Replaces the engine with one for these definitions. Closing an engine a call is still inside
+   * would fail that call, or cut it off mid-way, so those calls end first. The reload holds `lock`
+   * for both, and a call takes it to enter, so none can slip between the two.
+   */
+  const boot = Effect.fn("WorkflowRuntime.boot")(function* (
+    definitions: ReadonlyArray<WorkflowDefinition>,
+  ) {
+    if (engineScope !== undefined) yield* drain;
     // Once `ready` is replaced it must be settled, or every caller waits on it for good.
-    Effect.uninterruptible,
-  );
+    return yield* Effect.uninterruptible(
+      Effect.gen(function* () {
+        const next = Deferred.makeUnsafe<Workflows.Workflows["Service"]>();
+        ready = next;
+        const previous = running;
+        if (engineScope !== undefined) yield* Scope.close(engineScope, Exit.void);
+        engineScope = undefined;
+        running = [];
+        if (definitions.length === 0 && !imported && !(yield* kept)) {
+          yield* Deferred.succeed(next, Workflows.disabled);
+          return null;
+        }
+        const built = yield* build(definitions);
+        if (Exit.isSuccess(built)) {
+          running = definitions;
+          yield* Deferred.succeed(next, Context.get(built.value, Workflows.Workflows));
+          if (definitions.length > 0) {
+            yield* Effect.logInfo("Workflows registered", {
+              directory,
+              workflows: definitions.map(engineTag),
+            });
+          }
+          return null;
+        }
+        // What ran before comes back, so definitions that cannot start take nothing down.
+        const restored = yield* build(previous);
+        if (Exit.isSuccess(restored)) {
+          running = previous;
+          yield* Deferred.succeed(next, Context.get(restored.value, Workflows.Workflows));
+        } else {
+          // Nobody may be left waiting on an engine that never came up.
+          yield* Deferred.succeed(next, Workflows.disabled);
+        }
+        return `The workflow engine did not start: ${text(Cause.squash(built.cause))}`;
+      }),
+    );
+  });
 
   // With no engine up no run can move, so the runs last seen still need their versions.
   let lastUnfinished: Effect.Success<Workflows.Workflows["Service"]["unfinished"]> = [];
@@ -693,6 +719,40 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   );
 
   const current = Effect.suspend(() => Deferred.await(ready));
+  /**
+   * Runs `use` on the engine `current` gives, keeping that engine open for the call: a reload lets
+   * the calls inside the engine it replaces end before it closes it, and a call made while a reload
+   * runs waits for the engine that comes out of it. Waiting and the call are interruptible; counting
+   * the call and taking it back off are not, so the count never drifts.
+   */
+  const inEngine = <A, E, R>(
+    use: (service: Workflows.Workflows["Service"]) => Effect.Effect<A, E, R>,
+  ) =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        // Taking the place inside the engine and the engine itself are one step under the lock:
+        // a reload that takes the lock sees the count it has to wait for.
+        const service = yield* restore(
+          lock.withPermits(1)(
+            Effect.uninterruptible(
+              Effect.flatMap(current, (service) =>
+                Effect.sync(() => {
+                  calls += 1;
+                  return service;
+                }),
+              ),
+            ),
+          ),
+        );
+        return yield* Effect.ensuring(
+          restore(use(service)),
+          Effect.sync(() => {
+            calls -= 1;
+            if (calls === 0 && idle !== undefined) Deferred.doneUnsafe(idle, Exit.void);
+          }),
+        );
+      }),
+    );
   // A watcher outlives the engine it began on: each reload hands it the next one's stream.
   const followed = <A>(pick: (service: Workflows.Workflows["Service"]) => Stream.Stream<A>) =>
     SubscriptionRef.changes(state).pipe(
@@ -702,31 +762,31 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     );
   const service = Workflows.Workflows.of({
     start: Effect.fn("Workflows.start")(function* (...input) {
-      return yield* (yield* current).start(...input);
+      return yield* inEngine((live) => live.start(...input));
     }),
     signal: Effect.fn("Workflows.signal")(function* (...input) {
-      return yield* (yield* current).signal(...input);
+      return yield* inEngine((live) => live.signal(...input));
     }),
     answer: Effect.fn("Workflows.answer")(function* (...input) {
-      return yield* (yield* current).answer(...input);
+      return yield* inEngine((live) => live.answer(...input));
     }),
     resume: Effect.fn("Workflows.resume")(function* (...input) {
-      return yield* (yield* current).resume(...input);
+      return yield* inEngine((live) => live.resume(...input));
     }),
     cancel: Effect.fn("Workflows.cancel")(function* (...input) {
-      return yield* (yield* current).cancel(...input);
+      return yield* inEngine((live) => live.cancel(...input));
     }),
     withdraw: Effect.fn("Workflows.withdraw")(function* (...input) {
-      return yield* (yield* current).withdraw(...input);
+      return yield* inEngine((live) => live.withdraw(...input));
     }),
     get: Effect.fn("Workflows.get")(function* (...input) {
-      return yield* (yield* current).get(...input);
+      return yield* inEngine((live) => live.get(...input));
     }),
     list: Effect.fn("Workflows.list")(function* (...input) {
-      return yield* (yield* current).list(...input);
+      return yield* inEngine((live) => live.list(...input));
     }),
     about: Effect.fn("Workflows.about")(function* (...input) {
-      return yield* (yield* current).about(...input);
+      return yield* inEngine((live) => live.about(...input));
     }),
     waitFor: Effect.fn("Workflows.waitFor")(function* (...input) {
       // A reload replaces the engine, and a wait on the old one would never hear of the run again.
@@ -748,22 +808,23 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     unfinished: Effect.flatMap(current, (live) => live.unfinished),
     hooks: Effect.flatMap(current, (live) => live.hooks),
     deliver: Effect.fn("Workflows.deliver")(function* (...input) {
-      return yield* (yield* current).deliver(...input);
+      return yield* inEngine((live) => live.deliver(...input));
     }),
     stored: Effect.fn("Workflows.stored")(function* (...input) {
-      return yield* (yield* current).stored(...input);
+      return yield* inEngine((live) => live.stored(...input));
     }),
     storeSet: Effect.fn("Workflows.storeSet")(function* (...input) {
-      return yield* (yield* current).storeSet(...input);
+      return yield* inEngine((live) => live.storeSet(...input));
     }),
     storeDelete: Effect.fn("Workflows.storeDelete")(function* (...input) {
-      return yield* (yield* current).storeDelete(...input);
+      return yield* inEngine((live) => live.storeDelete(...input));
     }),
     // Every reload starts a watcher over on a whole list, which is where the definition rides.
     watch: followed((live) => live.watch).pipe(
       Stream.map(([update, at]) => ("_tag" in update ? update : { ...update, definition: at })),
     ),
     counts: followed((live) => live.counts).pipe(Stream.map(([counts]) => counts)),
+    // A sweep is maintenance the engine runs again by itself, unlike the calls above.
     sweep: Effect.flatMap(current, (live) => live.sweep),
   });
 

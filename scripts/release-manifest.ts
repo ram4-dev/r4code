@@ -79,6 +79,28 @@ async function isAncestor(sha: string): Promise<boolean> {
   }
 }
 
+const excludedStageIds = new Set(["V1", "G1", "D1", "P1", "P2", "R1"]);
+
+async function readRequiredCapabilities(): Promise<Map<number, string>> {
+  const plan = await NodeFSP.readFile(NodePath.join(repoRoot, "docs/r4code/plan.md"), "utf8");
+  const required = new Map<number, string>();
+  for (const line of plan.split(/\r?\n/)) {
+    if (!line.startsWith("|")) continue;
+    const cells = line.split("|").map((cell) => cell.trim());
+    const idCell = cells[1] ?? "";
+    for (const match of idCell.matchAll(/\[([A-Z]\d+)\]\([^)]*issues\/(\d+)\)/g)) {
+      const stage = match[1]!;
+      const issue = Number(match[2]);
+      if (excludedStageIds.has(stage)) continue;
+      if (!required.has(issue)) required.set(issue, stage);
+    }
+  }
+  if (required.size === 0) {
+    throw new Error("could not read any delivery stages from docs/r4code/plan.md");
+  }
+  return required;
+}
+
 async function exists(relativePath: string): Promise<boolean> {
   try {
     await NodeFSP.access(NodePath.resolve(repoRoot, relativePath));
@@ -138,17 +160,26 @@ async function validate(manifest: unknown): Promise<string[]> {
     }
   }
 
+  const requiredCapabilities = await readRequiredCapabilities();
   const capabilities = manifest.capabilities;
   if (!Array.isArray(capabilities) || capabilities.length === 0) {
     failures.push("capabilities must be a non-empty array");
   } else {
-    capabilities.forEach((capability, index) => {
+    const seenIssues = new Set<number>();
+    for (const [index, capability] of capabilities.entries()) {
       const label = `capabilities[${index}]`;
       if (!isRecord(capability)) {
         failures.push(`${label} must be an object`);
-        return;
+        continue;
       }
-      if (!isInteger(capability.issue)) failures.push(`${label}.issue must be an integer`);
+      if (!isInteger(capability.issue)) {
+        failures.push(`${label}.issue must be an integer`);
+      } else {
+        if (seenIssues.has(capability.issue)) {
+          failures.push(`${label}.issue ${capability.issue} is listed more than once`);
+        }
+        seenIssues.add(capability.issue);
+      }
       if (!isNonEmptyString(capability.name)) {
         failures.push(`${label}.name must be a non-empty string`);
       }
@@ -156,8 +187,24 @@ async function validate(manifest: unknown): Promise<string[]> {
       const capabilitySha = readString(capability, "sha");
       if (capabilitySha === undefined || !evidenceShaPattern.test(capabilitySha)) {
         failures.push(`${label}.sha must match /^[0-9a-f]{7,40}$/`);
+      } else if (!(await isAncestor(capabilitySha))) {
+        failures.push(`${label}.sha ${capabilitySha} is not an ancestor of HEAD`);
       }
-    });
+    }
+    for (const [issue, stage] of [...requiredCapabilities.entries()].sort(
+      (left, right) => left[0] - right[0],
+    )) {
+      if (!seenIssues.has(issue)) {
+        failures.push(`capabilities is missing ${stage} (issue ${issue}) from docs/r4code/plan.md`);
+      }
+    }
+    for (const issue of seenIssues) {
+      if (!requiredCapabilities.has(issue)) {
+        failures.push(
+          `capabilities lists issue ${issue}, which is not a delivery stage in docs/r4code/plan.md`,
+        );
+      }
+    }
   }
 
   const evidence = manifest.evidence;

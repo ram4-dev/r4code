@@ -26,8 +26,10 @@ node scripts/release-manifest.ts --json     # lo imprime
 ```
 
 La comprobación falla si el `sha` no está en el historial, si la versión, el protocolo o la migración ya no
-coinciden con el código, si falta una capacidad, o si la evidencia apunta a un archivo que no existe. Corre
-en el commit que se publica, después de actualizar el archivo con el SHA que pasó el recorrido.
+coinciden con el código, si falta alguna capacidad de entrega de la tabla de etapas de
+[plan.md](plan.md) (todas menos las filas de investigación V1, G1, D1, P1, P2 y R1), si una capacidad tiene
+un SHA que no es ancestro del HEAD o si la evidencia apunta a un archivo que no existe. Corre en el commit
+que se publica, después de actualizar el archivo con el SHA que pasó el recorrido.
 
 El procedimiento completo de release, con la medición contra trunk y el recorrido por la entrada
 desplegable, está en [Operación de release](../operations/06_release-operations.md#release-checklist).

@@ -1,12 +1,25 @@
 // @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off globalTimers:off globalFetch:off preferUnsafeConstructor:off - Release tooling drives real server processes, files, timers and HTTP deliveries.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeBuffer from "node:buffer";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 import * as NodeNet from "node:net";
 import * as NodeUtil from "node:util";
 
 const repoRoot = NodePath.resolve(import.meta.dirname, "..");
+const PR_NUMBER = 12;
+const PR_REPOSITORY = "ram4-dev/r4code";
+const PR_HEAD_SHA = "0123456789abcdef0123456789abcdef01234567";
+
+const isolatedEnv = (): NodeJS.ProcessEnv => {
+  const env = { ...process.env };
+  delete env.R4CODE_HOME;
+  delete env.T3CODE_HOME;
+  delete env.T3CODE_WORKFLOWS;
+  return env;
+};
 
 type StepResult = {
   name: string;
@@ -26,7 +39,7 @@ const run = async (
   try {
     const { stdout, stderr } = await execFileAsync(command, [...args], {
       cwd: options?.cwd ?? repoRoot,
-      env: options?.env ?? process.env,
+      env: options?.env ?? isolatedEnv(),
       maxBuffer: 32 * 1024 * 1024,
     });
     return { stdout, stderr, code: 0 };
@@ -75,21 +88,29 @@ const uuid = () => NodeCrypto.randomUUID();
 
 type Child = ReturnType<typeof import("node:child_process").spawn>;
 
-const prepareHome = async (home: string): Promise<{ workspace: string; projectId: string }> => {
-  for (const existing of [
-    NodePath.join(home, "userdata/settings.json"),
-    NodePath.join(home, "userdata/server-runtime.json"),
-  ]) {
-    if (
-      await NodeFSP.access(existing).then(
-        () => true,
-        () => false,
-      )
-    ) {
+const createExclusiveHome = async (requested: string): Promise<string> => {
+  const home = NodePath.resolve(requested);
+  await NodeFSP.mkdir(NodePath.dirname(home), { recursive: true });
+  try {
+    await NodeFSP.mkdir(home);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
       throw new Error(
-        `refusing to use ${home}: it already has ${NodePath.relative(home, existing)}; the walkthrough only runs on a new home`,
+        `refusing to use ${home}: it already exists; the walkthrough only runs on a new home it creates itself`,
+        { cause: error },
       );
     }
+    throw error;
+  }
+  return home;
+};
+
+const prepareHome = async (home: string): Promise<{ workspace: string; projectId: string }> => {
+  const existing = await NodeFSP.readdir(home);
+  if (existing.length > 0) {
+    throw new Error(
+      `refusing to use ${home}: it is not empty (${existing.join(", ")}); the walkthrough only runs on a new home`,
+    );
   }
 
   await NodeFSP.mkdir(NodePath.join(home, "userdata"), { recursive: true });
@@ -121,7 +142,7 @@ const prepareHome = async (home: string): Promise<{ workspace: string; projectId
 
   await NodeFSP.writeFile(
     NodePath.join(home, "workflows/release-walkthrough.ts"),
-    'const { workflow, ask, stop, title } = T3;\n\nexport default workflow(\n  "release-walkthrough",\n  { version: 1, payload: Schema.Struct({ release: Schema.String }) },\n  Effect.fn(function* (payload) {\n    yield* title(`Release ${payload.release}`);\n    const answer = yield* ask("ship", { title: `Ship ${payload.release}?`, choices: ["Ship", "Hold"] });\n    if (Option.isNone(answer) || answer.value.choice !== "Ship") return yield* stop("held back");\n    return { shipped: payload.release };\n  }),\n);\n',
+    'const { workflow, ask, stop, title } = T3;\n\nexport default workflow(\n  "release-walkthrough",\n  {\n    version: 1,\n    payload: Schema.Struct({\n      release: Schema.String,\n      pr: Schema.Number,\n      headSha: Schema.String,\n      reviewThreadId: Schema.String,\n      botThreadId: Schema.String,\n    }),\n  },\n  Effect.fn(function* (payload) {\n    yield* title(`Release ${payload.release} for PR #${payload.pr}`);\n    const answer = yield* ask("ship", {\n      title: `Ship ${payload.release} for PR #${payload.pr} (${payload.headSha.slice(0, 12)})?`,\n      choices: ["Ship", "Hold"],\n    });\n    if (Option.isNone(answer) || answer.value.choice !== "Ship") return yield* stop("held back");\n    return {\n      shipped: payload.release,\n      pr: payload.pr,\n      headSha: payload.headSha,\n      reviewThreadId: payload.reviewThreadId,\n      botThreadId: payload.botThreadId,\n    };\n  }),\n);\n',
   );
 
   const workspace = NodePath.join(home, "workspaces/demo");
@@ -169,7 +190,7 @@ const startServer = async (
     [options.entry, "serve", "--base-dir", home, "--port", String(port), "--no-browser"],
     {
       cwd: repoRoot,
-      env: { ...process.env, T3CODE_DEV_SEED: "0" },
+      env: { ...isolatedEnv(), T3CODE_DEV_SEED: "0" },
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
@@ -314,6 +335,20 @@ import { Socket } from "effect/socket";
 
 type Client = Awaited<ReturnType<typeof makeClient>>;
 
+const sessionIdFromToken = (token: string): string => {
+  const [payload] = token.split(".");
+  if (payload === undefined || payload.length === 0) {
+    throw new Error("issued session token has no payload");
+  }
+  const claims = JSON.parse(NodeBuffer.Buffer.from(payload, "base64url").toString("utf8")) as {
+    sid?: unknown;
+  };
+  if (typeof claims.sid !== "string" || claims.sid.length === 0) {
+    throw new Error("issued session token has no sid claim");
+  }
+  return claims.sid;
+};
+
 const makeClient = async (home: string, origin: string, label: string) => {
   const issued = await run(process.execPath, [
     options.entry,
@@ -327,6 +362,7 @@ const makeClient = async (home: string, origin: string, label: string) => {
     label,
   ]);
   const token = issued.stdout.trim();
+  const sessionId = sessionIdFromToken(token);
 
   const ticket = await Effect.runPromise(
     HttpClient.execute(
@@ -364,6 +400,7 @@ const makeClient = async (home: string, origin: string, label: string) => {
   return {
     client,
     label,
+    sessionId,
     close: () => Effect.runPromise(Scope.close(scope, Exit.void)),
   };
 };
@@ -384,6 +421,88 @@ const waitFor = async <T>(
     }
 
     await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+};
+
+type ThreadShow = {
+  thread: {
+    threadId: string;
+    title: string;
+    status: string;
+    runCount?: number;
+    itemCount?: number;
+    pullRequests?: ReadonlyArray<{
+      repository: string;
+      number: number;
+      source?: string;
+      watch?: { headSha?: string | null; awaitingBaseline?: string } | null;
+    }>;
+  };
+  messages: ReadonlyArray<{ role: string; text: string }>;
+};
+
+const showThread = async (home: string, threadId: string): Promise<ThreadShow> =>
+  JSON.parse(
+    (await cli(home, ["thread", "show", threadId, "--messages", "50", "--json"])).stdout,
+  ) as ThreadShow;
+
+const requireThreadContext = (
+  shown: ThreadShow,
+  required: readonly string[],
+  label: string,
+): string => {
+  const matched = shown.messages.find((message) => {
+    const rendered = message.text.replace(/<\/?webhook-data-[^>]*>/g, "");
+    return required.every((part) => rendered.includes(part));
+  });
+  if (matched === undefined) {
+    throw new Error(
+      `${label} (${shown.thread.threadId}) has no message carrying ${required.map((part) => JSON.stringify(part)).join(", ")}; messages: ${shown.messages
+        .map((message) => `${message.role}: ${message.text.slice(0, 120)}`)
+        .join(" | ")}`,
+    );
+  }
+  return matched.text;
+};
+
+const openReadonlyDb = (home: string) =>
+  new NodeSqlite.DatabaseSync(NodePath.join(home, "userdata/statev2.sqlite"), { readOnly: true });
+
+const readRecipeRows = (home: string) => {
+  const db = openReadonlyDb(home);
+  try {
+    return db
+      .prepare(
+        "SELECT task_id, number, head_sha, state, outcome, thread_id, effect_kind, effect_body, remote_url FROM scheduled_task_github_versions",
+      )
+      .all() as unknown as Array<{
+      task_id: string;
+      number: number;
+      head_sha: string;
+      state: string;
+      outcome: string | null;
+      thread_id: string | null;
+      effect_kind: string | null;
+      effect_body: string | null;
+      remote_url: string | null;
+    }>;
+  } finally {
+    db.close();
+  }
+};
+
+const readAnswerReceipt = (home: string, runId: string, name: string, askedAt: string) => {
+  const db = openReadonlyDb(home);
+  try {
+    return db
+      .prepare(
+        "SELECT session, answered_at, content_sha FROM workflow_answer_receipts WHERE run_id = ? AND name = ? AND asked_at = ?",
+      )
+      .get(runId, name, askedAt) as unknown as
+      | { session: string | null; answered_at: string; content_sha: string }
+      | undefined;
+  } finally {
+    db.close();
   }
 };
 
@@ -498,6 +617,45 @@ const stepPrReview = async (input: {
     );
   });
 
+  const shown = await showThread(input.home, thread.threadId);
+  if (shown.thread.status !== "completed") {
+    throw new Error(
+      `PR review thread ${thread.threadId} is ${shown.thread.status}, expected completed`,
+    );
+  }
+  const promptText = requireThreadContext(
+    shown,
+    [`Revisá el PR ${PR_NUMBER} de ${PR_REPOSITORY} en ${PR_HEAD_SHA}.`],
+    "PR review thread",
+  );
+  const recipeRows = readRecipeRows(input.home).filter(
+    (row) => row.task_id === savedTask.task.id && row.number === PR_NUMBER,
+  );
+  if (recipeRows.length === 0) {
+    throw new Error(`no GitHub recipe delivery recorded for PR ${PR_NUMBER}`);
+  }
+  const recipe = recipeRows[0]!;
+  if (recipe.head_sha !== PR_HEAD_SHA) {
+    throw new Error(
+      `recipe delivery for PR ${PR_NUMBER} recorded head ${recipe.head_sha}, expected ${PR_HEAD_SHA}`,
+    );
+  }
+  if (recipe.thread_id !== thread.threadId) {
+    throw new Error(
+      `recipe delivery for PR ${PR_NUMBER} is bound to thread ${JSON.stringify(recipe.thread_id)}, expected ${thread.threadId}`,
+    );
+  }
+  if (recipe.state !== "done" || recipe.outcome !== "kept") {
+    throw new Error(
+      `recipe delivery for PR ${PR_NUMBER} ended as ${recipe.state}/${recipe.outcome}, expected done/kept`,
+    );
+  }
+  if (recipe.remote_url !== null || recipe.effect_body !== null || recipe.effect_kind !== null) {
+    throw new Error(
+      `recipe delivery for PR ${PR_NUMBER} staged or published an external effect: ${JSON.stringify(recipe)}`,
+    );
+  }
+
   const snapshot = await Effect.runPromise(
     Stream.runHead(Stream.take(input.owner.client["scheduledTasks.subscribe"]({}), 1)),
   );
@@ -527,6 +685,21 @@ const stepPrReview = async (input: {
       threadStatus: thread.status,
       runCount: task.runCount,
       lastRunStatus: task.lastRunStatus,
+      prNumber: PR_NUMBER,
+      repository: PR_REPOSITORY,
+      headSha: PR_HEAD_SHA,
+      promptText,
+      recipeDelivery: {
+        threadId: recipe.thread_id,
+        number: recipe.number,
+        headSha: recipe.head_sha,
+        state: recipe.state,
+        outcome: recipe.outcome,
+        remoteUrl: recipe.remote_url,
+        effectBody: recipe.effect_body,
+        effectKind: recipe.effect_kind,
+      },
+      published: false,
     },
   };
 };
@@ -537,9 +710,10 @@ const stepMention = async (input: {
   projectId: string;
   owner: Client;
   second: Client;
+  pr: { headSha: string; reviewThreadId: string };
 }): Promise<StepResult> => {
   const startedAt = Date.now();
-  const text = "@revisor mirá el PR 12";
+  const text = `@revisor Revisá la revisión del PR #${PR_NUMBER} (${input.pr.headSha}) en ${input.pr.reviewThreadId}: ¿está listo para publicar?`;
 
   const created = await Effect.runPromise(
     input.owner.client["projectBots.create"]({
@@ -601,6 +775,14 @@ const stepMention = async (input: {
     );
   });
 
+  const botShown = await showThread(input.home, botThread.threadId);
+  if (botShown.thread.status !== "completed") {
+    throw new Error(
+      `bot thread ${botThread.threadId} is ${botShown.thread.status}, expected completed`,
+    );
+  }
+  requireThreadContext(botShown, [text], "Revisor thread");
+
   const secondBoard = await readBoard(input.second);
   const echoed = postsOf(secondBoard).find((candidate) => candidate.sequence === sequence);
   if (!echoed) {
@@ -617,61 +799,126 @@ const stepMention = async (input: {
     evidence: {
       sequence,
       postId,
+      text,
       deliveryStatus: delivery.status,
       botId,
       botThreadId: botThread.threadId,
       botThreadStatus: botThread.status,
       secondClientSequence: echoed.sequence,
+      botThreadContextMatched: true,
     },
   };
 };
 
-const stepDecision = async (input: { home: string; second: Client }): Promise<StepResult> => {
-  const startedAt = Date.now();
+type ChainPayload = {
+  readonly release: string;
+  readonly pr: number;
+  readonly headSha: string;
+  readonly reviewThreadId: string;
+  readonly botThreadId: string;
+};
 
-  const started = await cli(input.home, [
+const chainResultMatches = (result: unknown, payload: ChainPayload): boolean => {
+  if (typeof result !== "object" || result === null || Array.isArray(result)) return false;
+  const record = result as Record<string, unknown>;
+  return (
+    record.shipped === payload.release &&
+    record.pr === payload.pr &&
+    record.headSha === payload.headSha &&
+    record.reviewThreadId === payload.reviewThreadId &&
+    record.botThreadId === payload.botThreadId
+  );
+};
+
+const questionTitle = (request: unknown): string => {
+  const title = (request as { title?: unknown } | null)?.title;
+  return typeof title === "string" ? title : "";
+};
+
+const requireChainTitle = (
+  title: string,
+  payload: { readonly pr: number; readonly headSha: string },
+  label: string,
+) => {
+  if (!title.includes(`PR #${payload.pr}`) || !title.includes(payload.headSha.slice(0, 12))) {
+    throw new Error(
+      `${label} title ${JSON.stringify(title)} does not name PR #${payload.pr} and ${payload.headSha.slice(0, 12)}`,
+    );
+  }
+};
+
+const startChainRun = async (home: string, payload: ChainPayload): Promise<string> => {
+  const started = await cli(home, [
     "workflow",
     "start",
     "release-walkthrough",
     "--input",
-    '{"release":"r1"}',
+    JSON.stringify(payload),
     "--key",
     uuid(),
     "--json",
   ]);
-  const runId = (JSON.parse(started.stdout) as { run: { runId: string } }).run.runId;
+  const runId = (JSON.parse(started.stdout) as { run?: { runId?: unknown } }).run?.runId;
+  if (typeof runId !== "string" || runId.length === 0) {
+    throw new Error(`"workflow start" returned no run id: ${started.stdout}`);
+  }
+  return runId;
+};
 
-  const question = await waitFor("the workflow question", 60_000, async () => {
-    const listed = await cli(input.home, ["workflow", "questions", "--json"]);
-    const questions = JSON.parse(listed.stdout) as Array<{
-      runId: string;
-      name: string;
-      request: { title: string };
-    }>;
-    return questions.find((candidate) => candidate.runId === runId && candidate.name === "ship");
-  });
+const stepDecision = async (input: {
+  home: string;
+  second: Client;
+  expected: ChainPayload;
+}): Promise<StepResult> => {
+  const startedAt = Date.now();
+  const runId = await startChainRun(input.home, input.expected);
 
-  await cli(input.home, [
-    "workflow",
-    "signal",
-    '{"choice":"Ship"}',
-    "--run",
-    runId,
-    "--wait",
-    "ship",
-  ]);
+  const question = await waitFor(
+    "the workflow question in the second session",
+    60_000,
+    async () => {
+      const detail = await Effect.runPromise(input.second.client["workflows.get"]({ runId }));
+      return detail.questions?.find((candidate) => candidate.name === "ship");
+    },
+  );
+  const title = questionTitle(question.request);
+  requireChainTitle(title, input.expected, "decision question");
 
-  await waitFor("the question to be answered", 120_000, async () => {
-    const listed = await cli(input.home, ["workflow", "questions", "--json"]);
-    const questions = JSON.parse(listed.stdout) as Array<{ runId: string }>;
-    return !questions.some((candidate) => candidate.runId === runId);
-  });
+  await Effect.runPromise(
+    input.second.client["workflows.answer"]({
+      runId,
+      name: "ship",
+      choice: "Ship",
+      askedAt: question.askedAt,
+    }),
+  );
 
   const finished = await waitFor("the workflow run to finish", 120_000, async () => {
-    const shown = await cli(input.home, ["workflow", "show", runId, "--json"]);
-    const run = (JSON.parse(shown.stdout) as { run: { status: string; result: unknown } }).run;
-    return run.status === "completed" ? run : undefined;
+    const detail = await Effect.runPromise(input.second.client["workflows.get"]({ runId }));
+    return detail.run.status === "completed" ? detail : undefined;
   });
+  if (!chainResultMatches(finished.run.result, input.expected)) {
+    throw new Error(
+      `workflow result ${JSON.stringify(finished.run.result)} does not carry ${JSON.stringify(input.expected)}`,
+    );
+  }
+  if (
+    finished.questions?.some((candidate) => candidate.runId === runId && candidate.name === "ship")
+  ) {
+    throw new Error(`question for run ${runId} is still open after it was answered`);
+  }
+  const receipt = readAnswerReceipt(input.home, runId, "ship", question.askedAt);
+  if (receipt === undefined) {
+    throw new Error(`no answer receipt recorded for run ${runId}`);
+  }
+  if (receipt.session !== input.second.sessionId) {
+    throw new Error(
+      `answer receipt for run ${runId} names session ${JSON.stringify(receipt.session)}, expected the second session ${input.second.sessionId}`,
+    );
+  }
+  if (receipt.answered_at.length === 0) {
+    throw new Error(`answer receipt for run ${runId} has no answered_at`);
+  }
 
   return {
     name: "decision",
@@ -679,10 +926,14 @@ const stepDecision = async (input: { home: string; second: Client }): Promise<St
     ms: Date.now() - startedAt,
     evidence: {
       runId,
-      questionTitle: question.request.title,
-      answeredBy: "second client process",
-      finalStatus: finished.status,
-      result: finished.result,
+      questionTitle: title,
+      questionAskedAt: question.askedAt,
+      answeredBy: { label: input.second.label, sessionId: input.second.sessionId },
+      receiptSession: receipt.session,
+      receiptSessionMatches: true,
+      receiptAnsweredAt: receipt.answered_at,
+      finalStatus: finished.run.status,
+      result: finished.run.result,
     },
   };
 };
@@ -695,6 +946,7 @@ const stepRestart = async (input: {
   projectId: string;
   port: number;
   server: RunningServer;
+  owner: Client;
   readonly track?: (server: RunningServer) => void;
   expected: {
     sequence: number;
@@ -702,6 +954,7 @@ const stepRestart = async (input: {
     prThreadId: string;
     botThreadId: string;
     answeredRunId: string;
+    headSha: string;
   };
 }): Promise<{
   step: StepResult;
@@ -711,24 +964,28 @@ const stepRestart = async (input: {
   openRunId: string;
 }> => {
   const startedAt = Date.now();
-  const started = await cli(input.home, [
-    "workflow",
-    "start",
-    "release-walkthrough",
-    "--input",
-    '{"release":"r1-restart"}',
-    "--key",
-    uuid(),
-    "--json",
-  ]);
-  const openRunId = (JSON.parse(started.stdout) as { run: { runId: string } }).run.runId;
-  await waitFor("the open question before restart", 60_000, async () => {
-    const listed = await cli(input.home, ["workflow", "questions", "--json"]);
-    const questions = JSON.parse(listed.stdout) as Array<{ runId: string; name: string }>;
-    return questions.find(
-      (candidate) => candidate.runId === openRunId && candidate.name === "ship",
-    );
-  });
+  const payload: ChainPayload = {
+    release: "r1-restart",
+    pr: PR_NUMBER,
+    headSha: input.expected.headSha,
+    reviewThreadId: input.expected.prThreadId,
+    botThreadId: input.expected.botThreadId,
+  };
+  const openRunId = await startChainRun(input.home, payload);
+  const readOpenQuestion = async (client: Client) => {
+    const detail = await Effect.runPromise(client.client["workflows.get"]({ runId: openRunId }));
+    const asked = detail.questions?.find((candidate) => candidate.name === "ship");
+    return asked === undefined ? undefined : { question: asked, status: detail.run.status };
+  };
+  const beforeRestart = await waitFor("the open question before restart", 60_000, async () =>
+    readOpenQuestion(input.owner),
+  );
+  const openTitle = questionTitle(beforeRestart.question.request);
+  requireChainTitle(openTitle, payload, "restart question");
+  if (beforeRestart.status !== "waiting") {
+    throw new Error(`run ${openRunId} is ${beforeRestart.status} before restart, expected waiting`);
+  }
+
   await stopServer(input.server.child, input.server.pid);
   const restarted = await startServer(input.home, input.port);
   input.track?.({ child: restarted.child, pid: -1 });
@@ -737,105 +994,144 @@ const stepRestart = async (input: {
   input.track?.(server);
   const owner = await makeClient(input.home, runtime.origin, "owner-after-restart");
   const second = await makeClient(input.home, runtime.origin, "second-after-restart");
-  const board = (await Effect.runPromise(
-    second.client["projectBoard.read"]({ projectId: input.projectId as never }),
-  )) as {
-    posts?: ReadonlyArray<{ sequence: number; text: string }>;
-  };
-  const echo = (board.posts ?? []).find((post) => post.sequence === input.expected.sequence);
-  if (!echo || echo.text !== input.expected.postText) {
-    throw new Error(`board post ${input.expected.sequence} did not survive restart`);
-  }
-  const threads = parseThreadList(
-    (await cli(input.home, ["thread", "list", "--project", input.workspace, "--json"])).stdout,
-  );
-  const prThread = threads.find((thread) => thread.threadId === input.expected.prThreadId);
-  if (!prThread || prThread.status !== "completed") {
-    throw new Error(
-      `PR thread ${input.expected.prThreadId} missing or not completed after restart`,
-    );
-  }
-  const botThread = threads.find((thread) => thread.threadId === input.expected.botThreadId);
-  if (!botThread || botThread.status !== "completed") {
-    throw new Error(
-      `bot thread ${input.expected.botThreadId} missing or not completed after restart`,
-    );
-  }
-  const questionsAfter = JSON.parse(
-    (await cli(input.home, ["workflow", "questions", "--json"])).stdout,
-  ) as Array<{ runId: string }>;
-  if (!questionsAfter.some((candidate) => candidate.runId === openRunId)) {
-    throw new Error(`open question for run ${openRunId} did not survive restart`);
-  }
-  if (questionsAfter.some((candidate) => candidate.runId === input.expected.answeredRunId)) {
-    throw new Error(
-      `answered run ${input.expected.answeredRunId} reappeared in questions after restart`,
-    );
-  }
-  const answeredRun = (
-    JSON.parse(
-      (await cli(input.home, ["workflow", "show", input.expected.answeredRunId, "--json"])).stdout,
-    ) as {
-      run: { status: string };
+
+  try {
+    const board = (await Effect.runPromise(
+      second.client["projectBoard.read"]({ projectId: input.projectId as never }),
+    )) as {
+      posts?: ReadonlyArray<{ sequence: number; text: string }>;
+    };
+    const echo = (board.posts ?? []).find((post) => post.sequence === input.expected.sequence);
+    if (!echo || echo.text !== input.expected.postText) {
+      throw new Error(`board post ${input.expected.sequence} did not survive restart`);
     }
-  ).run;
-  if (answeredRun.status !== "completed") {
-    throw new Error(
-      `answered run ${input.expected.answeredRunId} did not survive restart: ${answeredRun.status}`,
+    const threads = parseThreadList(
+      (await cli(input.home, ["thread", "list", "--project", input.workspace, "--json"])).stdout,
     );
-  }
-  await cli(input.home, [
-    "workflow",
-    "signal",
-    '{"choice":"Ship"}',
-    "--run",
-    openRunId,
-    "--wait",
-    "ship",
-  ]);
-  await waitFor("the open question after restart to complete", 60_000, async () => {
-    const shown = JSON.parse(
-      (await cli(input.home, ["workflow", "show", openRunId, "--json"])).stdout,
-    ) as { run: { status: string } };
-    return shown.run.status === "completed" ? shown.run : undefined;
-  });
-  const shown = JSON.parse(
-    (await cli(input.home, ["thread", "show", input.expected.botThreadId, "--json"])).stdout,
-  ) as {
-    thread: { runCount?: number; itemCount?: number; status?: string };
-  };
-  if ((shown.thread.runCount ?? 0) < 1) {
-    throw new Error(
-      `bot thread ${input.expected.botThreadId} lost its run activity across restart`,
+    const prThread = threads.find((thread) => thread.threadId === input.expected.prThreadId);
+    if (!prThread || prThread.status !== "completed") {
+      throw new Error(
+        `PR thread ${input.expected.prThreadId} missing or not completed after restart`,
+      );
+    }
+    const botThread = threads.find((thread) => thread.threadId === input.expected.botThreadId);
+    if (!botThread || botThread.status !== "completed") {
+      throw new Error(
+        `bot thread ${input.expected.botThreadId} missing or not completed after restart`,
+      );
+    }
+
+    const after = await waitFor("the open question after restart", 60_000, async () =>
+      readOpenQuestion(second),
     );
-  }
-  if ((shown.thread.itemCount ?? 0) <= 0) {
-    throw new Error(
-      `bot thread ${input.expected.botThreadId} lost its item activity across restart`,
+    if (after.status !== "waiting") {
+      throw new Error(`run ${openRunId} is ${after.status} after restart, expected waiting`);
+    }
+    if (after.question.askedAt !== beforeRestart.question.askedAt) {
+      throw new Error(
+        `open question askedAt changed across restart: ${beforeRestart.question.askedAt} -> ${after.question.askedAt}`,
+      );
+    }
+    const afterTitle = questionTitle(after.question.request);
+    if (afterTitle !== openTitle) {
+      throw new Error(`open question title changed across restart: ${openTitle} -> ${afterTitle}`);
+    }
+    const previous = await Effect.runPromise(
+      owner.client["workflows.get"]({ runId: input.expected.answeredRunId }),
     );
-  }
-  return {
-    step: {
-      name: "restart",
-      ok: true,
-      ms: Date.now() - startedAt,
-      evidence: {
-        newPid: server.pid,
-        boardSequence: input.expected.sequence,
-        boardText: input.expected.postText,
-        openRunId,
-        openRunStatusAfterRestart: "waiting",
-        openRunFinalStatus: "completed",
-        answeredRunFinalStatus: "completed",
-        botThreadRunCount: shown.thread.runCount,
-        botThreadItemCount: shown.thread.itemCount,
+    if (previous.run.status !== "completed") {
+      throw new Error(
+        `answered run ${input.expected.answeredRunId} did not survive restart: ${previous.run.status}`,
+      );
+    }
+
+    await Effect.runPromise(
+      second.client["workflows.answer"]({
+        runId: openRunId,
+        name: "ship",
+        choice: "Ship",
+        askedAt: after.question.askedAt,
+      }),
+    );
+    const finished = await waitFor(
+      "the open question after restart to complete",
+      60_000,
+      async () => {
+        const detail = await Effect.runPromise(owner.client["workflows.get"]({ runId: openRunId }));
+        return detail.run.status === "completed" ? detail : undefined;
       },
-    },
-    server,
-    owner,
-    second,
-    openRunId,
-  };
+    );
+    if (!chainResultMatches(finished.run.result, payload)) {
+      throw new Error(
+        `restarted workflow result ${JSON.stringify(finished.run.result)} does not carry ${JSON.stringify(payload)}`,
+      );
+    }
+    const receipt = readAnswerReceipt(input.home, openRunId, "ship", after.question.askedAt);
+    if (receipt === undefined) {
+      throw new Error(`no answer receipt recorded for restarted run ${openRunId}`);
+    }
+    if (receipt.session !== second.sessionId) {
+      throw new Error(
+        `answer receipt for run ${openRunId} names session ${JSON.stringify(receipt.session)}, expected the second session ${second.sessionId}`,
+      );
+    }
+    if (receipt.answered_at.length === 0) {
+      throw new Error(`answer receipt for run ${openRunId} has no answered_at`);
+    }
+
+    const botShown = await showThread(input.home, input.expected.botThreadId);
+    if (botShown.thread.status !== "completed") {
+      throw new Error(
+        `bot thread ${input.expected.botThreadId} is ${botShown.thread.status} after restart`,
+      );
+    }
+    if ((botShown.thread.runCount ?? 0) < 1) {
+      throw new Error(
+        `bot thread ${input.expected.botThreadId} lost its run activity across restart`,
+      );
+    }
+    if ((botShown.thread.itemCount ?? 0) <= 0) {
+      throw new Error(
+        `bot thread ${input.expected.botThreadId} lost its item activity across restart`,
+      );
+    }
+    requireThreadContext(botShown, [input.expected.postText], "Revisor thread after restart");
+
+    return {
+      step: {
+        name: "restart",
+        ok: true,
+        ms: Date.now() - startedAt,
+        evidence: {
+          newPid: server.pid,
+          boardSequence: input.expected.sequence,
+          boardText: input.expected.postText,
+          openRunId,
+          openRunQuestionTitle: afterTitle,
+          openRunQuestionAskedAt: after.question.askedAt,
+          openRunStatusAfterRestart: after.status,
+          openRunFinalStatus: finished.run.status,
+          answeredBy: { label: second.label, sessionId: second.sessionId },
+          receiptSession: receipt.session,
+          receiptSessionMatches: true,
+          receiptAnsweredAt: receipt.answered_at,
+          openRunResult: finished.run.result,
+          previousRunFinalStatus: previous.run.status,
+          botThreadRunCount: botShown.thread.runCount,
+          botThreadItemCount: botShown.thread.itemCount,
+          botThreadContextMatched: true,
+        },
+      },
+      server,
+      owner,
+      second,
+      openRunId,
+    };
+  } catch (error) {
+    await owner.close().catch(() => {});
+    await second.close().catch(() => {});
+    throw error;
+  }
 };
 
 const options = {
@@ -874,8 +1170,19 @@ for (let index = 0; index < argv.length; index += 1) {
 
 const main = async (): Promise<void> => {
   const startedAt = new Date().toISOString();
+  const entryPath = NodePath.resolve(repoRoot, options.entry);
+  if (
+    !(await NodeFSP.access(entryPath).then(
+      () => true,
+      () => false,
+    ))
+  ) {
+    throw new Error(`--entry ${options.entry} does not exist at ${entryPath}`);
+  }
   const home =
-    options.home ?? (await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "r4code-walkthrough-")));
+    options.home === undefined
+      ? await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "r4code-walkthrough-"))
+      : await createExclusiveHome(options.home);
   const port = await freePort();
   const steps: StepResult[] = [];
   let server: RunningServer | undefined;
@@ -920,16 +1227,30 @@ const main = async (): Promise<void> => {
         projectId: prepared.projectId,
         owner: owner!,
         second: second!,
+        pr: {
+          headSha: String(prStep.evidence.headSha),
+          reviewThreadId: String(prStep.evidence.threadId),
+        },
       }),
     );
-    const decisionStep = await record("decision", () => stepDecision({ home, second: second! }));
+    const chain = {
+      release: "r1",
+      pr: Number(prStep.evidence.prNumber),
+      headSha: String(prStep.evidence.headSha),
+      reviewThreadId: String(prStep.evidence.threadId),
+      botThreadId: String(mentionStep.evidence.botThreadId),
+    };
+    const decisionStep = await record("decision", () =>
+      stepDecision({ home, second: second!, expected: chain }),
+    );
 
     const expected = {
       sequence: Number(mentionStep.evidence.sequence),
-      postText: "@revisor mirá el PR 12",
-      prThreadId: String(prStep.evidence.threadId),
-      botThreadId: String(mentionStep.evidence.botThreadId),
+      postText: String(mentionStep.evidence.text),
+      prThreadId: chain.reviewThreadId,
+      botThreadId: chain.botThreadId,
       answeredRunId: String(decisionStep.evidence.runId),
+      headSha: chain.headSha,
     };
     const restarted = await record("restart", async () => {
       const outcome = await stepRestart({
@@ -938,6 +1259,7 @@ const main = async (): Promise<void> => {
         projectId: prepared.projectId,
         port,
         server: server!,
+        owner: owner!,
         track: (next) => {
           server = next;
         },

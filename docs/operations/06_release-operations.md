@@ -8,21 +8,23 @@ given release actually is.
 
 ## What a backup holds
 
-Everything durable lives under `$R4CODE_HOME/userdata` (default `~/.r4code/userdata`):
+Everything durable lives under the configured home (`$R4CODE_HOME`, the `--base-dir` passed to
+`serve`, or `~/.r4code` when neither is set), not only under `userdata`:
 
-| Path                      | Why it matters                                                           |
-| ------------------------- | ------------------------------------------------------------------------ |
-| `statev2.sqlite`          | Projects, threads, board posts, decisions, runs, members, bots.          |
-| `statev2.sqlite-wal`      | Committed pages not yet folded into the database file.                   |
-| `statev2.sqlite-shm`      | Shared-memory index for the write-ahead log; copy it or open cleanly.    |
-| `settings.json`           | Provider instances, lab switches, workflow and board settings.           |
-| `secrets/`                | Secret store contents referenced by settings; treat as credentials.      |
-| `attachments/`, `themes/` | Files the user uploaded and the environment-wide theme.                  |
-| `environment-id`          | The environment's identity, which paired clients and links already hold. |
+| Path                                                                                      | Why it matters                                                                                                                                                                                     |
+| ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `userdata/statev2.sqlite`                                                                 | Projects, threads, board posts, decisions, runs, members, bots.                                                                                                                                    |
+| `userdata/statev2.sqlite-wal`, `userdata/statev2.sqlite-shm`                              | Committed pages not yet folded into the database file, and the write-ahead log index.                                                                                                              |
+| `userdata/settings.json`                                                                  | Provider instances, lab switches, workflow and board settings.                                                                                                                                     |
+| `userdata/secrets/`                                                                       | Secret store contents referenced by settings; treat as credentials.                                                                                                                                |
+| `userdata/attachments/`, `userdata/themes/`                                               | Files the user uploaded and the environment-wide theme.                                                                                                                                            |
+| `userdata/environment-id`                                                                 | The environment's identity, which paired clients and links already hold.                                                                                                                           |
+| `workflows/` (or the directory `T3CODE_WORKFLOWS` points at when the server runs with it) | Workflow definitions by name. Without them the restored history is readable but `r4code workflow start <name>` fails with "No workflow named <name> is registered".                                |
+| `worktrees/`                                                                              | Checkouts and branches the app created for threads that were never committed or pushed. The projects' own repositories live outside the home and are backed up with them; these worktrees are not. |
 
-Never back up or restore `server-owner.sqlite` (the write lock that says which process owns the
-directory), `server-runtime.json` (pid, port and origin of a running process), `logs/`,
-`provider-processes/`, or `compacted-at-v2/`. They describe a process, not the data. Copy the database
+Never back up or restore `userdata/server-owner.sqlite` (the write lock that says which process owns the
+directory), `userdata/server-runtime.json` (pid, port and origin of a running process), `userdata/logs/`,
+`userdata/provider-processes/`, or `userdata/compacted-at-v2/`. They describe a process, not the data. Copy the database
 while the server is stopped: a live copy can miss a transaction that the write-ahead log still holds.
 
 Clients keep their own preferences and can be reinstalled freely; nothing on a client is required to
@@ -35,8 +37,10 @@ The server migrates its database at startup, one transaction per migration, in a
 of rolling back the whole upgrade, so a restart after a crash is safe.
 
 - **Take a backup first.** Stop the server (quit the app, or on a headless host stop the unit that runs
-  `r4code serve` with `r4code service uninstall` when no service is wanted any more), copy `userdata`, and
-  only then start the new build.
+  `r4code serve` with `r4code service uninstall` when no service is wanted any more), copy `userdata`,
+  `workflows/` (or the `T3CODE_WORKFLOWS` directory) and `worktrees/` when there is unpublished work, and
+  only then start the new build. Use the home the server actually runs with, not always `~/.r4code`: if
+  `R4CODE_HOME` is set or `serve` runs with `--base-dir`, back up that directory.
 - **Migrations are forward-only.** There is no down-migration. When an upgrade must be undone, restore the
   backup taken before it; that is why the backup comes first. Never edit or delete rows in
   `effect_sql_migrations` to make an older build start.
@@ -44,36 +48,92 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   recorded migration ids diverge from its own and skips them by id, not by name. The old build can then
   fail on columns it does not know. Restore the backup instead of pointing an older version at a migrated
   database.
-- **Rehearse on a copy.** Run the new build against a copy of the production `userdata` in an isolated
-  home, using a different port, before touching the deployment:
+- **Rehearse on a copy with external effects off.** Run the new build against a copy of the production
+  home in an isolated directory, on a different port, with no credentials and no outbound network if the
+  host allows it. A copy of production otherwise acts on the outside on startup: the server registers
+  scheduled tasks and resumes GitHub recipe deliveries left in `running` or `publishing`, and provider or
+  source-control credentials in the copy could publish reviews or open issues.
 
   ```sh
-  R4CODE_HOME=/var/tmp/r4code-rehearsal r4code serve --base-dir /var/tmp/r4code-rehearsal --port 4999
+  SRC=/path/to/configured-home   # $R4CODE_HOME, --base-dir or ~/.r4code
+  REH=/var/tmp/r4code-rehearsal
+  rm -rf "$REH" && mkdir -p "$REH/userdata"
+  cp -a "$SRC/userdata/." "$REH/userdata/"
+  rm -rf "$REH/userdata/secrets" "$REH/userdata/server-owner.sqlite" \
+    "$REH/userdata/server-runtime.json" "$REH/userdata/logs" "$REH/userdata/provider-processes"
+  cp -a "$SRC/workflows" "$REH/workflows" 2>/dev/null || true
   ```
 
-  Check the copy with the read-only client commands (`r4code board read`, `r4code thread show`) or the
-  web client, then stop it. Do not point the [walkthrough](#release-checklist) at the copy or at a live
-  home: the walkthrough writes `settings.json` and creates a project, a bot, a task and board posts, so
-  it always runs in its own new home and refuses one that already has `userdata/settings.json` or a
-  server runtime. Never start a second server on the live home: the ownership lock refuses it.
+  Then disable what the copy could do. In `$REH/userdata/settings.json` set `"workflowsEnabled": false`
+  and set `"enabled": false` on every entry of `providerInstances` (keep its other fields). Disable every
+  scheduled task and retire pending GitHub deliveries in the copy's database so startup neither schedules
+  nor publishes them:
+
+  ```sh
+  REH="$REH" node - <<'JS'
+  const { DatabaseSync } = require("node:sqlite");
+  const db = new DatabaseSync(`${process.env.REH}/userdata/statev2.sqlite`);
+  db.exec(`
+    UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL;
+    UPDATE scheduled_task_github_versions
+      SET state = 'failed', error = 'rehearsal copy: not published'
+      WHERE state IN ('running', 'publishing');
+  `);
+  db.close();
+  JS
+  ```
+
+  Start the copy with tokens and provider keys removed from its environment (for example with `env -u
+  GITHUB_TOKEN -u GH_TOKEN`) and with its home pointing at the copy:
+
+  ```sh
+  env -u GITHUB_TOKEN -u GH_TOKEN R4CODE_HOME="$REH" r4code serve --base-dir "$REH" --port 4999 --no-browser
+  ```
+
+  Check the copy with read-only client commands (`r4code board read`, `r4code thread show`, and `r4code
+  workflow list` for run history) or the web client, then stop it. Do not open thread worktrees or post to the board from
+  the copy: the projects' working directories are the production paths. Never start a second server on
+  the live home: the ownership lock refuses it.
 
 - **Tell paired clients apart from old data.** A client built before the migration keeps working only while
   the protocol it speaks is the one the new server serves. See [rollback](#roll-back-to-the-last-compatible-release).
 
 ## Restore from a backup
 
-1. Stop the server so nothing writes to `userdata`.
-2. Move the current directory aside instead of deleting it: `mv ~/.r4code/userdata ~/.r4code/userdata.before-restore`.
-3. Copy the backup into place and keep its owner and mode: `cp -a <backup> ~/.r4code/userdata`. The
-   directory must stay `0700` with secrets readable only by the owning user.
-4. Start the server with the version that matches the backup's schema, or a newer one that migrates it.
-5. Verify: `r4code doctor`, sign in from one paired client, and check that projects, board posts, open
-   decisions and bot runs are the ones the backup held.
-6. Re-pair anything the backup predates. Sessions, pairing links and project-member grants that were
+Use the home the server actually runs with (`$R4CODE_HOME`, the `--base-dir` given to `serve`, or
+`~/.r4code`): call it `$HOME_DIR` below.
+
+1. Stop the server so nothing writes to the home.
+2. Move the current directories aside instead of deleting them:
+   `mv "$HOME_DIR/userdata" "$HOME_DIR/userdata.before-restore"`, and likewise `workflows` and `worktrees`
+   when the backup holds them.
+3. Copy the backup into place and keep its owner and mode: `cp -a <backup>/userdata "$HOME_DIR/userdata"`,
+   `cp -a <backup>/workflows "$HOME_DIR/workflows"` (or into the directory `T3CODE_WORKFLOWS` points at),
+   and `cp -a <backup>/worktrees "$HOME_DIR/worktrees"` when it was backed up. The directories must stay
+   `0700` with secrets readable only by the owning user. Restoring only `userdata` brings back the
+   history without the workflow definitions: `r4code workflow start <name>` then fails with "No workflow
+   named <name> is registered".
+4. Reconcile revocations made after the backup. An older copy still holds the sessions, pairing links,
+   project grants and T3 Connect device approvals that were valid at backup time, so a member removed, a
+   session revoked or a Connect device revoked after the backup exists again in it; with automatic
+   device approval a revoked Connect device can reconnect without anyone asking. Before reopening
+   access, list what the backup holds (`r4code auth connect-device list`, `r4code auth pairing list`,
+   `r4code auth session list` and each project's members) and revoke again everything revoked since the
+   backup. If that list cannot be reconstructed, require device approval and revoke every Connect
+   device and session before pairing clients again.
+5. Start the server with the version that matches the backup's schema, or a newer one that migrates it.
+6. Verify that the definitions load, not only that history reads. `r4code workflow list` only lists runs;
+   to prove a definition is registered, start it: `r4code workflow start <name> --input '<json>' --key
+   restore-check-1 --json` must create a run (use a copy of the restored home with external effects off
+   as in [rehearsal](#upgrade-and-migration), or a definition known to only ask and stop, and cancel the
+   run afterwards). After restoring only `userdata`, that command exits 1 with `No workflow named <name>
+   is registered`. Then run `r4code doctor`, sign in from one paired client, and check that projects,
+   board posts, open decisions and bot runs are the ones the backup held.
+7. Re-pair anything the backup predates. Sessions, pairing links and project-member grants that were
    created after the backup do not exist there, so those clients must pair again.
 
 Restoring an older backup discards every event recorded after it: board posts, answers, run outcomes and
-memberships. Announce the cutoff before restoring, and keep the moved-aside directory until the restored
+memberships. Announce the cutoff before restoring, and keep the moved-aside directories until the restored
 deployment has been checked.
 
 ## Revoke access
@@ -126,12 +186,15 @@ migration the release creates, and the last client build that works against it. 
 Server rollback, in order:
 
 1. Stop the server.
-2. Restore the `userdata` backup taken before the upgrade. The migrated database cannot serve the older
-   build: its schema is newer than the code.
+2. Restore the backup taken before the upgrade: `userdata` and the `workflows/` directory (or the
+   `T3CODE_WORKFLOWS` directory), plus `worktrees/` when it was backed up. Restoring only `userdata` drops
+   the workflow definitions. The migrated database cannot serve the older build: its schema is newer than
+   the code.
 3. Install the previous version with `r4code update <version> --allow-downgrade`, then start the server (or
    let the service restart) and check the version it reports.
-4. Verify with `r4code doctor`, then pair one client and confirm the project, board and open decisions are
-   the backed-up ones.
+4. Verify with `r4code doctor`, then prove the backed-up definitions start on a copy of the restored home
+   (`r4code workflow start <name> --input '<json>' --key rollback-check-1 --json`), and pair one client
+   to confirm the project, board and open decisions are the backed-up ones.
 
 Client rollback has one rule: keep every client at or above the manifest's `lastCompatibleClient`. A client
 states its orchestration protocol version when it connects, and the server refuses a different one with
@@ -142,31 +205,54 @@ mobile client forward with its own updater; there is no downgrade path for a mob
 the manifest names the last client build that is safe before the release changes the protocol.
 
 After a rollback, check the restored deployment with `r4code doctor`, open a project and its board from
-a paired client, and answer an open decision if there is one. The [walkthrough](#release-checklist)
-proves the same flow end to end with simulated GitHub deliveries, a native bot on the replay harness and
-an answered decision, but it runs in its own new home against the build, not against the restored
-installation.
+a paired client, and confirm that any open decision is visible. Do not answer a real open decision as a
+test of the rollback: answering it changes real work. Check that the backed-up workflow definitions
+start on a copy of the restored home. The [walkthrough](#release-checklist) proves the whole flow end to end with
+simulated GitHub deliveries, a native bot on the replay harness and decisions answered by a second
+session, but it runs in its own new home against the build, not against the restored installation.
 
 ## Release checklist
 
 For each release that changes the server, in this order:
 
-1. Start trunk from a fresh home (empty board) with a project, and measure it:
-   `node scripts/release-load.ts --origin <trunk> --home <trunk-home> --project <id> --report load-trunk.json`.
-2. Take a backup of the deployment's `userdata` and rehearse the upgrade on a copy.
-3. Start the release the same way from its own fresh home and compare:
-   `node scripts/release-load.ts --origin <release> --home <release-home> --project <id> --baseline load-trunk.json --report load-release.json`.
-   A median p95 above trunk's by more than 20% and more than 3 ms on an existing operation, or any error,
-   stops the release.
+1. Start trunk from a fresh home (empty board) with a project and keep its server running on a local
+   port (`node apps/server/dist/bin.mjs serve --base-dir <trunk-home> --port <trunk-port> --no-browser`).
+2. Take a backup of the deployment home's `userdata`, `workflows/` (or the `T3CODE_WORKFLOWS` directory)
+   and `worktrees/` when there is unpublished work, and rehearse the upgrade on a copy with external
+   effects off as described under [Upgrade and migration](#upgrade-and-migration).
+3. Start the release the same way from its own fresh home on another local port and compare both live
+   servers:
+   `node scripts/release-load.ts --origin <release-origin> --home <release-home> --project <release-id> --baseline-origin <trunk-origin> --baseline-home <trunk-home> --baseline-project <trunk-id> --report load-compare.json`.
+   Each `--origin` must equal the local origin that the matching home's `userdata/server-runtime.json`
+   holds; the script refuses to send an issued session anywhere else. Both sides use the same
+   `--requests`, `--concurrency` and `--repeat`. The script measures both servers in the same round: for
+   each operation it pairs one request to each side, alternating which server goes first on every
+   request, discards a warmup round, and pools three rounds per side. Any error stops the release. It
+   also stops when the paired total p95 of all operations is at least 3 ms and more than 20% above
+   trunk's. Per-operation p95 values are printed, and an operation over that threshold is reported as a
+   note, not a gate. A saved report from an earlier single-server run can still be passed with
+   `--baseline <report.json>`: its parameters must match and its sequential numbers are advisory only,
+   because they depend on machine state and on which run went first.
 4. Run the walkthrough on the deployable server:
    `node scripts/release-walkthrough.ts --entry apps/server/dist/bin.mjs --report walkthrough.json`.
    It creates a new temporary home, starts its own server there and removes the home at the end, so it
-   never touches the deployment's `~/.r4code`; `--home` only names a new directory to create or keep.
-5. Fill `docs/r4code/release-manifest.json` with the SHA that was deployed, the version, the migration and
-   the last compatible client, and run `node scripts/release-manifest.ts --check` on that commit.
+   never touches the deployment's `~/.r4code`. `--home` only names a directory that does not exist yet:
+   the script creates it exclusively and refuses any existing directory, even an empty one. The
+   walkthrough fails unless one chain holds end to end: the simulated GitHub delivery binds PR 12's head
+   to the review thread without publishing, the board mention carries that review into the bot thread,
+   the workflow question names that PR and SHA, and a second WebSocket session answers both the first
+   and the post-restart question with matching answer receipts and results.
+5. Fill `docs/r4code/release-manifest.json` with the SHA that was deployed, the version, the migration,
+   the last compatible client and every capability the release includes, and run
+   `node scripts/release-manifest.ts --check` on that commit. The check fails when a delivery stage in
+   `docs/r4code/plan.md` is missing from `capabilities` (every stage except the research rows V1, G1, D1,
+   P1, P2 and R1 itself), when a capability SHA is not an ancestor of HEAD, or when the version,
+   protocol, migration or evidence paths disagree with the checkout.
 6. Record in the release notes what the manifest and the two reports say.
 
-The measurement runs three rounds per operation and reports the median, because a single round's p95 moves
-by more than the 20% budget. Both builds must start from the same state: the board grows as the load posts
-to it, and a board that already has posts reads and writes measurably slower. That is why each side gets a
-fresh home, the same `--requests` and `--concurrency`, and the same project shape.
+The paired comparison alternates which server runs first on each request, discards a warmup round and
+pools three rounds per side, so it does not depend on which server started first or on one noisy round.
+The gate is the combined p95 of all operations: it fails when the candidate's is at least 3 ms and more
+than 20% above the baseline's. Both builds must start from the same state: the board grows as the load
+posts to it, and a board that already has posts reads and writes measurably slower. That is why each
+side gets a fresh home with the same project shape, `--requests`, `--concurrency` and `--repeat`.

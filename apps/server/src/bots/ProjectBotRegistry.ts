@@ -132,15 +132,26 @@ export class ProjectBotRegistry extends Context.Service<
 >()("t3/bots/ProjectBotRegistry") {}
 
 /**
- * Why a turn in a bot's thread may not start now, or undefined when it may. A thread no bot owns
- * is never refused here. The bot started its run's first turn, or continues it after a restart,
- * while active, so a pause lets that turn finish and refuses only later ones. Only the turn the
- * run opened its window for belongs to it; any other turn is a message the bot never read.
+ * What every surface says to a client turn aimed at a bot's run thread. A bot works only from the
+ * mentions it is woken by, so its own thread takes no messages from anyone but the server.
+ */
+export const BOT_THREAD_TAKES_NO_MESSAGES =
+  "A bot's thread takes no messages. Mention the bot on the board.";
+
+/**
+ * Why a turn in a bot's thread may not start now: only a turn the server started belongs to the
+ * bot, and a pause lets that turn finish.
  */
 export const botStartRefusal = Effect.fnUntraced(function* (
   registry: Option.Option<ProjectBotRegistry["Service"]>,
   threadId: ThreadId,
-  messageId: MessageId,
+  turn: {
+    readonly messageId: MessageId;
+    /** The server started this run's turn itself, never a client. */
+    readonly serverStarted: boolean;
+    /** The run continues the bot's own earlier turn, so it brings a message of its own. */
+    readonly continuesRun: boolean;
+  },
   projectId: ProjectId,
   admitsPausedBot: boolean,
 ) {
@@ -151,6 +162,7 @@ export const botStartRefusal = Effect.fnUntraced(function* (
       ? "This thread's bot no longer exists."
       : undefined;
   }
+  if (!turn.serverStarted) return BOT_THREAD_TAKES_NO_MESSAGES;
   if (bot.value.projectId !== projectId) {
     return `The bot ${bot.value.name} only runs in its own project.`;
   }
@@ -158,7 +170,7 @@ export const botStartRefusal = Effect.fnUntraced(function* (
     return `The bot ${bot.value.name} is paused.`;
   }
   if (bot.value.status === "archived") return `The bot ${bot.value.name} is archived.`;
-  if (!(yield* registry.value.admitsRunTurn(threadId, messageId))) {
+  if (!turn.continuesRun && !(yield* registry.value.admitsRunTurn(threadId, turn.messageId))) {
     return "The bot runs only the mentions it was woken by.";
   }
   return undefined;

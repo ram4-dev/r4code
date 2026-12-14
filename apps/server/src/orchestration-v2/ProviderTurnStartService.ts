@@ -916,7 +916,14 @@ export const layer: Layer.Layer<
         botStartRefusal(
           botRegistry,
           projection.thread.id,
-          turnSourceMessageId(projection.runs, run),
+          {
+            messageId: turnSourceMessageId(projection.runs, run),
+            serverStarted: run.serverStarted === true,
+            continuesRun:
+              run.restartContinuationOfRunId !== undefined ||
+              run.usageLimitContinuationOfRunId !== undefined ||
+              message.notification !== undefined,
+          },
           projection.thread.projectId,
           admitsPausedBot,
         );

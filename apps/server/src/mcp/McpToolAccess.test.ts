@@ -9,10 +9,13 @@ import {
   EnvironmentId,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadShell,
   type ProjectBot,
   ProjectBotId,
   ProjectId,
   ProviderInstanceId,
+  RunId,
   ProviderInteractionMode,
   RuntimeMode,
   ThreadId,
@@ -38,6 +41,22 @@ import * as McpToolAccess from "./McpToolAccess.ts";
 import { liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as BoardHandlers from "./toolkits/board/handlers.ts";
 import { BoardToolkit } from "./toolkits/board/tools.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as PeerLinkRequests from "../peer/PeerLinkRequests.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as ThreadHandoff from "../peer/handoff/ThreadHandoff.ts";
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
+import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
+import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 
 const supervisedThreadId = ThreadId.make("thread:supervised");
 const planThreadId = ThreadId.make("thread:plan");
@@ -732,5 +751,190 @@ it.effect.each([
       posted: true,
     });
     expect(posted.map((input) => input.mentions)).toEqual([[mention]]);
+  }),
+);
+
+const botSendThreadId = ThreadId.make("thread:bot-send");
+const botSendCallerThreadId = ThreadId.make("thread:bot-send-caller");
+const botSendProjectId = ProjectId.make("project:bot-send");
+const botSendInstanceId = ProviderInstanceId.make("codex");
+const botSendNow = DateTime.makeUnsafe("2026-12-01T00:00:00.000Z");
+
+const botSendThread = (
+  threadId: ThreadId,
+  activeRunId: RunId | null = null,
+): OrchestrationV2ThreadShell =>
+  ({
+    id: threadId,
+    projectId: botSendProjectId,
+    title: "Bot run",
+    createdBy: "user",
+    creationSource: "mcp",
+    modelSelection: { instanceId: botSendInstanceId, model: "gpt-5" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+    archivedAt: null,
+    deletedAt: null,
+    providerInstanceId: botSendInstanceId,
+    activeRunId,
+    pendingBackgroundTasks: [],
+    createdAt: botSendNow,
+    updatedAt: botSendNow,
+  }) as unknown as OrchestrationV2ThreadShell;
+
+const botSendProjection = (
+  threadId: ThreadId,
+  runs: ReadonlyArray<unknown>,
+): OrchestrationV2ThreadProjection =>
+  ({
+    thread: botSendThread(threadId),
+    runs,
+    providerThreads: [],
+    providerTurns: [],
+    runtimeRequests: [],
+    messages: [],
+    subagents: [],
+    turnItems: [],
+  }) as unknown as OrchestrationV2ThreadProjection;
+
+const botSendCallerRun = {
+  id: RunId.make("run:bot-send-caller"),
+  ordinal: 1,
+  status: "running",
+  modelSelection: { instanceId: botSendInstanceId, model: "gpt-5" },
+  providerInstanceId: botSendInstanceId,
+  requestedAt: botSendNow,
+  startedAt: botSendNow,
+  completedAt: null,
+};
+
+const botSendScope = (): McpInvocationContext.McpThreadInvocationScope => ({
+  environmentId: EnvironmentId.make("environment:bot-send"),
+  requestNamespace: "mcp-bot-send",
+  thread: {
+    threadId: botSendCallerThreadId,
+    providerSessionId: "session:bot-send",
+    providerInstanceId: botSendInstanceId,
+  },
+  client: undefined,
+  capabilities: new Set(["orchestration"]),
+  issuedAt: 1,
+});
+
+/** A real `t3_thread_send` whose environment has one bot's run thread; `sent` records its sends. */
+const botThreadSendServer = (sent: Array<unknown>) => {
+  const threads = Layer.mock(ThreadManagement.ThreadManagementService)({
+    getThreadRecords: (threadId) =>
+      Effect.succeed(
+        botSendProjection(threadId, threadId === botSendCallerThreadId ? [botSendCallerRun] : []),
+      ),
+    getThreadShell: (threadId) =>
+      Effect.succeed(
+        threadId === botSendThreadId
+          ? botSendThread(threadId)
+          : threadId === botSendCallerThreadId
+            ? botSendThread(threadId, botSendCallerRun.id)
+            : null,
+      ),
+    getProjectThreadRecords: (input) => Effect.succeed(botSendProjection(input.threadId, [])),
+    sendToThread: (input) =>
+      Effect.sync(() => {
+        sent.push(input);
+        return {
+          run: { id: "run:bot-sent", status: "queued" },
+          delivery: "started",
+        } as unknown as ThreadManagement.ThreadManagementSendResult;
+      }),
+  });
+  const remoteDelegation = Layer.mock(RemoteDelegation.RemoteDelegation)({});
+  const experiments = Layer.mergeAll(
+    Layer.mock(ThreadMetadataMcpService.ThreadMetadataMcpService)({}),
+    Layer.mock(PeerForwarding.PeerForwarding)({}),
+    Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
+    Layer.mock(ThreadHandoff.ThreadHandoff)({}),
+    Layer.mock(PeerLinks.PeerLinks)({}),
+  );
+  return McpHttpServer.toolkitRegistration(OrchestratorToolkit, OrchestratorHandlers.layer).pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(NodeCrypto.layer),
+    Layer.provide(experiments),
+    Layer.provide(threads),
+    Layer.provide(remoteDelegation),
+    Layer.provide(
+      OrchestratorMcpService.layer.pipe(
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(threads),
+        Layer.provide(remoteDelegation),
+        Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
+        Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+        Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
+        Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
+        Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
+        Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+        Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(
+          Layer.mock(ProjectBotRegistry.ProjectBotRegistry)({
+            isBotThread: (threadId) => Effect.succeed(threadId === botSendThreadId),
+          }),
+        ),
+      ),
+    ),
+  );
+};
+
+const decodeSendFailure = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ code: Schema.String, message: Schema.String })),
+);
+
+/** A real `t3_thread_send` call, returning what it answered and what reached thread intake. */
+const callBotThreadSend = (sent: Array<unknown>, args: Record<string, unknown>) =>
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const { content } = yield* server
+      .callTool({ name: "t3_thread_send", arguments: args })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, botSendScope()),
+        Effect.provideService(McpSchema.McpServerClient, mcpClient),
+      );
+    const text = content.map((part) => (part.type === "text" ? part.text : "")).join("");
+    return (yield* decodeSendFailure(text)) as { readonly code: string; readonly message: string };
+  }).pipe(Effect.provide(botThreadSendServer(sent)));
+
+it.effect("t3_thread_send never starts a turn in a bot's run thread", () =>
+  Effect.gen(function* () {
+    // The bot's run's own message id, and a steer beside it, are refused before anything is sent.
+    for (const args of [
+      { message: "Run it again.", clientRequestId: "bot-run:bot-run-1" },
+      { message: "Change course.", mode: "steer", clientRequestId: "bot-steer" },
+    ]) {
+      const sent: Array<unknown> = [];
+      const failure = yield* callBotThreadSend(sent, { threadId: botSendThreadId, ...args });
+      expect(failure).toEqual({
+        code: "capability_denied",
+        message: ProjectBotRegistry.BOT_THREAD_TAKES_NO_MESSAGES,
+      });
+      expect(sent).toEqual([]);
+    }
+  }),
+);
+
+it.effect("t3_thread_send's arguments carry no server-started marker", () =>
+  Effect.gen(function* () {
+    const sent: Array<unknown> = [];
+    const rejected = yield* callBotThreadSend(sent, {
+      threadId: botSendThreadId,
+      message: "Change course.",
+      mode: "steer",
+      clientRequestId: "bot-steer",
+      serverTurn: true,
+    }).pipe(Effect.flip);
+    // The tool refuses the argument outright, so it can never be mistaken for a server start.
+    expect(rejected).toMatchObject({ _tag: "InvalidParams" });
+    expect(String(rejected)).toContain("serverTurn");
+    expect(sent).toEqual([]);
   }),
 );

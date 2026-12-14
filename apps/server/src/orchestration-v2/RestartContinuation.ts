@@ -335,30 +335,33 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
           ? noteText
           : `${noteText}\n\n${CONTINUE_PROMPT}`;
     yield* threads
-      .dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make(`command:restart-continuation:${input.sourceRunId}`),
-        threadId: input.threadId,
-        messageId,
-        text,
-        notification: {
-          source: { kind: "system" },
-          outcome: "updated",
-          summary:
-            input.cause === "provider_exit"
-              ? "The agent runtime exited and stopped background work"
-              : note.settled
-                ? "T3 Code restarted and stopped background work"
-                : "T3 Code restarted and resumed this turn",
-          detail: text,
+      .dispatch(
+        {
+          type: "message.dispatch",
+          commandId: CommandId.make(`command:restart-continuation:${input.sourceRunId}`),
+          threadId: input.threadId,
+          messageId,
+          text,
+          notification: {
+            source: { kind: "system" },
+            outcome: "updated",
+            summary:
+              input.cause === "provider_exit"
+                ? "The agent runtime exited and stopped background work"
+                : note.settled
+                  ? "T3 Code restarted and stopped background work"
+                  : "T3 Code restarted and resumed this turn",
+            detail: text,
+          },
+          attachments: [],
+          modelSelection: source.modelSelection,
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "agent",
+          creationSource: "server",
+          restartContinuationOfRunId: input.sourceRunId,
         },
-        attachments: [],
-        modelSelection: source.modelSelection,
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "agent",
-        creationSource: "server",
-        restartContinuationOfRunId: input.sourceRunId,
-      })
+        { serverStartedTurn: true },
+      )
       .pipe(
         // Disabled instances, and threads above a policy ceiling, cannot resume; still run success
         // cleanup so delegated children recover without futile retries.

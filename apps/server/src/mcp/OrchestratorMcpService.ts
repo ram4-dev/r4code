@@ -92,6 +92,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
+import { BOT_THREAD_TAKES_NO_MESSAGES, ProjectBotRegistry } from "../bots/ProjectBotRegistry.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -1466,6 +1467,7 @@ const make = Effect.gen(function* () {
   const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const memberGrants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
+  const bots = yield* Effect.serviceOption(ProjectBotRegistry);
   const projects = yield* ProjectService.ProjectService;
   const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
@@ -3964,6 +3966,10 @@ const make = Effect.gen(function* () {
       } satisfies OrchestratorMcpThreadReadResult;
     }),
     sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(function* (scope, input) {
+      // A bot's run thread takes no turns from an agent either: the board is how it gets work.
+      if (Option.isSome(bots) && (yield* bots.value.isBotThread(input.threadId))) {
+        return yield* failure("capability_denied", BOT_THREAD_TAKES_NO_MESSAGES);
+      }
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread);

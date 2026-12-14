@@ -308,6 +308,7 @@ import * as ProjectMemberGrants from "./auth/ProjectMemberGrants.ts";
 import * as ProjectMembers from "./auth/ProjectMembers.ts";
 import * as ProjectBoard from "./board/ProjectBoard.ts";
 import * as ProjectBots from "./bots/ProjectBots.ts";
+import { BOT_THREAD_TAKES_NO_MESSAGES, ProjectBotRegistry } from "./bots/ProjectBotRegistry.ts";
 import * as ThreadCallService from "./threadCall/ThreadCallService.ts";
 import { failEnvironmentAuthInvalid, failEnvironmentInternal } from "./auth/http.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
@@ -1557,6 +1558,47 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
   },
 );
 
+/** Client commands that would start or change a turn in the thread they name. */
+const clientTurnThreadId = (command: OrchestrationV2Command): ThreadId | undefined => {
+  switch (command.type) {
+    case "message.dispatch":
+    case "queued-run.edit":
+    case "queued-run.start":
+    case "queue.resume":
+    case "queued-message.promote-to-steer":
+    case "runtime-request.respond":
+      return command.threadId;
+    default:
+      return undefined;
+  }
+};
+
+/**
+ * A bot's run thread takes no client turns: its run is the bot's only work, and a mention on the
+ * board is how more work arrives. Refused before anything is enqueued, so no run is created.
+ */
+const refuseBotThreadTurn = (
+  command: OrchestrationV2Command,
+  registry: Option.Option<ProjectBotRegistry["Service"]>,
+): Effect.Effect<void, OrchestrationV2DispatchCommandError> => {
+  if (Option.isNone(registry)) return Effect.void;
+  const threadId = clientTurnThreadId(command);
+  if (threadId === undefined) return Effect.void;
+  return registry.value.isBotThread(threadId).pipe(
+    Effect.flatMap((owned) =>
+      owned
+        ? Effect.fail(
+            new OrchestrationV2DispatchCommandError({
+              commandId: command.commandId,
+              commandType: command.type,
+              message: BOT_THREAD_TAKES_NO_MESSAGES,
+            }),
+          )
+        : Effect.void,
+    ),
+  );
+};
+
 export const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
@@ -1730,6 +1772,8 @@ export const layerWsRpc = (
       const projectMembers = yield* ProjectMembers.ProjectMembersAdmin;
       const projectBoard = yield* ProjectBoard.ProjectBoard;
       const projectBots = yield* ProjectBots.ProjectBots;
+      // The bots' threads are known here without the orchestrator: no turn starts in one.
+      const botRegistry = yield* Effect.serviceOption(ProjectBotRegistry);
       // Only the session decides who a post is from.
       const boardAuthor: ProjectBoard.BoardAuthor =
         memberAccess === undefined
@@ -2260,6 +2304,7 @@ export const layerWsRpc = (
               ? { "orchestration_v2.source_thread_id": command.sourceThreadId }
               : {}),
           }).pipe(
+            Effect.andThen(refuseBotThreadTurn(command, botRegistry)),
             Effect.andThen(
               startup
                 .enqueueCommand(

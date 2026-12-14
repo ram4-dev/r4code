@@ -338,6 +338,8 @@ export const make = Effect.gen(function* () {
         },
         createdBy: run.createdBy,
         creationSource: "server",
+        // The bot's run is the server's own turn: no client asked for it.
+        serverStartedTurn: true,
       });
     },
     (effect, _bot, run, threadId) =>

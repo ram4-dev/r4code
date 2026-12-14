@@ -20,6 +20,8 @@ import {
   AuthTerminalOperateScope,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+  ORCHESTRATION_V2_WS_METHODS,
+  CommandId,
   EnvironmentId,
   EventId,
   GitManagerError,
@@ -39,6 +41,7 @@ import {
   WsSubscribeServerConfigRpc,
   type AuthAccessStreamEvent,
   type OrchestrationV2AppThread,
+  type OrchestrationV2Command,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadShell,
@@ -114,6 +117,7 @@ import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as ProjectMembers from "./auth/ProjectMembers.ts";
 import * as ProjectBoard from "./board/ProjectBoard.ts";
 import * as ProjectBots from "./bots/ProjectBots.ts";
+import * as ProjectBotRegistry from "./bots/ProjectBotRegistry.ts";
 import * as ThreadCallService from "./threadCall/ThreadCallService.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as PreviewManager from "./preview/Manager.ts";
@@ -2999,3 +3003,139 @@ it.effect("a session that can only read sees a workflow run but cannot steer it"
     assert.deepEqual(calls, []);
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );
+
+const botRunThreadId = ThreadId.make("thread:bot-run");
+const plainThreadId = ThreadId.make("thread:plain-run");
+
+const botThreadMessage = (threadId: ThreadId, extra: Record<string, unknown> = {}) =>
+  ({
+    type: "message.dispatch",
+    commandId: CommandId.make("command:bot-thread"),
+    threadId,
+    messageId: MessageId.make("bot-run:bot-run-1"),
+    text: "Run it again.",
+    attachments: [],
+    dispatchMode: { type: "start_immediately" },
+    createdBy: "user",
+    creationSource: "web",
+    ...extra,
+  }) as unknown as OrchestrationV2Command;
+
+/**
+ * The production command RPC over an environment with one bot's run thread, recording what reached
+ * thread intake.
+ */
+const makeBotThreadCommandClient = Effect.fn("test.makeBotThreadCommandClient")(function* (
+  dispatched: Array<OrchestrationV2Command>,
+) {
+  const scopes = [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
+  const group = WsRpcGroup.omit(
+    ...[...WsRpcGroup.requests.keys()].filter(
+      (
+        tag,
+      ): tag is Exclude<
+        keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+        typeof ORCHESTRATION_V2_WS_METHODS.dispatchCommand
+      > => tag !== ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+    ),
+  );
+  const services = Layer.mergeAll(
+    layerUnusedConfigRpcServices,
+    Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+    Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+    Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+    Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+    Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+    Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+    Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+    Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+    Layer.mock(AnalyticsService.AnalyticsService)({ record: () => Effect.succeed(false) }),
+    Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({
+      enqueueCommand: (effect) => effect,
+    }),
+    Layer.mock(ProjectBotRegistry.ProjectBotRegistry)({
+      isBotThread: (threadId) => Effect.succeed(threadId === botRunThreadId),
+    }),
+    Layer.mock(ThreadManagement.ThreadManagementService)({
+      dispatch: (command) =>
+        Effect.sync(() => {
+          dispatched.push(command as OrchestrationV2Command);
+          return { sequence: 1, storedEvents: [] } as never;
+        }),
+    }),
+  );
+  return yield* RpcTest.makeClient(group).pipe(
+    Effect.provide(
+      layerWsRpc(
+        {
+          sessionId: AuthSessionId.make("bot-thread-test"),
+          subject: "bot-thread-test",
+          method: "browser-session-cookie",
+          scopes,
+        },
+        {},
+        yield* ServerBrowser.ServerBrowser,
+        () => Effect.void,
+        { secretReferences: true },
+      ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+    ),
+  );
+});
+
+it.effect("a bot's run thread takes no client turn, whatever the client sends", () => {
+  const dispatched: Array<OrchestrationV2Command> = [];
+  return Effect.gen(function* () {
+    const client = yield* makeBotThreadCommandClient(dispatched);
+    const dispatch = client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand];
+    const refused = yield* Effect.all([
+      // The run's own message id, as the bot's launch used it.
+      dispatch(botThreadMessage(botRunThreadId)).pipe(Effect.flip),
+      // A restart-intent dispatch aimed at the bot's run.
+      dispatch(
+        botThreadMessage(botRunThreadId, {
+          commandId: CommandId.make("command:bot-restart"),
+          restartContinuationOfRunId: RunId.make("run:bot-1"),
+        }),
+      ).pipe(Effect.flip),
+      // A plain send.
+      dispatch(
+        botThreadMessage(botRunThreadId, {
+          commandId: CommandId.make("command:bot-plain"),
+          messageId: MessageId.make("message:plain"),
+        }),
+      ).pipe(Effect.flip),
+      // The server-only marker a client cannot set: the command schema ignores it.
+      dispatch(
+        botThreadMessage(botRunThreadId, {
+          commandId: CommandId.make("command:bot-server-turn"),
+          serverTurn: true,
+        }),
+      ).pipe(Effect.flip),
+    ]);
+    assert.deepEqual(
+      refused.map((error) => (error as { readonly message?: string }).message),
+      Array.from({ length: 4 }, () => ProjectBotRegistry.BOT_THREAD_TAKES_NO_MESSAGES),
+    );
+    // Nothing reached intake, so no run was created and no provider was woken.
+    assert.deepEqual(dispatched, []);
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped);
+});
+
+it.effect("a thread no bot owns still takes client messages", () => {
+  const dispatched: Array<OrchestrationV2Command> = [];
+  return Effect.gen(function* () {
+    const client = yield* makeBotThreadCommandClient(dispatched);
+    const dispatch = client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand];
+    const accepted = yield* dispatch(
+      botThreadMessage(plainThreadId, {
+        commandId: CommandId.make("command:plain"),
+        serverTurn: true,
+      }),
+    );
+    assert.equal(accepted.sequence, 1);
+    assert.equal(dispatched.length, 1);
+    // The server-only marker is not part of what a client can send.
+    assert.equal("serverTurn" in (dispatched[0] as object), false);
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped);
+});

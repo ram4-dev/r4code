@@ -397,7 +397,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         yield* ProjectBotRegistry.botStartRefusal(
           someRegistry,
           threadId,
-          launch.initialMessage!.messageId!,
+          {
+            messageId: launch.initialMessage!.messageId!,
+            serverStarted: true,
+            continuesRun: false,
+          },
           projectA,
           false,
         ),
@@ -406,11 +410,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         yield* ProjectBotRegistry.botStartRefusal(
           someRegistry,
           threadId,
-          MessageId.make("message:queued-in-bot-thread"),
+          {
+            messageId: MessageId.make("message:queued-in-bot-thread"),
+            serverStarted: false,
+            continuesRun: false,
+          },
           projectA,
           false,
         ),
-      ).toBe("The bot runs only the mentions it was woken by.");
+      ).toBe(ProjectBotRegistry.BOT_THREAD_TAKES_NO_MESSAGES);
       yield* Deferred.succeed(endOf(threads, threadId), "completed");
 
       const ended = yield* once(projectA, (snapshot) => snapshot.runs[0]?.status === "completed");
@@ -419,7 +427,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         yield* ProjectBotRegistry.botStartRefusal(
           someRegistry,
           threadId,
-          launch.initialMessage!.messageId!,
+          {
+            messageId: launch.initialMessage!.messageId!,
+            serverStarted: true,
+            continuesRun: false,
+          },
           projectA,
           false,
         ),
@@ -500,7 +512,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         yield* ProjectBotRegistry.botStartRefusal(
           registry,
           threadId,
-          launch.initialMessage!.messageId!,
+          {
+            messageId: launch.initialMessage!.messageId!,
+            serverStarted: true,
+            continuesRun: false,
+          },
           projectB,
           true,
         ),
@@ -509,7 +525,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         yield* ProjectBotRegistry.botStartRefusal(
           registry,
           threadId,
-          launch.initialMessage!.messageId!,
+          {
+            messageId: launch.initialMessage!.messageId!,
+            serverStarted: true,
+            continuesRun: false,
+          },
           projectA,
           true,
         ),
@@ -594,7 +614,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         yield* ProjectBotRegistry.botStartRefusal(
           Option.some(open),
           threadId,
-          runMessageId,
+          { messageId: runMessageId, serverStarted: true, continuesRun: false },
           projectA,
           false,
         ),
@@ -603,11 +623,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         yield* ProjectBotRegistry.botStartRefusal(
           Option.some(open),
           threadId,
-          MessageId.make("message:queued-in-bot-thread"),
+          {
+            messageId: MessageId.make("message:queued-in-bot-thread"),
+            serverStarted: false,
+            continuesRun: false,
+          },
           projectA,
           false,
         ),
-      ).toBe("The bot runs only the mentions it was woken by.");
+      ).toBe(ProjectBotRegistry.BOT_THREAD_TAKES_NO_MESSAGES);
 
       yield* repository.transitionRun({
         runId,
@@ -621,7 +645,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         yield* ProjectBotRegistry.botStartRefusal(
           Option.some(settled),
           threadId,
-          runMessageId,
+          { messageId: runMessageId, serverStarted: true, continuesRun: false },
           projectA,
           false,
         ),
@@ -854,7 +878,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
           yield* ProjectBotRegistry.botStartRefusal(
             registry,
             firstThreadId,
-            first.initialMessage!.messageId!,
+            {
+              messageId: first.initialMessage!.messageId!,
+              serverStarted: true,
+              continuesRun: false,
+            },
             projectA,
             true,
           ),
@@ -863,7 +891,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
           yield* ProjectBotRegistry.botStartRefusal(
             registry,
             firstThreadId,
-            first.initialMessage!.messageId!,
+            {
+              messageId: first.initialMessage!.messageId!,
+              serverStarted: true,
+              continuesRun: false,
+            },
             projectA,
             false,
           ),
@@ -974,7 +1006,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         yield* ProjectBotRegistry.botStartRefusal(
           registry,
           threadId,
-          launch.initialMessage!.messageId!,
+          {
+            messageId: launch.initialMessage!.messageId!,
+            serverStarted: true,
+            continuesRun: false,
+          },
           projectA,
           false,
         ),
@@ -983,11 +1019,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         yield* ProjectBotRegistry.botStartRefusal(
           registry,
           threadId,
-          MessageId.make("message:member-queued"),
+          {
+            messageId: MessageId.make("message:member-queued"),
+            serverStarted: false,
+            continuesRun: false,
+          },
           projectA,
           false,
         ),
-      ).toBe("The bot runs only the mentions it was woken by.");
+      ).toBe(ProjectBotRegistry.BOT_THREAD_TAKES_NO_MESSAGES);
 
       // The turn ends: the row is settled first, the rest of the settle is still pending.
       yield* Deferred.succeed(endOf(threads, threadId), "completed");
@@ -999,7 +1039,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         yield* ProjectBotRegistry.botStartRefusal(
           registry,
           threadId,
-          launch.initialMessage!.messageId!,
+          {
+            messageId: launch.initialMessage!.messageId!,
+            serverStarted: true,
+            continuesRun: false,
+          },
           projectA,
           false,
         ),

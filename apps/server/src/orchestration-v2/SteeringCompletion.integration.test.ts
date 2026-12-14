@@ -50,7 +50,7 @@ import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { revocableEditor } from "./testkit/memberGrants.ts";
-import { ProjectBotRegistry } from "../bots/ProjectBotRegistry.ts";
+import { BOT_THREAD_TAKES_NO_MESSAGES, ProjectBotRegistry } from "../bots/ProjectBotRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
@@ -2954,7 +2954,7 @@ it.effect("does not start a turn whose member lost access", () =>
   }),
 );
 
-it.effect("a paused bot finishes the run it started but starts no later turn in its thread", () =>
+it.effect("a paused bot finishes the run it started but starts no client turn in its thread", () =>
   Effect.gen(function* () {
     const { started, layer } = yield* nextTurnSelectionHarness("bot-start-paused");
     const threadId = ThreadId.make("thread:bot-start-paused");
@@ -2976,18 +2976,21 @@ it.effect("a paused bot finishes the run it started but starts no later turn in 
         createdBy: "user",
         creationSource: "server",
       });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("bot-start"),
-        threadId,
-        messageId: MessageId.make("message:bot-start"),
-        text: "Review the diff.",
-        attachments: [],
-        modelSelection: runSelection,
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "server",
-      });
+      yield* orchestrator.dispatch(
+        {
+          type: "message.dispatch",
+          commandId: CommandId.make("bot-start"),
+          threadId,
+          messageId: MessageId.make("message:bot-start"),
+          text: "Review the diff.",
+          attachments: [],
+          modelSelection: runSelection,
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "server",
+        },
+        { serverStartedTurn: true },
+      );
       yield* worker.drain();
       assert.equal(started.length, 1);
       yield* orchestrator.dispatch({
@@ -3021,7 +3024,7 @@ it.effect("a paused bot finishes the run it started but starts no later turn in 
       assert.equal(refusal?.title, "Turn not started");
       assert.equal(
         refusal?.type === "error" ? refusal.failure.message : undefined,
-        "The bot Review Bot is paused.",
+        BOT_THREAD_TAKES_NO_MESSAGES,
       );
     }).pipe(
       Effect.provide(
@@ -3072,18 +3075,21 @@ it.effect("a paused bot starts the turn a restart continues", () =>
         createdBy: "user",
         creationSource: "server",
       });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("bot-start"),
-        threadId,
-        messageId: MessageId.make("message:bot-start"),
-        text: "Review the diff.",
-        attachments: [],
-        modelSelection: runSelection,
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "server",
-      });
+      yield* orchestrator.dispatch(
+        {
+          type: "message.dispatch",
+          commandId: CommandId.make("bot-start"),
+          threadId,
+          messageId: MessageId.make("message:bot-start"),
+          text: "Review the diff.",
+          attachments: [],
+          modelSelection: runSelection,
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "server",
+        },
+        { serverStartedTurn: true },
+      );
       yield* worker.drain();
       assert.equal(started.length, 1);
       const before = yield* orchestrator.getThreadProjection(threadId);
@@ -3110,19 +3116,23 @@ it.effect("a paused bot starts the turn a restart continues", () =>
         ],
       });
 
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("bot-continuation"),
-        threadId,
-        messageId: MessageId.make("message:bot-continuation"),
-        text: "Continue where you left off.",
-        attachments: [],
-        modelSelection: runSelection,
-        dispatchMode: { type: "start_immediately" },
-        restartContinuationOfRunId: source.id,
-        createdBy: "system",
-        creationSource: "server",
-      });
+      yield* orchestrator.dispatch(
+        {
+          type: "message.dispatch",
+          commandId: CommandId.make("bot-continuation"),
+          threadId,
+          messageId: MessageId.make("message:bot-continuation"),
+          text: "Continue where you left off.",
+          attachments: [],
+          modelSelection: runSelection,
+          dispatchMode: { type: "start_immediately" },
+          restartContinuationOfRunId: source.id,
+          createdBy: "system",
+          creationSource: "server",
+        },
+        // Restart recovery continues the bot's own run, as the server does after a crash.
+        { serverStartedTurn: true },
+      );
       yield* worker.drain();
       assert.equal(started.length, 2);
       assert.equal(
@@ -3139,7 +3149,7 @@ it.effect("a paused bot starts the turn a restart continues", () =>
       });
       yield* worker.drain();
 
-      // A later turn in the same thread carries no marker, so the pause still refuses it.
+      // A client's turn in the same thread is refused: a bot's thread takes none.
       yield* orchestrator.dispatch({
         type: "message.dispatch",
         commandId: CommandId.make("bot-follow-up"),
@@ -3165,7 +3175,7 @@ it.effect("a paused bot starts the turn a restart continues", () =>
         "interrupted",
       );
       const refusal = after.turnItems.find(
-        (item) => item.type === "error" && item.failure.message === "The bot Review Bot is paused.",
+        (item) => item.type === "error" && item.failure.message === BOT_THREAD_TAKES_NO_MESSAGES,
       );
       assert.equal(refusal?.title, "Turn not started");
     }).pipe(
@@ -3185,6 +3195,165 @@ it.effect("a paused bot starts the turn a restart continues", () =>
                 ),
               beginRun: () => Effect.void,
               endRun: () => Effect.void,
+            }),
+          ),
+        ),
+      ),
+    );
+  }),
+);
+
+it.effect("a bot starts the turn its usage-limit continuation asks for", () =>
+  Effect.gen(function* () {
+    const { started, layer } = yield* nextTurnSelectionHarness("bot-limit-continuation");
+    const threadId = ThreadId.make("thread:bot-limit-continuation");
+    const projectId = ProjectId.make("project:bot-limit-continuation");
+    const activeBot = { botId: "bot1", name: "Review Bot", status: "active" } as ProjectBot;
+    // The window the bot opened for its launch; a limit retry carries a message of its own.
+    const openRuns = new Map<ThreadId, MessageId>([
+      [threadId, MessageId.make("message:bot-start")],
+    ]);
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create"),
+        threadId,
+        projectId,
+        title: "Bot run",
+        modelSelection: runSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "server",
+      });
+      yield* orchestrator.dispatch(
+        {
+          type: "message.dispatch",
+          commandId: CommandId.make("bot-start"),
+          threadId,
+          messageId: MessageId.make("message:bot-start"),
+          text: "Review the diff.",
+          attachments: [],
+          modelSelection: runSelection,
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "server",
+        },
+        { serverStartedTurn: true },
+      );
+      yield* worker.drain();
+      assert.equal(started.length, 1);
+
+      const before = yield* orchestrator.getThreadProjection(threadId);
+      const source = before.runs[0]!;
+      const now = yield* DateTime.now;
+      const failedAt = DateTime.subtract(now, { minutes: 10 });
+      const resetAt = DateTime.formatIso(DateTime.subtract(now, { minutes: 1 }));
+      // The provider reports its usage limit, and the run stops on it.
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("limit:error"),
+            type: "turn-item.updated",
+            threadId,
+            runId: source.id,
+            nodeId: source.rootNodeId!,
+            providerInstanceId: source.providerInstanceId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make("limit:error"),
+              type: "error",
+              threadId,
+              runId: source.id,
+              nodeId: source.rootNodeId!,
+              providerThreadId: source.providerThreadId,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 2,
+              status: "failed",
+              title: "Usage limit",
+              startedAt: now,
+              completedAt: failedAt,
+              updatedAt: now,
+              failure: {
+                class: "usage_limit",
+                message: "Usage limit reached",
+                code: "usage_limit",
+                retryable: null,
+                resetAt,
+              },
+            },
+          },
+          {
+            id: EventId.make("limit:failed"),
+            type: "run.updated",
+            threadId,
+            runId: source.id,
+            providerInstanceId: source.providerInstanceId,
+            occurredAt: now,
+            payload: { ...source, status: "failed" as const, completedAt: failedAt },
+          },
+        ],
+      });
+      // Recovery arms itself for the reset, as the sweep does once the limit has passed.
+      const armed = CommandId.make("limit:arm");
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: armed,
+        threadId,
+        limitRecovery: { runId: source.id, resetAt, autoResume: true, snooze: false },
+      });
+      // The recovery worker's retry, which starts the bot's turn itself.
+      yield* orchestrator.dispatch(
+        {
+          type: "message.dispatch",
+          commandId: CommandId.make("limit:resume"),
+          threadId,
+          messageId: MessageId.make("limit:resume"),
+          usageLimitContinuationOfRunId: source.id,
+          usageLimitRecoveryRequestId: armed,
+          text: "Continue where you left off.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "agent",
+          creationSource: "server",
+        },
+        { serverStartedTurn: true },
+      );
+      yield* worker.drain();
+
+      assert.equal(started.length, 2);
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+          (run) => run.usageLimitContinuationOfRunId === source.id,
+        )?.status,
+        "running",
+      );
+    }).pipe(
+      Effect.provide(
+        layer.pipe(
+          Layer.provide(
+            Layer.mock(ProjectBotRegistry)({
+              botForThread: (id) =>
+                Effect.succeed(
+                  id === threadId ? Option.some({ ...activeBot, projectId }) : Option.none(),
+                ),
+              isBotThread: (id) => Effect.succeed(id === threadId),
+              admitsRunTurn: (id, messageId) => Effect.sync(() => openRuns.get(id) === messageId),
+              beginRun: (id, messageId) =>
+                Effect.sync(() => {
+                  openRuns.set(id, messageId);
+                }),
+              endRun: (id) =>
+                Effect.sync(() => {
+                  openRuns.delete(id);
+                }),
             }),
           ),
         ),
@@ -3220,18 +3389,21 @@ it.effect("an active bot starts no later turn in its thread once the run ends", 
         createdBy: "user",
         creationSource: "server",
       });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("bot-start"),
-        threadId,
-        messageId: MessageId.make("message:bot-start"),
-        text: "Review the diff.",
-        attachments: [],
-        modelSelection: runSelection,
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "server",
-      });
+      yield* orchestrator.dispatch(
+        {
+          type: "message.dispatch",
+          commandId: CommandId.make("bot-start"),
+          threadId,
+          messageId: MessageId.make("message:bot-start"),
+          text: "Review the diff.",
+          attachments: [],
+          modelSelection: runSelection,
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "server",
+        },
+        { serverStartedTurn: true },
+      );
       yield* worker.drain();
       assert.equal(started.length, 1);
       yield* orchestrator.dispatch({
@@ -3266,7 +3438,7 @@ it.effect("an active bot starts no later turn in its thread once the run ends", 
       assert.equal(refusal?.title, "Turn not started");
       assert.equal(
         refusal?.type === "error" ? refusal.failure.message : undefined,
-        "The bot runs only the mentions it was woken by.",
+        BOT_THREAD_TAKES_NO_MESSAGES,
       );
     }).pipe(
       Effect.provide(
@@ -3327,18 +3499,21 @@ it.effect("an active bot refuses a second turn queued in its run thread while th
         createdBy: "user",
         creationSource: "server",
       });
-      yield* orchestrator.dispatch({
-        type: "message.dispatch",
-        commandId: CommandId.make("bot-start"),
-        threadId,
-        messageId: MessageId.make("message:bot-start"),
-        text: "Review the diff.",
-        attachments: [],
-        modelSelection: runSelection,
-        dispatchMode: { type: "start_immediately" },
-        createdBy: "user",
-        creationSource: "server",
-      });
+      yield* orchestrator.dispatch(
+        {
+          type: "message.dispatch",
+          commandId: CommandId.make("bot-start"),
+          threadId,
+          messageId: MessageId.make("message:bot-start"),
+          text: "Review the diff.",
+          attachments: [],
+          modelSelection: runSelection,
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "server",
+        },
+        { serverStartedTurn: true },
+      );
       yield* worker.drain();
       assert.equal(started.length, 1);
 
@@ -3389,7 +3564,7 @@ it.effect("an active bot refuses a second turn queued in its run thread while th
       assert.equal(refusal?.title, "Turn not started");
       assert.equal(
         refusal?.type === "error" ? refusal.failure.message : undefined,
-        "The bot runs only the mentions it was woken by.",
+        BOT_THREAD_TAKES_NO_MESSAGES,
       );
     }).pipe(
       Effect.provide(

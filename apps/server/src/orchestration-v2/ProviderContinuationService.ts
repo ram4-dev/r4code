@@ -245,23 +245,27 @@ export const layer = Layer.effectDiscard(
           }));
         const commandId = CommandId.make(`provider-continuation:${messageId}`);
         const dispatch = threads
-          .dispatch({
-            type: "message.dispatch",
-            commandId,
-            threadId: request.threadId,
-            messageId,
-            text: request.detail ?? CONTINUATION_MESSAGE_TEXT,
-            notification: request.notification ?? {
-              source: { kind: "background_task" },
-              outcome: "updated",
-              summary: "Background activity updated",
+          .dispatch(
+            {
+              type: "message.dispatch",
+              commandId,
+              threadId: request.threadId,
+              messageId,
+              text: request.detail ?? CONTINUATION_MESSAGE_TEXT,
+              notification: request.notification ?? {
+                source: { kind: "background_task" },
+                outcome: "updated",
+                summary: "Background activity updated",
+              },
+              attachments: [],
+              dispatchMode: { type: "queue_after_active" },
+              createdBy: "agent",
+              // Only buffered wakes use creationSource "provider"; Claude would drain an empty buffer instead of prompting message_text.
+              creationSource: request.delivery === "message_text" ? "server" : "provider",
             },
-            attachments: [],
-            dispatchMode: { type: "queue_after_active" },
-            createdBy: "agent",
-            // Only buffered wakes use creationSource "provider"; Claude would drain an empty buffer instead of prompting message_text.
-            creationSource: request.delivery === "message_text" ? "server" : "provider",
-          })
+            // The provider's notice continues the bot's own run, not a client's turn.
+            { serverStartedTurn: true },
+          )
           .pipe(Effect.tap((dispatched) => releaseIfNeverStarted(request, messageId, dispatched)));
         // Catch after dispatchIfCurrent so adapters see raw failures first; clearIfCurrent is idempotent and covers others.
         const logInstanceDisabled = (

@@ -129,7 +129,8 @@ const makeSweep = Effect.gen(function* () {
             limitRecovery: command.limitRecovery,
           });
         } else {
-          yield* threads.dispatch(command);
+          // The limit retry continues the stopped run itself, not a client's turn.
+          yield* threads.dispatch(command, { serverStartedTurn: true });
         }
       }).pipe(
         Effect.catchCause((cause) =>

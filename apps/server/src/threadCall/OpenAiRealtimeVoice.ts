@@ -14,8 +14,6 @@ import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
-import { upstreamWebSocketConstructor } from "../device/DeviceHubProxy.ts";
-
 /** The one tool the voice has: it hands an instruction to the thread's agent. */
 const SEND_TO_AGENT_TOOL = "send_to_agent";
 
@@ -152,6 +150,7 @@ export const layer = Layer.effect(
   OpenAiRealtimeVoice,
   Effect.gen(function* () {
     const http = yield* HttpClient.HttpClient;
+    const webSocketConstructor = yield* Socket.WebSocketConstructor;
     const baseUrl = (yield* Config.String("OPENAI_BASE_URL").pipe(
       Config.withDefault(DEFAULT_BASE_URL),
     )).replace(/\/+$/, "");
@@ -208,7 +207,7 @@ export const layer = Layer.effect(
             openTimeout: "10 seconds",
             headers: { Authorization: `Bearer ${Redacted.value(input.apiKey)}` },
           },
-        ).pipe(Effect.provide(upstreamWebSocketConstructor));
+        ).pipe(Effect.provideService(Socket.WebSocketConstructor, webSocketConstructor));
         const onEvent = (text: string) => {
           const event = decodeSidebandEvent(text);
           if (Option.isNone(event)) return Effect.void;
@@ -256,9 +255,16 @@ export const layer = Layer.effect(
           }),
         ).pipe(
           Effect.exit,
-          Effect.flatMap((exit) =>
-            Deferred.succeed(closed, Exit.isFailure(exit) && !stopped ? "error" : "closed"),
-          ),
+          Effect.flatMap((exit) => {
+            if (stopped || Exit.isSuccess(exit)) return Deferred.succeed(closed, "closed");
+            const error = Exit.findErrorOption(exit);
+            const cleanClose =
+              Option.isSome(error) &&
+              Socket.isSocketError(error.value) &&
+              error.value.reason._tag === "SocketCloseError" &&
+              (error.value.reason.code === 1000 || error.value.reason.code === 1001);
+            return Deferred.succeed(closed, cleanClose ? "closed" : "error");
+          }),
           Effect.forkIn(scope),
         );
         return {

@@ -28,6 +28,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -55,8 +56,8 @@ const TASK_INSTRUCTION_MAX_LENGTH = 8000;
 const TASK_RESULT_MAX_LENGTH = 4000;
 // Waits end when the run does; slices this short notice a run that stopped to ask for approval.
 const TASK_WAIT_SLICE_MS = 15_000;
-/** A subscription that ended or failed is retried this soon, so one that fails at once can't spin. */
-const DELETED_RETRY_DELAY = "1 second";
+/** A read or subscription that failed is retried this soon, so one that fails at once can't spin. */
+const RETRY_DELAY = "1 second";
 
 interface CallEntry {
   readonly callId: string;
@@ -172,7 +173,7 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => null),
     );
 
-  /** Completes once the thread is recorded in a project other than `projectId`, or can't be followed. */
+  /** Whether the thread was recorded in a project other than `projectId`; false if the stream ended or failed first. */
   const leavesProject = (threadId: ThreadId, afterSequence: number, projectId: ProjectId) =>
     threads.streamStoredEventsFrom({ threadId, afterSequence }).pipe(
       Stream.filter(
@@ -182,8 +183,9 @@ const make = Effect.gen(function* () {
           event.payload.projectId !== projectId,
       ),
       Stream.take(1),
-      Stream.runDrain,
-      Effect.ignore,
+      Stream.runHead,
+      Effect.map(Option.isSome),
+      Effect.orElseSucceed(() => false),
     );
 
   /** Completes once a member may no longer run the thread's agent: their role or the thread's project changed. */
@@ -195,13 +197,23 @@ const make = Effect.gen(function* () {
       if (Option.isNone(grants)) return;
       // The cursor is read before the project, so a move committed in between is replayed.
       const afterSequence = yield* threads.getThreadEventSequence(threadId).pipe(Effect.option);
-      if (Option.isNone(afterSequence)) return;
+      if (Option.isNone(afterSequence)) {
+        yield* Effect.sleep(RETRY_DELAY);
+        continue;
+      }
       const projectId = yield* projectOf(threadId);
-      if (projectId === null || !(yield* memberMayRunProject(grants, memberId, projectId))) return;
-      yield* Effect.raceFirst(
-        grants.value.awaitChange(memberId),
-        leavesProject(threadId, afterSequence.value, projectId),
+      if (projectId === null) {
+        yield* Effect.sleep(RETRY_DELAY);
+        continue;
+      }
+      if (!(yield* memberMayRunProject(grants, memberId, projectId))) return;
+      const change = yield* Effect.raceFirst(
+        grants.value.awaitChange(memberId).pipe(Effect.as("grant" as const)),
+        leavesProject(threadId, afterSequence.value, projectId).pipe(
+          Effect.map((left) => (left ? ("leave" as const) : ("retry" as const))),
+        ),
       );
+      if (change === "retry") yield* Effect.sleep(RETRY_DELAY);
     }
   });
 
@@ -226,7 +238,7 @@ const make = Effect.gen(function* () {
       // A stream that ended or failed says nothing about the thread; only reading it does.
       const records = yield* threads.getThreadRecords(threadId, []).pipe(Effect.option);
       if (Option.isSome(records) && records.value.thread.deletedAt != null) return;
-      yield* Effect.sleep(DELETED_RETRY_DELAY);
+      yield* Effect.sleep(RETRY_DELAY);
     }
   });
 
@@ -249,19 +261,63 @@ const make = Effect.gen(function* () {
     run: OrchestrationV2Run,
   ) {
     let waiting = false;
+    let failedSlices = 0;
     while (true) {
-      const projectId = yield* projectOf(entry.threadId);
-      if (projectId === null) return;
-      const waited = yield* threads.waitForThread({
-        projectId,
-        threadId: entry.threadId,
-        runId: run.id,
-        timeoutMs: TASK_WAIT_SLICE_MS,
-      });
-      const current = waited.run;
-      if (current === null) return;
-      if (!ThreadManagement.isTerminalRunStatus(current.status)) {
-        if (current.status === "waiting") {
+      const read = yield* Effect.result(
+        Effect.gen(function* () {
+          const projectId = yield* projectOf(entry.threadId);
+          if (projectId === null) return yield* Effect.fail("thread-project-missing" as const);
+          const waited = yield* threads.waitForThread({
+            projectId,
+            threadId: entry.threadId,
+            runId: run.id,
+            timeoutMs: TASK_WAIT_SLICE_MS,
+          });
+          const current = waited.run;
+          if (current === null) return yield* Effect.fail("run-missing" as const);
+          if (!ThreadManagement.isTerminalRunStatus(current.status)) {
+            return { type: "active" as const, status: current.status };
+          }
+          if (current.status !== "completed") {
+            return {
+              type: "terminal" as const,
+              status: current.status === "failed" ? ("failed" as const) : ("stopped" as const),
+            };
+          }
+          const records = yield* threads.getThreadRecords(
+            entry.threadId,
+            ["messages", "turnItems", "providerTurns"],
+            {
+              messageRoles: ["assistant"],
+              messageRunIds: [current.id],
+              turnItemRunId: current.id,
+              turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
+              providerTurnAttemptIds:
+                current.activeAttemptId === null ? [] : [current.activeAttemptId],
+            },
+          );
+          return { type: "completed" as const, current, records };
+        }),
+      );
+      if (Result.isFailure(read)) {
+        failedSlices += 1;
+        yield* Effect.logWarning("A voice call could not read its task's progress", {
+          threadId: entry.threadId,
+          cause: read.failure,
+        });
+        if (failedSlices < 3) {
+          yield* Effect.sleep(RETRY_DELAY);
+          continue;
+        }
+        yield* setTask(entry, { messageId, status: "failed" });
+        return yield* session.tell(
+          "The server lost track of the task you sent; its result could not be read. Tell the user to check the thread before sending it again.",
+        );
+      }
+      failedSlices = 0;
+      const result = read.success;
+      if (result.type === "active") {
+        if (result.status === "waiting") {
           if (!waiting) {
             waiting = true;
             yield* setTask(entry, { messageId, status: "waiting" });
@@ -275,28 +331,16 @@ const make = Effect.gen(function* () {
         }
         continue;
       }
-      if (current.status !== "completed") {
-        const status = current.status === "failed" ? "failed" : "stopped";
-        yield* setTask(entry, { messageId, status });
+      if (result.type === "terminal") {
+        yield* setTask(entry, { messageId, status: result.status });
         return yield* session.tell(
-          status === "failed"
+          result.status === "failed"
             ? "Confirmed: the agent's turn for the task you sent failed. Tell the user; details are in the thread."
             : "Confirmed: the task you sent was stopped before it finished. Tell the user.",
         );
       }
-      const records = yield* threads.getThreadRecords(
-        entry.threadId,
-        ["messages", "turnItems", "providerTurns"],
-        {
-          messageRoles: ["assistant"],
-          messageRunIds: [current.id],
-          turnItemRunId: current.id,
-          turnItemTypes: SUBAGENT_RESULT_TURN_ITEM_TYPES,
-          providerTurnAttemptIds: current.activeAttemptId === null ? [] : [current.activeAttemptId],
-        },
-      );
       yield* setTask(entry, { messageId, status: "completed" });
-      return yield* session.tellQuoted(taskReplyText(records, current));
+      return yield* session.tellQuoted(taskReplyText(result.records, result.current));
     }
   });
 
@@ -366,12 +410,6 @@ const make = Effect.gen(function* () {
       }),
     );
     yield* followTask(entry, session, messageId, sent.value.run).pipe(
-      Effect.catch((cause) =>
-        Effect.logWarning("A voice call lost track of its task", {
-          threadId: entry.threadId,
-          cause,
-        }),
-      ),
       untilEnded(entry),
       Effect.forkIn(scope),
     );

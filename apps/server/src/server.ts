@@ -1009,7 +1009,11 @@ const layerMakeRoutes = Layer.mergeAll(
       ProjectBoard.layer.pipe(Layer.provideMerge(ProjectBots.layer)),
       ThreadCallService.layer.pipe(
         Layer.provide(RuntimeLayer.layerRuntimePolicyProvided),
-        Layer.provide(OpenAiRealtimeVoice.layer),
+        Layer.provide(
+          OpenAiRealtimeVoice.layer.pipe(
+            Layer.provide(DeviceHubProxy.upstreamWebSocketConstructor),
+          ),
+        ),
       ),
     ),
   ),

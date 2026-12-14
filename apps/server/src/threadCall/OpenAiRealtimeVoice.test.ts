@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import * as Socket from "effect/socket/Socket";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import * as OpenAiRealtimeVoice from "./OpenAiRealtimeVoice.ts";
@@ -21,6 +22,11 @@ const voiceLayer = (client: HttpClient.HttpClient) =>
   OpenAiRealtimeVoice.layer.pipe(
     Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
     Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
+    Layer.provide(
+      Layer.succeed(Socket.WebSocketConstructor)(() => {
+        throw new Error("unexpected WebSocket connection");
+      }),
+    ),
   );
 
 /** Starts a call on a fake provider, which records the method and path of every request. */

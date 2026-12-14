@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "release": "r1",
   "status": "candidate",
-  "sha": "6048277a8c508aae09df0dec510af9bda5468f0a",
+  "sha": "6e2eda6ecfe72cc7b61046eeb7e571c97b2b1bb3",
   "serverVersion": "0.1.14",
   "orchestrationProtocolVersion": 2,
   "databaseMigration": "136_ProjectBots",
@@ -38,9 +38,11 @@
       "script": "scripts/release-walkthrough.ts",
       "status": "pass",
       "entry": "apps/server/dist/bin.mjs",
-      "sha": "6048277a8c508aae09df0dec510af9bda5468f0a",
-      "ranAt": "2026-12-14T14:48:38.788Z",
-      "checks": ["pr-review", "mention", "decision", "restart"]
+      "sha": "6e2eda6ecfe72cc7b61046eeb7e571c97b2b1bb3",
+      "ranAt": "2026-12-14T15:44:22.273Z",
+      "checks": ["pr-review", "mention", "decision", "restart"],
+      "chain": "PR 12 / head SHA / review thread -> board mention -> Revisor thread -> workflow question -> second-session answers before and after restart",
+      "secondSessionReceipts": true
     },
     "load": {
       "script": "scripts/release-load.ts",
@@ -64,7 +66,7 @@
     },
     "backupRestore": {
       "status": "drilled locally",
-      "detail": "userdata copied without server-owner.sqlite or server-runtime.json, server started on the copy in a new home, board read returned 50 of 3005 posts"
+      "detail": "restored userdata and workflows into a new home: workflow start release-walkthrough registered and created a waiting run; restoring userdata only failed with 'No workflow named release-walkthrough is registered'; rehearsal copy with workflowsEnabled false, providers disabled, no secrets and a pending GitHub delivery retired stayed with 0 threads and no publication"
     },
     "operations": "docs/operations/06_release-operations.md"
   }

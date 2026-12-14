@@ -13148,6 +13148,30 @@
   "c437138069a08cb9": "Esta imagem é grande demais ou não tem dimensões utilizáveis. Tente salvá-la.",
   "4f4ef19ac038646d": "Não é possível copiar imagens neste navegador.",
   "d884ad0270324bcf": "Não foi possível converter a imagem para PNG.",
+  "e5f193a0d80a7e5c": "Esta decisão é respondida abrindo a thread.",
+  "3f31231fa6218c62": "A tela está bloqueada.",
+  "3aabcf1b09fc82de": "Você não tem permissão para responder esta decisão.",
+  "1d39721dec3ec263": "Esta decisão já foi fechada.",
+  "c7c67208932eeecb": "Esta decisão expirou.",
+  "7e63d5e9e741c3a0": "Esta opção exige um motivo.",
+  "59cf03893b8a2e8b": "Decisão necessária",
+  "642ee600463129a9": "Decisões no notch",
+  "e861546c2df47d46": "Reason",
+  "5e258cadc58568b4": "Why",
+  "3bb9d2fd4b001292": "Mostrar decisões",
+  "5842b46b42306304": "Decisões ocultas: tela bloqueada",
+  "16d86be8274969b7": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "8b84f392ef7cc8e1": "Esta opção exige um motivo.",
   "4c55f95d7bf70897": "Não foi possível ler as configurações",
   "a88b5d1676f9a308": "Ainda conectando",
   "a57764994115b134": "Não foi possível carregar suas configurações salvas.",
@@ -17855,6 +17879,21 @@
       "c": "Mais informações"
     }
   ],
+  "dc6158cf9fe0382e": "Painel do notch",
+  "a61dd7d9cea9c104": "Notificações do sistema",
+  "b4949a7024aeaef2": "Ambas",
+  "d5a4c33eb7212f5d": "5 minutos",
+  "33bb34f0c7261736": "15 minutos",
+  "40eb267f079ffd5e": "30 minutos",
+  "51bc0e376d49308f": "1 hora",
+  "2d48e20fc158d905": "4 horas",
+  "8b063a1aaa4d9386": [["minutes"], " minutos"],
+  "663365039d82e30b": "Mostra as perguntas esperando por você sob o notch e permite respondê-las sem abrir a thread.",
+  "767b27cda34b947e": "Decisões no notch precisam do app de desktop em um Mac.",
+  "6cb30dc317b6c66f": "Onde as decisões aparecem",
+  "e2a118676c9dd424": "Mantém o painel recolhido até você abri-lo e nunca reproduz som.",
+  "7410c38db7330eac": "Manter decisões em silêncio",
+  "04a8620022c6d2d4": "Ocultar após",
   "b98758fde5f1896b": "Alertas do sistema quando uma thread termina, falha ou precisa de uma resposta ou aprovação. Vale para este dispositivo enquanto o T3 Code está aberto.",
   "8f3543ce0f2efc8f": "As notificações exigem um navegador compatível via HTTPS ou o app desktop. A opção só som continua disponível.",
   "ef17f1556922239b": "As notificações não estão disponíveis neste navegador. A opção só som continua disponível.",
@@ -21252,6 +21291,10 @@
   "6481013eafb34fdb": "pull request inatividade conclusão automática merge fechar barra lateral",
   "f1c5283ef348ebb4": "thread tempo limite atividade barra lateral",
   "06fc34ffaa476b64": "notificação som alerta conclusão resposta aprovação desktop",
+  "ff99226c1330d224": "macos notch resposta pergunta decisão barra de menus",
+  "9ef71689ed3e29bf": "notch notificação superfície",
+  "a7415fb1cc62b8db": "notch silêncio silencioso recolhido",
+  "d9565a9fe995efd3": "notch expiração tempo minutos",
   "e53926e46882fb86": "notificação aviso pop-up conclusão resposta aprovação falha",
   "5ac8ffe5a0115823": "idioma localidade tradução inglês english deutsch alemão español espanhol français francês português portuguese brasil brasileiro chinês 中文 japonês 日本語 coreano 한국어 russo русский sueco swedish svenska sprache idioma langue 语言 言語 언어 язык",
   "c07429ef849c64c3": "horário relógio localidade sistema navegador so 12 horas 24 horas",
@@ -22399,6 +22442,7 @@
   "4ac409f8bf70ce6e": "Outras",
   "2347a5614dd11baf": "Approval",
   "99d1652dc32c0403": "Question",
+  "e0ecf1688819b2c0": "No longer waiting",
   "7d6347e616f3d1dd": "Não foi possível carregar as execuções de workflow",
   "e9afc8b777d5ad22": "Esta execução não está aqui",
   "cfb5a6c51e948b3f": "Este link não diz de qual execução isto vem.",
@@ -22422,7 +22466,6 @@
   "9df234c85ea4dd13": "Execuções",
   "cf89c8609f7d9be1": "Perguntas",
   "ddb4eff81475fcdd": "Fechada em outro lugar",
-  "e0ecf1688819b2c0": "No longer waiting",
   "53df0600313b6fc3": [
     [
       "count",
@@ -22504,6 +22547,7 @@
   "3b0f1659172107e4": "Todos os tipos",
   "33f61ceb98a7f91d": "Mais antigos primeiro",
   "fafb84c35e1cd95d": "Mais recentes primeiro",
+  "92b3fd4692be3196": "Esta pergunta foi fechada em outro lugar, então nada aqui pode respondê-la. Pressione J para ir à próxima.",
   "5609160185fd6322": [
     "perguntou",
     " ",
@@ -22513,7 +22557,6 @@
     }
   ],
   "c98009be9a273b31": "Abrir execução",
-  "92b3fd4692be3196": "Esta pergunta foi fechada em outro lugar, então nada aqui pode respondê-la. Pressione J para ir à próxima.",
   "4533c2667c3e567d": [
     "Resposta: ",
     {

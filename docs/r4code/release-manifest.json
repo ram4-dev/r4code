@@ -66,7 +66,7 @@
     },
     "backupRestore": {
       "status": "drilled locally",
-      "detail": "restored userdata and workflows into a new home: workflow start release-walkthrough registered and created a waiting run; restoring userdata only failed with 'No workflow named release-walkthrough is registered'; rehearsal copy with workflowsEnabled false, providers disabled, no secrets, recipes stripped of read/publish/issue permissions and pending deliveries retired stayed with 0 threads and no publication; a queued GitHub version with createIssue true and a failed dispatch row stayed failed / rehearsal copy: not published (control without that step moved it to publishing with an issue effect), started with isolated HOME and GH_CONFIG_DIR"
+      "detail": "restored userdata and workflows into a new home: workflow start release-walkthrough registered and created a waiting run; restoring userdata only failed with 'No workflow named release-walkthrough is registered'; rehearsal copy neutralised with workflowsEnabled false, providers disabled, recipes stripped of read/publish/issue permissions, scheduled tasks disabled, queued/running/publishing GitHub versions and pending webhook rows retired, pending_settle_scripts cleared, checkpoint.capture outbox effects removed, worktree cleanup and auto-settlement off, project scripts emptied, and isolated HOME/GH_CONFIG_DIR; stayed with 0 threads, no publication, no settle script marker in the production worktree, production worktrees intact after the cleanup sweep, and 0 pending settle/checkpoint rows"
     },
     "operations": "docs/operations/06_release-operations.md"
   }

@@ -64,18 +64,27 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   cp -a "$SRC/workflows" "$REH/workflows" 2>/dev/null || true
   ```
 
-  Then disable what the copy could do. In `$REH/userdata/settings.json` set `"workflowsEnabled": false`
-  and set `"enabled": false` on every entry of `providerInstances` (keep its other fields). In the copy's
-  database, disable every scheduled task, remove the GitHub recipe permissions and retire everything
-  that startup could still dispatch or publish. `scheduled_task_webhook_pending` holds deliveries that
-  are waiting, dispatching, running or failed before their recipe effect was recorded, and
-  `scheduled_task_github_versions` holds the recipe state, including `queued` rows that a dispatch
-  failure or startup would otherwise move to `publishing`:
+  Then neutralise what the copy could do on startup, in its settings and database. A copy of
+  production keeps absolute `worktreePath` values that point at the production checkout, so removing
+  remote credentials is not enough: the copy must not run settle scripts, worktree cleanup,
+  auto-settlement, checkpoint captures, scheduled tasks, workflows or providers. In
+  `$REH/userdata/settings.json` this turns off workflows and every provider instance, sets
+  `worktreeCleanup` to `{ "mode": "off" }` at the top level and in every project override, clears the
+  `storageCleanup` worktree retention rules, sets `sidebarAutoSettleOnMerge: false` and
+  `sidebarAutoSettleAfterDays: null` at both levels, and empties the project scripts
+  (`defaultProjectScripts: []` at both levels, `projectSettingsFolded: true`). In the copy's database
+  it disables scheduled tasks, removes the GitHub recipe permissions, retires GitHub versions in
+  `queued`, `running` or `publishing`, clears `scheduled_task_webhook_pending` and
+  `pending_settle_scripts` (a settle script queued before the stop would otherwise run in a production
+  worktree), deletes `checkpoint.capture` effects from `orchestration_v2_effect_outbox` (they would
+  write git refs in a production worktree), and empties each project's stored `scripts_json`:
 
   ```sh
   REH="$REH" node - <<'JS'
+  const fs = require("node:fs");
   const { DatabaseSync } = require("node:sqlite");
   const db = new DatabaseSync(`${process.env.REH}/userdata/statev2.sqlite`);
+  const projectIds = db.prepare("SELECT project_id FROM projection_projects").all();
   db.exec(`
     UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL;
     UPDATE scheduled_tasks
@@ -90,15 +99,56 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
       SET state = 'failed', error = 'rehearsal copy: not published'
       WHERE state IN ('queued', 'running', 'publishing');
     DELETE FROM scheduled_task_webhook_pending;
+    DELETE FROM pending_settle_scripts;
+    DELETE FROM orchestration_v2_effect_outbox WHERE effect_type = 'checkpoint.capture';
+    UPDATE projection_projects SET scripts_json = '[]';
   `);
   db.close();
+  const settingsPath = `${process.env.REH}/userdata/settings.json`;
+  const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+  settings.workflowsEnabled = false;
+  for (const instance of Object.values(settings.providerInstances ?? {})) {
+    instance.enabled = false;
+  }
+  settings.worktreeCleanup = { mode: "off" };
+  settings.storageCleanup = {
+    worktreeKeepWhen: "uncommitted-changes",
+    worktreeAfterDays: null,
+    worktreeSettledAfterDays: null,
+    worktreeOnMerge: false,
+    worktreeOnDelete: false,
+    worktreeUnchanged: false,
+    browserArtifactsAfterDays: null,
+    logsAfterDays: null,
+  };
+  settings.sidebarAutoSettleOnMerge = false;
+  settings.sidebarAutoSettleAfterDays = null;
+  settings.projectSettingsFolded = true;
+  settings.defaultProjectScripts = [];
+  settings.projectScriptOverrides = {};
+  settings.projectSettingsOverrides ??= {};
+  const projects = new Set([
+    ...projectIds.map((row) => row.project_id),
+    ...Object.keys(settings.projectSettingsOverrides),
+  ]);
+  for (const projectId of projects) {
+    const entry = (settings.projectSettingsOverrides[projectId] ??= {});
+    entry.worktreeCleanup = { mode: "off" };
+    entry.sidebarAutoSettleOnMerge = false;
+    entry.sidebarAutoSettleAfterDays = null;
+    entry.defaultProjectScripts = [];
+  }
+  fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
   JS
   ```
 
   With this step a recipe that had `createIssue: true` on a `queued` version, or a delivery row left
   `dispatching` or `failed` in `scheduled_task_webhook_pending`, stays `failed` with `rehearsal copy:
-  not published`: no run starts and nothing is sent to GitHub. Stopping the server and retrying is safe,
-  because the SQL above can be run again before the next start.
+  not published`: no run starts and nothing is sent to GitHub. A settle script queued before the stop
+  does not run in production, worktree cleanup has no retention rule to apply, auto-settlement cannot
+  settle or clean up production threads, pending checkpoint captures do not touch production git refs,
+  and no workflow or provider turn starts. Stopping the server and retrying is safe, because the
+  settings and SQL above can be run again before the next start.
 
   Start the copy with a scratch `HOME` and `GH_CONFIG_DIR`, and with tokens removed from its
   environment: `env -u GITHUB_TOKEN -u GH_TOKEN` alone is not enough, because `gh` keeps its login in the
@@ -107,7 +157,7 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
 
   ```sh
   REH_HOME=$(mktemp -d /var/tmp/r4code-rehearsal-home.XXXXXX)
-  env -u GITHUB_TOKEN -u GH_TOKEN -u GH_ENTERPRISE_TOKEN \
+  env -u GITHUB_TOKEN -u GH_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN -u GH_HOST \
     HOME="$REH_HOME" GH_CONFIG_DIR="$REH_HOME/.config/gh" \
     R4CODE_HOME="$REH" r4code serve --base-dir "$REH" --port 4999 --no-browser
   ```

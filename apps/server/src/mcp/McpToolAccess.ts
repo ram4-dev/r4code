@@ -215,7 +215,7 @@ export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A
 export const actsAsCaller = <P, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
   options?: {
-    /** Whether this tool writes member words to a thread or the board. */
+    /** False only for a caller tool that creates no work and writes no member words. */
     readonly writesThreads?: boolean;
   },
 ) =>
@@ -228,9 +228,9 @@ export const actsAsCaller = <P, A, E, R>(
         ),
       undefined,
     ),
-    options?.writesThreads === true
-      ? { kind: "write", stampsWrites: true }
-      : { kind: "read", stampsWrites: false },
+    options?.writesThreads === false
+      ? { kind: "read", stampsWrites: false }
+      : { kind: "write", stampsWrites: true },
   );
 
 /**
@@ -638,6 +638,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
               const provenance = yield* McpWriteProvenance.writeProvenanceOf(scope);
               return yield* invoke().pipe(
                 Effect.provideService(McpWriteProvenance.McpWriteProvenance, provenance),
+                Effect.provideService(McpWriteProvenance.McpWriteDispatch, provenance),
               );
             })
           : invoke();

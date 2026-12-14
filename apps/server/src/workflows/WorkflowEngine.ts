@@ -31,6 +31,7 @@ import * as Stream from "effect/Stream";
 import { DurableDeferred, WorkflowEngine } from "effect/workflow";
 import {
   DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
+  isUnattributableMemberId,
   type PullRequestListCursors,
   type WorkflowRunProgress,
   type WorkflowRunsUpdate,
@@ -83,6 +84,9 @@ import {
   Workflows,
 } from "./Workflows.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
+import * as WorkflowRunProvenance from "./WorkflowRunProvenance.ts";
+import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
+import * as McpWriteProvenance from "../mcp/McpWriteProvenanceContext.ts";
 import { routineSpan, withoutRoutineSpans } from "@t3tools/shared/observability";
 
 const SWEEP_EVERY = Duration.seconds(15);
@@ -130,6 +134,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   registered: ReadonlyArray<readonly [WorkflowDefinition, EngineWorkflow]>,
 ) {
   const store = yield* WorkflowStore.WorkflowStore;
+  const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
   const keyValues = yield* KeyValues;
   const link = yield* EngineLink;
   const trackers = Option.getOrElse(yield* Effect.serviceOption(WorkflowForge), () => unavailable);
@@ -345,6 +350,40 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           problem: `The run of ${name} under this key was skipped and has since been deleted, so it is not started again. Give the start a key of its own.`,
         });
       }
+      let requestedByMemberId: string | null = null;
+      if (earlier === undefined) {
+        if (options.parent !== undefined) {
+          requestedByMemberId = Option.isNone(sql)
+            ? null
+            : yield* WorkflowRunProvenance.workflowRunMemberId(sql.value, options.parent.runId);
+        } else {
+          const dispatched = yield* McpWriteProvenance.McpWriteDispatch;
+          requestedByMemberId =
+            dispatched === undefined ? null : (Option.getOrUndefined(dispatched) ?? null);
+        }
+        if (requestedByMemberId !== null) {
+          if (isUnattributableMemberId(requestedByMemberId)) {
+            return yield* new WorkflowInputError({
+              problem:
+                "This workflow run cannot be attributed to a member or the owner, so it cannot start.",
+            });
+          }
+          const grants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
+          if (Option.isSome(grants)) {
+            const member = yield* grants.value.member(requestedByMemberId);
+            if (Option.isNone(member)) {
+              return yield* new WorkflowInputError({
+                problem: "The member this workflow runs for no longer exists.",
+              });
+            }
+          }
+          if (Option.isNone(sql)) {
+            return yield* new WorkflowInputError({
+              problem: "The server cannot record who this workflow run acts for.",
+            });
+          }
+        }
+      }
       const payloadCodec = Schema.toCodecJson(definition.payload);
       const encode = Schema.encodeUnknownEffect(payloadCodec);
       const encoded = yield* encode(input).pipe(
@@ -371,6 +410,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // The key is unique, so the row holding it is the run, even one another version started.
       const holder = yield* store.runByKey(name, options.idempotencyKey);
       if (holder !== undefined && holder.run_id !== runId) return yield* other(holder);
+      if (earlier === undefined && requestedByMemberId !== null && Option.isSome(sql)) {
+        yield* WorkflowRunProvenance.setWorkflowRunMemberId(sql.value, runId, requestedByMemberId);
+      }
       if (earlier === undefined && options.subject !== undefined) {
         yield* subjectSet(store, runId, options.subject);
       }

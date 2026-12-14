@@ -2,7 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { ProjectId } from "@t3tools/contracts";
+import { ProjectId, UNATTRIBUTABLE_MEMBER_ID } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -52,6 +52,7 @@ import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_Wo
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
 import WorkflowAnswerReceiptsMigration from "../persistence/Migrations/135_WorkflowAnswerReceipts.ts";
+import WorkflowRunProvenanceMigration from "../persistence/Migrations/137_WorkflowRunProvenance.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import {
   Issue,
@@ -64,6 +65,7 @@ import {
 } from "./WorkflowForge.ts";
 import { issueReference, noteReference } from "./runReferences.ts";
 import { agent, ask, settleTurn } from "./workflowAgent.ts";
+import * as McpWriteProvenance from "../mcp/McpWriteProvenanceContext.ts";
 import * as Workflows from "./Workflows.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import type { WorkflowRun, WorkflowRunStatus } from "./WorkflowStore.ts";
@@ -1085,6 +1087,7 @@ const harness = Effect.fnUntraced(function* (
       Effect.andThen(WorkflowRunTagIndexMigration),
       Effect.andThen(WorkflowRunResultPreviewsMigration),
       Effect.andThen(WorkflowAnswerReceiptsMigration),
+      Effect.andThen(WorkflowRunProvenanceMigration),
     ),
     database,
   );
@@ -4280,4 +4283,54 @@ it.effect("one run moving sends a watcher an update about that run, not the whol
       }).pipe(Effect.scoped),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "a member-started workflow run records its member and rejects an unattributable start",
+  () =>
+    Effect.gen(function* () {
+      const { boot, database } = yield* harness();
+      const runId = yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* workflows
+            .start("flaky", { id: "member" }, { idempotencyKey: "member" })
+            .pipe(
+              Effect.provideService(McpWriteProvenance.McpWriteDispatch, Option.some("member:bea")),
+            );
+          yield* workflows.waitFor(runId, status("completed"));
+
+          const refused = yield* workflows
+            .start("flaky", { id: "marker" }, { idempotencyKey: "marker" })
+            .pipe(
+              Effect.provideService(
+                McpWriteProvenance.McpWriteDispatch,
+                Option.some(UNATTRIBUTABLE_MEMBER_ID),
+              ),
+              Effect.flip,
+            );
+          assert.equal(refused._tag, "WorkflowInputError");
+          return runId;
+        }),
+      );
+      const rows = yield* Effect.flatMap(
+        SqlClient.SqlClient,
+        (sql) =>
+          sql<{ readonly requested_by_member_id: string | null }>`
+        SELECT requested_by_member_id FROM workflow_runs WHERE run_id = ${runId}
+      `,
+      ).pipe(Effect.provide(database));
+      assert.deepEqual(
+        rows.map((row) => row.requested_by_member_id),
+        ["member:bea"],
+      );
+      const markerRows = yield* Effect.flatMap(
+        SqlClient.SqlClient,
+        (sql) =>
+          sql<{ readonly run_id: string }>`
+        SELECT run_id FROM workflow_runs WHERE workflow = 'flaky' AND idempotency_key = 'marker'
+      `,
+      ).pipe(Effect.provide(database));
+      assert.lengthOf(markerRows, 0);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

@@ -1,6 +1,7 @@
 // Agent steps as threads: a step's turn is an ordinary thread turn that was asked for a result.
 import {
   CommandId,
+  isUnattributableMemberId,
   MessageId,
   type ModelSelection,
   ProjectId,
@@ -32,6 +33,9 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as WorkflowRunProvenance from "./WorkflowRunProvenance.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import {
   isProjectPath,
@@ -74,6 +78,8 @@ const make = Effect.gen(function* () {
   const linked = yield* WorkflowAgentLinks.make;
   const forge = yield* WorkflowForge;
   const threadIssues = yield* ThreadIssueService.ThreadIssueService;
+  const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const memberGrants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
   const scope = yield* Effect.scope;
   // The step records its turn only once `start` returns, so a slow or down tracker must not
   // hold that up or cost the step its agent.
@@ -168,10 +174,42 @@ const make = Effect.gen(function* () {
     return found.value.id;
   });
 
+  const workflowMemberId = (runId: string) =>
+    Option.isNone(sql)
+      ? Effect.succeed(null)
+      : WorkflowRunProvenance.workflowRunMemberId(sql.value, runId);
+  const assertMemberMayRun = (memberId: string | null, projectId: ProjectId) =>
+    memberId === null
+      ? Effect.void
+      : isUnattributableMemberId(memberId)
+        ? Effect.fail(
+            new WorkflowAgentError({
+              reason: "This workflow run's member could not be identified, so its step cannot run.",
+            }),
+          )
+        : ProjectMemberGrants.memberMayRunProject(memberGrants, memberId, projectId).pipe(
+            Effect.flatMap((allowed) =>
+              allowed
+                ? Effect.void
+                : Effect.fail(
+                    new WorkflowAgentError({
+                      reason:
+                        "The member this workflow runs for no longer has access to this project.",
+                    }),
+                  ),
+            ),
+          );
+
   const agents = WorkflowAgents.of({
     start: Effect.fn("WorkflowAgentThreads.start")(function* (input) {
       const id = yield* idOf(input.key);
+      const memberId = yield* workflowMemberId(input.origin.runId);
       const environment = elsewhere(input.environment);
+      if (memberId !== null && isUnattributableMemberId(memberId)) {
+        return yield* new WorkflowAgentError({
+          reason: "This workflow run's member could not be identified, so its step cannot run.",
+        });
+      }
       if (environment !== undefined) return yield* linked.start(input, environment, id, here);
       const commandId = CommandId.make(id);
       const messageId = MessageId.make(id);
@@ -189,6 +227,7 @@ const make = Effect.gen(function* () {
             reason: `Thread ${input.thread} no longer exists, so it cannot be continued.`,
           });
         }
+        yield* assertMemberMayRun(memberId, shell.projectId);
         const sent = yield* threads
           .sendToThread({
             projectId: shell.projectId,
@@ -199,6 +238,7 @@ const make = Effect.gen(function* () {
             attachments: [],
             mode: "queue",
             ...outputSchema,
+            ...(memberId === null ? {} : { requestedByMemberId: memberId }),
             createdBy: "system",
             creationSource: "server",
           })
@@ -213,6 +253,7 @@ const make = Effect.gen(function* () {
         });
       }
       const projectId = yield* projectIdOf(input.project);
+      yield* assertMemberMayRun(memberId, projectId);
       const defaults = yield* projectDefaults(projectId);
       const modelSelection: ModelSelection | undefined =
         input.model === undefined
@@ -245,7 +286,13 @@ const make = Effect.gen(function* () {
           runtimeMode: input.launch?.runtimeMode ?? defaults.defaultRuntimeMode,
           interactionMode: input.launch?.interactionMode ?? "default",
           workspaceStrategy: input.launch?.workspace ?? { type: "root" },
-          initialMessage: { messageId, text: input.prompt, attachments: [], ...outputSchema },
+          initialMessage: {
+            messageId,
+            text: input.prompt,
+            attachments: [],
+            ...(memberId === null ? {} : { requestedByMemberId: memberId }),
+            ...outputSchema,
+          },
           createdBy: "system",
           creationSource: "server",
           workflowRun: { environmentId: here, ...input.origin },

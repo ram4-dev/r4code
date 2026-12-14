@@ -236,7 +236,10 @@ it.effect("refuses a write declaration without provenance stamping at constructi
 
 const ProvenanceToolkit = Toolkit.make(
   Tool.make("provenance", {
-    success: Schema.Struct({ provenance: Schema.NullOr(Schema.String) }),
+    success: Schema.Struct({
+      provenance: Schema.NullOr(Schema.String),
+      dispatch: Schema.NullOr(Schema.String),
+    }),
     failure: OrchestratorMcpFailure,
     failureMode: "return" as const,
     dependencies: [
@@ -245,21 +248,29 @@ const ProvenanceToolkit = Toolkit.make(
     ],
   }),
 );
+const stampValue = (stamp: Option.Option<string> | undefined) =>
+  stamp === undefined
+    ? "absent"
+    : Option.match(stamp, { onNone: () => null, onSome: (value) => value });
 const layerProvenanceHandlers = McpToolAccess.toLayer(ProvenanceToolkit, {
   provenance: McpToolAccess.writes(() =>
     Effect.gen(function* () {
       const provenance = yield* McpWriteProvenance.McpWriteProvenance;
+      const dispatch = yield* McpWriteProvenance.McpWriteDispatch;
       return {
-        provenance: Option.match(provenance, {
-          onNone: () => null,
-          onSome: (value) => value,
-        }),
+        provenance: stampValue(provenance),
+        dispatch: stampValue(dispatch),
       };
     }),
   ),
 });
 const decodeProvenanceOutcome = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Struct({ provenance: Schema.NullOr(Schema.String) })),
+  Schema.fromJsonString(
+    Schema.Struct({
+      provenance: Schema.NullOr(Schema.String),
+      dispatch: Schema.NullOr(Schema.String),
+    }),
+  ),
 );
 const callProvenance = (
   scope: McpInvocationContext.McpInvocationScope,
@@ -273,9 +284,9 @@ const callProvenance = (
         Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
         Effect.provideService(McpSchema.McpServerClient, mcpClient),
       );
-    return (yield* decodeProvenanceOutcome(
+    return yield* decodeProvenanceOutcome(
       content.map((part) => (part.type === "text" ? part.text : "")).join(""),
-    )).provenance;
+    );
   }).pipe(
     Effect.provide(
       McpHttpServer.toolkitRegistration(ProvenanceToolkit, layerProvenanceHandlers).pipe(
@@ -395,7 +406,7 @@ it.effect("stamps the calling run's provenance into a write at dispatch", () =>
         runs: [{ id: memberRunId, requestedByMemberId: "member:ana" }],
       }),
     );
-    expect(member).toBe("member:ana");
+    expect(member).toEqual({ provenance: "member:ana", dispatch: "member:ana" });
     const owner = yield* callProvenance(
       threadCaller(provenanceThreadId),
       provenanceThreads({
@@ -403,7 +414,21 @@ it.effect("stamps the calling run's provenance into a write at dispatch", () =>
         runs: [{ id: ownerRunId }],
       }),
     );
-    expect(owner).toBeNull();
+    expect(owner).toEqual({ provenance: null, dispatch: null });
+  }),
+);
+
+it.effect("actsAsCaller is a stamped write by default and read tools opt out explicitly", () =>
+  Effect.sync(() => {
+    expect(McpToolAccess.__testing.declarationMetadata(probeHandlers.acts_as_caller)).toEqual({
+      kind: "write",
+      stampsWrites: true,
+    });
+    const readOnly = McpToolAccess.actsAsCaller(() => ran, { writesThreads: false });
+    expect(McpToolAccess.__testing.declarationMetadata(readOnly)).toEqual({
+      kind: "read",
+      stampsWrites: false,
+    });
   }),
 );
 
@@ -447,6 +472,20 @@ it.effect("every registered write tool carries provenance stamping", () =>
       }
     }
     expect(entries.some((entry) => entry.kind === "write")).toBe(true);
+    const byTool = new Map(entries.map((entry) => [entry.tool, entry]));
+    for (const tool of [
+      "schedule_task",
+      "run_scheduled_task_now",
+      "t3_workflow",
+      "create_threads",
+      "delegate_task",
+      "t3_thread_send",
+    ]) {
+      expect(byTool.get(tool), tool).toMatchObject({ kind: "write", stampsWrites: true });
+    }
+    for (const tool of ["task_status", "send_to_user", "t3_submit_output"]) {
+      expect(byTool.get(tool), tool).toMatchObject({ kind: "read", stampsWrites: false });
+    }
   }),
 );
 

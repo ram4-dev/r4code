@@ -11,6 +11,7 @@ import {
   type ScheduledTaskUpsertInput,
   SecretRef,
   ThreadId,
+  UNATTRIBUTABLE_MEMBER_ID,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -33,6 +34,8 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
+import * as McpWriteProvenance from "../mcp/McpWriteProvenanceContext.ts";
 
 const isScheduledTaskError = Schema.is(ScheduledTaskError);
 
@@ -1021,4 +1024,107 @@ it.effect("checks a task's destination thread only when the destination changes"
       assert.equal((yield* save(destination)).task.threadId, destination);
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "a member's scheduled task runs as that member and stops once their access is revoked",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:member-schedule");
+      const launched = yield* Ref.make<ReadonlyArray<string | undefined>>([]);
+      const layer = ScheduledTaskService.layer.pipe(
+        Layer.provideMerge(ProjectMemberGrants.layerGrants),
+        Layer.provide(
+          Layer.mergeAll(
+            ManagedPolicy.layerTest(),
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+              launch: (input) =>
+                Ref.update(launched, (all) => [
+                  ...all,
+                  input.initialMessage?.requestedByMemberId,
+                ]).pipe(
+                  Effect.as({
+                    threadId: ThreadId.make("thread:member-schedule"),
+                    resumed: false,
+                  } as never),
+                ),
+            }),
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadShell: () => Effect.succeed(null),
+            }),
+            Layer.mock(SecretRequests.SecretRequests)({}),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              isScratchProject: () => Effect.succeed(false),
+            }),
+            NodeCrypto.layer,
+            Layer.mock(Scheduler.Scheduler)({ register: () => Effect.void }),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const grants = yield* ProjectMemberGrants.ProjectMemberGrants;
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        yield* grants.write("bea", {
+          name: "Bea",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          roles: new Map([[projectId, "editor"]]),
+        });
+        const { task } = yield* service
+          .upsert({
+            title: "Bea's recurring relay",
+            prompt: "Relay it.",
+            enabled: true,
+            schedule: { type: "interval", everyMs: 60_000 },
+            projectId,
+            threadMode: "new_thread",
+            workspaceStrategy: { type: "root" },
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            createdBy: "agent",
+            creationSource: "mcp",
+          })
+          .pipe(Effect.provideService(McpWriteProvenance.McpWriteDispatch, Option.some("bea")));
+        assert.equal(task.requestedByMemberId, "bea");
+
+        const first = yield* service.runNow({ id: task.id });
+        assert.isFalse(first.dispatchFailed);
+        assert.deepEqual(yield* Ref.get(launched), ["bea"]);
+
+        yield* grants.write("bea", {
+          name: "Bea",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          roles: new Map([[projectId, "viewer"]]),
+        });
+        const revoked = yield* service.runNow({ id: task.id });
+        assert.isTrue(revoked.dispatchFailed);
+        assert.equal(revoked.task.lastRunStatus, "failed");
+        assert.include(revoked.task.lastRunError ?? "", "no longer run");
+        assert.deepEqual(yield* Ref.get(launched), ["bea"]);
+
+        const { task: ownerTask } = yield* service.upsert({
+          title: "Owner task",
+          prompt: "Run it.",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId,
+          threadMode: "new_thread",
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        const unattributable = yield* service
+          .runNow({ id: ownerTask.id })
+          .pipe(
+            Effect.provideService(
+              McpWriteProvenance.McpWriteDispatch,
+              Option.some(UNATTRIBUTABLE_MEMBER_ID),
+            ),
+          );
+        assert.isTrue(unattributable.dispatchFailed);
+        assert.deepEqual(yield* Ref.get(launched), ["bea"]);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

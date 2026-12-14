@@ -72,6 +72,7 @@ import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import * as McpWriteProvenance from "../mcp/McpWriteProvenanceContext.ts";
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
 const BRANCH_NAME_TIMEOUT = "20 seconds";
@@ -1588,6 +1589,10 @@ const make = Effect.gen(function* () {
         );
         const initialWorktreePath =
           workspaceStrategy.type === "existing_worktree" ? workspaceStrategy.worktreePath : null;
+        const requestedByMemberId = yield* McpWriteProvenance.requestedByMemberIdForWrite(
+          input.creationSource,
+          input.initialMessage?.requestedByMemberId,
+        );
         const initialMessage =
           input.initialMessage === undefined
             ? undefined
@@ -1604,9 +1609,7 @@ const make = Effect.gen(function* () {
                 ...(input.initialMessage.senderThreadId === undefined
                   ? {}
                   : { senderThreadId: input.initialMessage.senderThreadId }),
-                ...(input.initialMessage.requestedByMemberId === undefined
-                  ? {}
-                  : { requestedByMemberId: input.initialMessage.requestedByMemberId }),
+                ...(requestedByMemberId === undefined ? {} : { requestedByMemberId }),
                 attachments: input.initialMessage.attachments,
                 ...(input.initialMessage.context ? { context: input.initialMessage.context } : {}),
                 ...(input.initialMessage.outputSchema === undefined

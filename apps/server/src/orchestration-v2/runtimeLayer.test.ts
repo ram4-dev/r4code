@@ -50,6 +50,7 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
+  UNATTRIBUTABLE_MEMBER_ID,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
@@ -11232,6 +11233,125 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent replies", (it) => 
           ),
         ),
       );
+    }),
+  );
+});
+
+const layerWorkflowAgentProvenance = Layer.mergeAll(
+  layerSharedApplicationDataPlaneTest,
+  ProjectMemberGrants.layerGrants,
+).pipe(
+  Layer.provide(ProjectMemberGrants.layerGrants),
+  Layer.provide(SqlitePersistence.layerMemory),
+);
+
+it.layer(layerWorkflowAgentProvenance)("workflow agent provenance", (it) => {
+  it.effect("runs a member's step as that member and stops once their access is revoked", () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const grants = yield* ProjectMemberGrants.ProjectMemberGrants;
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("workflow-member-project");
+      const threadId = ThreadId.make("workflow-member-thread");
+      const runId = "run:workflow-member";
+      yield* projects.create({
+        commandId: CommandId.make(`${projectId}:create`),
+        projectId,
+        title: "Workflow member",
+        workspaceRoot: "/tmp/workflow-member",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}:create`),
+        threadId,
+        projectId,
+        title: "Workflow member",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const createdAt = "2026-01-01T00:00:00.000Z";
+      yield* grants.write("ana", {
+        name: "Ana",
+        createdAt,
+        roles: new Map([[projectId, "editor"]]),
+      });
+      const at = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`INSERT INTO workflow_runs
+        (run_id, workflow, version, engine_tag, idempotency_key, title, status, started_at, updated_at, requested_by_member_id)
+        VALUES (${runId}, 'triage', 1, 'test', ${runId}, 'Member step', 'running', ${at}, ${at}, 'ana')`;
+      const startStep = (key: string) =>
+        Effect.gen(function* () {
+          const agents = yield* WorkflowAgents;
+          return yield* agents.start({
+            key,
+            origin: { runId, workflow: "triage", step: "fix" },
+            title: "triage: fix",
+            prompt: "Continue it.",
+            outputSchema: undefined,
+            model: undefined,
+            project: undefined,
+            environment: undefined,
+            thread: threadId,
+          });
+        }).pipe(Effect.provide(layerWorkflowAgentThreads));
+
+      const started = yield* startStep(`${runId}/0`);
+      assert.equal(started.threadId, threadId);
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(projection.messages.at(-1)?.requestedByMemberId, "ana");
+      assert.equal(projection.runs.at(-1)?.requestedByMemberId, "ana");
+      const messageCount = projection.messages.length;
+
+      yield* grants.write("ana", {
+        name: "Ana",
+        createdAt,
+        roles: new Map([[projectId, "viewer"]]),
+      });
+      const refused = yield* startStep(`${runId}/1`).pipe(Effect.flip);
+      assert.equal(refused._tag, "WorkflowAgentError");
+      assert.include(refused.reason, "no longer has access");
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(after.messages.length, messageCount);
+    }),
+  );
+
+  it.effect("refuses to start an agent step for an unattributable workflow run", () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("workflow-marker-project");
+      const runId = "run:workflow-marker";
+      yield* projects.create({
+        commandId: CommandId.make(`${projectId}:create`),
+        projectId,
+        title: "Workflow marker",
+        workspaceRoot: "/tmp/workflow-marker",
+      });
+      const at = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`INSERT INTO workflow_runs
+        (run_id, workflow, version, engine_tag, idempotency_key, title, status, started_at, updated_at, requested_by_member_id)
+        VALUES (${runId}, 'triage', 1, 'test', ${runId}, 'Marker step', 'running', ${at}, ${at}, ${UNATTRIBUTABLE_MEMBER_ID})`;
+      const refused = yield* Effect.gen(function* () {
+        const agents = yield* WorkflowAgents;
+        return yield* agents.start({
+          key: `${runId}/0`,
+          origin: { runId, workflow: "triage", step: "fix" },
+          title: "triage: fix",
+          prompt: "Fix it.",
+          outputSchema: undefined,
+          model: undefined,
+          project: projectId,
+          environment: undefined,
+          thread: undefined,
+        });
+      }).pipe(Effect.provide(layerWorkflowAgentThreads), Effect.flip);
+      assert.equal(refused._tag, "WorkflowAgentError");
     }),
   );
 });

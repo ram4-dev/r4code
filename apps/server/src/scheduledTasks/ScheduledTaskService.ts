@@ -25,6 +25,7 @@ import {
   type ScheduledTaskSetEnabledInput,
   type ScheduledTaskThreadMode,
   type ScheduledTaskUpsertInput,
+  isUnattributableMemberId,
   managedPolicyDeniedMessage,
   scheduledTaskThreadMode,
   managedRuntimeModeDenial,
@@ -52,6 +53,8 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
+import * as McpWriteProvenance from "../mcp/McpWriteProvenanceContext.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -272,6 +275,7 @@ interface ScheduledTaskRow {
   readonly webhook_token: string | null;
   readonly webhook_secret: string | null;
   readonly github_json: string | null;
+  readonly requested_by_member_id: string | null;
 }
 
 interface WebhookDeliveryRow {
@@ -471,6 +475,9 @@ const decodeRow = Effect.fnUntraced(
       interactionMode: stored?.interactionMode ?? row.interaction_mode,
       createdBy: row.created_by,
       creationSource: row.creation_source,
+      ...(row.requested_by_member_id === null || row.requested_by_member_id === undefined
+        ? {}
+        : { requestedByMemberId: row.requested_by_member_id }),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       nextRunAt: row.next_run_at,
@@ -535,6 +542,7 @@ export const layer = Layer.effect(
     const random = yield* SecureRandom.SecureRandom;
     const digest = yield* Digest.Digest;
     const mac = yield* Mac.Mac;
+    const memberGrants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
     const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const serviceScope = yield* Effect.scope;
@@ -620,7 +628,8 @@ export const layer = Layer.effect(
         run_count,
         webhook_token,
         webhook_secret,
-        github_json
+        github_json,
+        requested_by_member_id
       FROM scheduled_tasks
       -- Not updated_at: toggles, runs and edits rewrite it, and clients render
       -- this order as-is, so rows would move under the pointer.
@@ -663,7 +672,8 @@ export const layer = Layer.effect(
         run_count,
         webhook_token,
         webhook_secret,
-        github_json
+        github_json,
+        requested_by_member_id
       FROM scheduled_tasks
       WHERE task_id = ${id}
     `.pipe(NodeSqliteClient.readOnly);
@@ -769,7 +779,8 @@ export const layer = Layer.effect(
           run_count,
           webhook_token,
           webhook_secret,
-          github_json
+          github_json,
+          requested_by_member_id
         )
         SELECT
           ${task.id},
@@ -803,7 +814,8 @@ export const layer = Layer.effect(
                   runtimeMode: task.runtimeMode,
                   interactionMode: task.interactionMode,
                 })
-          }
+          },
+          ${task.requestedByMemberId ?? null}
         WHERE ${requireExisting ? 0 : 1} = 1
            OR EXISTS (SELECT 1 FROM scheduled_tasks WHERE task_id = ${task.id})
         ON CONFLICT (task_id)
@@ -848,7 +860,8 @@ export const layer = Layer.effect(
             WHEN ${webhook.secretChanged ? 1 : 0} = 1 THEN excluded.webhook_secret
             ELSE scheduled_tasks.webhook_secret
           END,
-          github_json = excluded.github_json
+          github_json = excluded.github_json,
+          requested_by_member_id = excluded.requested_by_member_id
         WHERE ${refuseRecipe ? 1 : 0} = 0 OR scheduled_tasks.github_json IS NULL
         RETURNING task_id
       `.pipe(
@@ -1265,6 +1278,33 @@ export const layer = Layer.effect(
           return yield* new WebhookDeliverySkipped({ reason: recipeRun.skip });
         }
 
+        const dispatchedMember = yield* McpWriteProvenance.McpWriteDispatch;
+        const callerMember =
+          dispatchedMember === undefined ? undefined : Option.getOrUndefined(dispatchedMember);
+        const requestedByMemberId = active.requestedByMemberId ?? callerMember;
+        const mayRunStored =
+          active.requestedByMemberId === undefined
+            ? true
+            : yield* ProjectMemberGrants.memberMayRunProject(
+                memberGrants,
+                active.requestedByMemberId,
+                active.projectId,
+              );
+        const mayRunCaller =
+          dispatchedMember === undefined
+            ? true
+            : yield* ProjectMemberGrants.memberMayRunProject(
+                memberGrants,
+                callerMember,
+                active.projectId,
+              );
+        const accessRefusal =
+          mayRunStored && mayRunCaller
+            ? null
+            : requestedByMemberId !== undefined && isUnattributableMemberId(requestedByMemberId)
+              ? "This scheduled task cannot run because its member could not be identified."
+              : "The member this scheduled task runs for can no longer run it.";
+
         if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
         else
           yield* sql
@@ -1317,6 +1357,7 @@ export const layer = Layer.effect(
               attachments: [],
               mode: "queue",
               ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
+              ...(effectiveMember === undefined ? {} : { requestedByMemberId: effectiveMember }),
               createdBy: active.createdBy,
               creationSource: active.creationSource,
             })
@@ -1337,47 +1378,61 @@ export const layer = Layer.effect(
             );
 
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
+        const effectiveMember = requestedByMemberId;
         const result =
-          recipeRun?.readError != null
-            ? Exit.fail(taskError(recipeRun.readError, { taskId: active.id }))
-            : active.threadId === null
-              ? yield* Effect.exit(
-                  resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
-                    Effect.flatMap((workspaceStrategy) =>
-                      threadLaunch.launch({
-                        commandId,
-                        projectId: active.projectId,
-                        title: active.title,
-                        titleRenamed: true,
-                        modelSelection: active.modelSelection,
-                        // A fork's or a bot's author is not trusted with this repository: nothing
-                        // runs unless someone approves it, and nothing is edited. Unknown counts too.
-                        runtimeMode: untrustedHead ? "approval-required" : active.runtimeMode,
-                        interactionMode: untrustedHead ? "plan" : active.interactionMode,
-                        workspaceStrategy,
-                        initialMessage: {
-                          messageId,
-                          scheduledTaskId: active.id,
-                          text: prompt,
-                          attachments: [],
-                        },
-                        createdBy: active.createdBy,
-                        creationSource: active.creationSource,
-                      }),
+          accessRefusal !== null
+            ? Exit.fail(taskError(accessRefusal, { taskId: active.id }))
+            : recipeRun?.readError != null
+              ? Exit.fail(taskError(recipeRun.readError, { taskId: active.id }))
+              : active.threadId === null
+                ? yield* Effect.exit(
+                    resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
+                      Effect.provideService(
+                        McpWriteProvenance.McpWriteDispatch,
+                        Option.fromNullishOr(effectiveMember),
+                      ),
+                      Effect.flatMap((workspaceStrategy) =>
+                        threadLaunch.launch({
+                          commandId,
+                          projectId: active.projectId,
+                          title: active.title,
+                          titleRenamed: true,
+                          modelSelection: active.modelSelection,
+                          // A fork's or a bot's author is not trusted with this repository: nothing
+                          // runs unless someone approves it, and nothing is edited. Unknown counts too.
+                          runtimeMode: untrustedHead ? "approval-required" : active.runtimeMode,
+                          interactionMode: untrustedHead ? "plan" : active.interactionMode,
+                          workspaceStrategy,
+                          initialMessage: {
+                            messageId,
+                            scheduledTaskId: active.id,
+                            ...(effectiveMember === undefined
+                              ? {}
+                              : { requestedByMemberId: effectiveMember }),
+                            text: prompt,
+                            attachments: [],
+                          },
+                          createdBy: active.createdBy,
+                          creationSource: active.creationSource,
+                        }),
+                      ),
+                      Effect.map((launched) => launched.threadId),
+                      Effect.tap((threadId) =>
+                        threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
+                      ),
                     ),
-                    Effect.map((launched) => launched.threadId),
-                    Effect.tap((threadId) =>
-                      threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
+                  )
+                : yield* Effect.exit(
+                    // The stored selection only seeds fresh threads. A bound run
+                    // follows the thread's current provider, so it passes none.
+                    sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
+                      Effect.provideService(
+                        McpWriteProvenance.McpWriteDispatch,
+                        Option.fromNullishOr(effectiveMember),
+                      ),
+                      Effect.as(ThreadId.make(active.threadId)),
                     ),
-                  ),
-                )
-              : yield* Effect.exit(
-                  // The stored selection only seeds fresh threads. A bound run
-                  // follows the thread's current provider, so it passes none.
-                  sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
-                    Effect.as(ThreadId.make(active.threadId)),
-                  ),
-                );
+                  );
 
         const runSucceeded = result._tag === "Success";
         if (webhook !== undefined && runSucceeded) yield* Ref.set(webhook.dispatched, true);
@@ -1841,6 +1896,11 @@ export const layer = Layer.effect(
           );
         }
       }
+      const dispatchedMember = yield* McpWriteProvenance.McpWriteDispatch;
+      const requestedByMemberId =
+        dispatchedMember === undefined
+          ? existingTask?.requestedByMemberId
+          : Option.getOrUndefined(dispatchedMember);
       const keptThreadId =
         input.threadId ?? (input.unbindThread === true ? null : (existingTask?.threadId ?? null));
       // A bound thread belongs to its project, so moving the task leaves it for a new one.
@@ -1957,6 +2017,7 @@ export const layer = Layer.effect(
         interactionMode: input.interactionMode,
         createdBy: existingTask?.createdBy ?? input.createdBy ?? "user",
         creationSource: input.creationSource ?? "web",
+        ...(requestedByMemberId === undefined ? {} : { requestedByMemberId }),
         createdAt: existingTask?.createdAt ?? iso(now),
         updatedAt: iso(now),
         nextRunAt: scheduleUnchanged

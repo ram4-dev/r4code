@@ -7,6 +7,7 @@ import {
   MessageId,
   NodeId,
   type OrchestrationV2Command,
+  type OrchestrationV2ServerCommand,
   type OrchestrationV2Run,
   type OrchestrationV2ProviderThread,
   ProviderThreadId,
@@ -43,6 +44,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
+import * as McpWriteProvenance from "../mcp/McpWriteProvenanceContext.ts";
 import {
   ThreadWorktreeRestore,
   WorktreeRecreateError,
@@ -1178,5 +1180,94 @@ it.effect("Force stop refuses once a newer run has started, before killing anyth
     }).pipe(Effect.provide(layerTest));
     expect(error.reason).toBe("superseded");
     expect(killed).toBe(false);
+  }),
+);
+
+it.effect("stamps MCP dispatch provenance onto commands before dispatching", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:thread-management:stamp");
+    const threadId = ThreadId.make("thread:thread-management:stamp");
+    const instanceId = ProviderInstanceId.make("codex_work");
+    const commands: Array<OrchestrationV2ServerCommand> = [];
+    const layer = ThreadManagementService.layer.pipe(
+      Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+      Layer.provide(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          getThreadRecords: () =>
+            Effect.succeed({
+              thread: {
+                id: threadId,
+                projectId,
+                deletedAt: null,
+                modelSelection: { instanceId, model: "test" },
+              },
+            } as unknown as OrchestrationV2ThreadProjection),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              commands.push(command);
+              return { sequence: commands.length, storedEvents: [] } as never;
+            }),
+        }),
+      ),
+      Layer.provide(
+        ServerSettings.layerTest({
+          providerInstances: { [instanceId]: { driver: "codex", enabled: true } },
+        }),
+      ),
+      Layer.provideMerge(layerReceiptsTest),
+    );
+    yield* Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const dispatch = (
+        key: string,
+        options: { readonly creationSource: "mcp" | "web"; readonly requestedByMemberId?: string },
+      ) =>
+        threads.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`command:thread-management:stamp:${key}`),
+          threadId,
+          messageId: MessageId.make(`message:thread-management:stamp:${key}`),
+          text: "Relay.",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: options.creationSource,
+          ...(options.requestedByMemberId === undefined
+            ? {}
+            : { requestedByMemberId: options.requestedByMemberId }),
+        });
+      yield* dispatch("member", { creationSource: "mcp" }).pipe(
+        Effect.provideService(McpWriteProvenance.McpWriteDispatch, Option.some("member:bea")),
+      );
+      yield* dispatch("owner", { creationSource: "mcp", requestedByMemberId: "member:stale" }).pipe(
+        Effect.provideService(McpWriteProvenance.McpWriteDispatch, Option.none()),
+      );
+      yield* dispatch("override", {
+        creationSource: "mcp",
+        requestedByMemberId: "member:stale",
+      }).pipe(
+        Effect.provideService(McpWriteProvenance.McpWriteDispatch, Option.some("member:bea")),
+      );
+      yield* dispatch("web", { creationSource: "web", requestedByMemberId: "member:kept" }).pipe(
+        Effect.provideService(McpWriteProvenance.McpWriteDispatch, Option.some("member:bea")),
+      );
+    }).pipe(Effect.provide(layer));
+    const byMessage = new Map(
+      commands.map((command) =>
+        command.type === "message.dispatch"
+          ? [command.messageId, command.requestedByMemberId]
+          : ["", undefined],
+      ),
+    );
+    expect(byMessage.get(MessageId.make("message:thread-management:stamp:member"))).toBe(
+      "member:bea",
+    );
+    expect(byMessage.get(MessageId.make("message:thread-management:stamp:owner"))).toBeUndefined();
+    expect(byMessage.get(MessageId.make("message:thread-management:stamp:override"))).toBe(
+      "member:bea",
+    );
+    expect(byMessage.get(MessageId.make("message:thread-management:stamp:web"))).toBe(
+      "member:kept",
+    );
   }),
 );

@@ -1,20 +1,16 @@
 import { UNATTRIBUTABLE_MEMBER_ID } from "@t3tools/contracts";
-import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
-/**
- * The member an MCP write acts for: `None` is the owner, `Some(memberId)` is that member, and
- * `Some(UNATTRIBUTABLE_MEMBER_ID)` is a thread call whose run could not be read. A write that
- * never passed the dispatch edge defaults to unattributable, never to the owner.
- */
-export const McpWriteProvenance = Context.Reference<Option.Option<string>>(
-  "t3/mcp/McpWriteProvenance",
-  { defaultValue: () => Option.some(UNATTRIBUTABLE_MEMBER_ID) },
-);
+export {
+  McpWriteDispatch,
+  McpWriteProvenance,
+  requestedByMemberIdOf,
+  type McpWriteStamp,
+} from "./McpWriteProvenanceContext.ts";
 
 export const writeProvenanceOf = Effect.fn("McpWriteProvenance.forCaller")(function* (
   scope: McpInvocationContext.McpInvocationScope,
@@ -45,6 +41,3 @@ export const writeProvenanceOf = Effect.fn("McpWriteProvenance.forCaller")(funct
   if (run === null) return Option.some(UNATTRIBUTABLE_MEMBER_ID);
   return Option.fromNullishOr(run.requestedByMemberId);
 });
-
-export const requestedByMemberIdOf = (provenance: Option.Option<string>): string | undefined =>
-  Option.getOrUndefined(provenance);

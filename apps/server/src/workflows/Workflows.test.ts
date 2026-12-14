@@ -13,6 +13,7 @@ import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -34,6 +35,7 @@ import {
   tags,
   title,
   wait,
+  waitAs,
   within,
   workflow,
   type WorkflowDefinition,
@@ -851,6 +853,19 @@ const sorted = [
   ),
 ];
 
+/** A question whose codec refuses a value its JSON Schema lets through. */
+const counting = workflow(
+  "counting",
+  { version: 1, payload: Schema.Struct({}), returns: Schema.Number },
+  Effect.fn(function* () {
+    const answer = yield* waitAs("ask", "count", {
+      returns: Schema.Struct({ value: Schema.FiniteFromString }),
+      request: { title: "How many?", choices: ["many", "42"] },
+    });
+    return Option.match(answer, { onNone: () => -1, onSome: (it) => it.value });
+  }),
+);
+
 /** Says what it is about, once or more, then waits; or starts one about a thread and finds it. */
 const about = workflow(
   "about",
@@ -1094,6 +1109,7 @@ const harness = Effect.fnUntraced(function* (
     ...control,
     ...sorted,
     ...pooled,
+    counting,
     about,
     aboutFinder,
   ];
@@ -3413,6 +3429,54 @@ it.effect(
         }),
       );
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("an answer the codec refused does not keep its receipt when the wait reopens", () =>
+  Effect.gen(function* () {
+    const exposed = exposedStore();
+    const { boot } = yield* harness(exposed.layer);
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const store = yield* exposed.store;
+        const { runId } = yield* workflows.start("counting", {}, { idempotencyKey: "reopen" });
+        yield* workflows.waitFor(runId, status("waiting"));
+        const askedAt = (yield* workflows.questions).find((it) => it.runId === runId)!.askedAt;
+        const laptop = { label: "Laptop", sessionId: "session-laptop" };
+        const phone = { label: "Phone", sessionId: "session-phone" };
+        const rejected = { value: "many" };
+        const accepted = { value: "42" };
+        const waitReopened = Effect.scoped(
+          Effect.gen(function* () {
+            const changes = yield* PubSub.subscribe(store.changes);
+            while (true) {
+              if ((yield* store.waitAt({ runId, wait: "count" })) !== undefined) return;
+              yield* Effect.repeat(PubSub.take(changes), {
+                until: (changed) => changed === runId,
+              });
+            }
+          }),
+        );
+        yield* workflows.answer(runId, "count", rejected, laptop, askedAt);
+        yield* waitReopened;
+        const reopened = (yield* workflows.questions).find((it) => it.runId === runId);
+        assert.equal(reopened?.askedAt, askedAt);
+        // The same rejected answer sent again during the reopen claims the wait anew, and the
+        // codec refuses it again.
+        yield* workflows.answer(runId, "count", rejected, laptop, askedAt);
+        yield* waitReopened;
+        yield* workflows.answer(runId, "count", accepted, phone, askedAt);
+        const done = yield* workflows.waitFor(runId, status("completed"));
+        assert.equal(done.result, 42);
+        const refused = yield* workflows
+          .answer(runId, "count", rejected, laptop, askedAt)
+          .pipe(Effect.flip);
+        assert.equal(refused._tag, "WorkflowInputError");
+        assert.include(refused.message, "no longer open");
+        yield* workflows.answer(runId, "count", accepted, phone, askedAt);
+      }),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect(

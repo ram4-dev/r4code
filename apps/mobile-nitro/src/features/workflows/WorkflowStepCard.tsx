@@ -34,6 +34,7 @@ import { msg } from "gt-i18n";
 import type { ReactNode } from "react";
 import { Text, View } from "nitro-ui-renderer";
 
+import { workflowPauseReasonText } from "@t3tools/client-runtime/contract-labels";
 import { type MessageResolver, useMessages } from "../../i18n/messages.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { peerLinkEnvironment } from "../../state/peerLinks.ts";
@@ -283,7 +284,7 @@ export function BeatCard(props: {
       )}
       {beat.status === "failed" && beat.detail !== null ? (
         <Text fontSize={14} color={theme.danger}>
-          {beat.detail}
+          {workflowPauseReasonText(beat.detail, m) ?? beat.detail}
         </Text>
       ) : null}
       {answer === null ? <Facts facts={summary.facts} /> : null}

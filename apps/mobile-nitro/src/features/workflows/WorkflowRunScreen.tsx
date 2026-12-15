@@ -13,6 +13,7 @@ import {
   type WorkflowRunNode,
   withWorkflowRun,
 } from "@t3tools/client-runtime/workflows";
+import { workflowPauseReasonText } from "@t3tools/client-runtime/contract-labels";
 import type { EnvironmentId, WorkflowQuestion } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
@@ -285,7 +286,7 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
         {m(msg({ context: "workflow run status" })`Paused`)}
       </Text>
       <Text fontSize={14} color={theme.foreground}>
-        {run.detail ?? m(msg("A step failed."))}
+        {workflowPauseReasonText(run.detail, m) ?? m(msg("A step failed."))}
       </Text>
       <Text fontSize={12} color={theme.muted}>
         {run.retired

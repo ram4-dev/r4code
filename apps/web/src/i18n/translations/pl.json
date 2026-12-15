@@ -316,6 +316,8 @@
   "b6bcd5a674924f68": "Pull requesty",
   "b1b6544a2908aef6": "Zgłoszenia",
   "883cb1fd1467ce6f": "Użycie",
+  "b58d300f627848f9": "This workflow run was recorded before owner provenance was added, so it cannot run in a shared project. The owner must resume the run to confirm it as the owner's.",
+  "7f3c66e249f7fab8": "This scheduled task was saved before owner provenance was recorded, so it cannot run in a shared project. Re-enable or edit the task to run it again as the owner's.",
   "a4656c0da1840e7b": [
     "Używanie ",
     ["names"],
@@ -7349,6 +7351,7 @@
   "5fe8a6634a3529f6": "Wysyłanie opinii",
   "67a503b54c93e830": "Wczytywanie wiadomości",
   "1d71de619ed453a1": "Przygotowywanie worktree",
+  "f9c83dff2a8045a8": "This is a bot's thread. Mention the bot on the board to give it more work.",
   "14e47f82040ceff1": "Clipboard API jest niedostępne podczas kopiowania polecenia.",
   "fe23c9028563a843": "Nie udało się skopiować polecenia do schowka.",
   "53aa3165c34a2082": "Skopiuj polecenie",
@@ -24631,6 +24634,5 @@
   "8a7fde7c3ead39fc": "Przewodnik przeglądu gotowy",
   "6d7f7e9d1c304fbf": "Przewodnik przeglądu nie powiódł się",
   "3c0251c48f1b09b1": "Otwórz przewodnik",
-  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu",
-  "f9c83dff2a8045a8": "This is a bot's thread. Mention the bot on the board to give it more work."
+  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu"
 }

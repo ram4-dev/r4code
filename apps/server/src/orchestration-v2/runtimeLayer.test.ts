@@ -11314,8 +11314,140 @@ it.layer(layerWorkflowAgentProvenance)("workflow agent provenance", (it) => {
       if (refused._tag === "WorkflowAgentError") {
         assert.include(refused.reason, "no longer has access");
       }
+      const linkedRefused = yield* Effect.gen(function* () {
+        const agents = yield* WorkflowAgents;
+        return yield* agents.start({
+          key: `${runId}/linked`,
+          origin: { runId, workflow: "triage", step: "fix" },
+          title: "triage: fix",
+          prompt: "Continue it in another environment.",
+          outputSchema: undefined,
+          model: undefined,
+          project: projectId,
+          environment: "env-b",
+          thread: undefined,
+        });
+      }).pipe(Effect.provide(layerWorkflowAgentThreads), Effect.flip);
+      assert.equal(linkedRefused._tag, "WorkflowAgentError");
+      if (linkedRefused._tag === "WorkflowAgentError") {
+        assert.include(linkedRefused.reason, "no longer has access");
+      }
       const after = yield* orchestrator.getThreadProjection(threadId);
       assert.equal(after.messages.length, messageCount);
+    }),
+  );
+
+  it.effect("refuses an agent step for a legacy workflow run in a shared project", () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const grants = yield* ProjectMemberGrants.ProjectMemberGrants;
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("workflow-legacy-project");
+      const threadId = ThreadId.make("workflow-legacy-thread");
+      const runId = "run:workflow-legacy";
+      yield* projects.create({
+        commandId: CommandId.make(`${projectId}:create`),
+        projectId,
+        title: "Workflow legacy",
+        workspaceRoot: "/tmp/workflow-legacy",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}:create`),
+        threadId,
+        projectId,
+        title: "Workflow legacy",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      yield* grants.write("bea", {
+        name: "Bea",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        roles: new Map([[projectId, "editor"]]),
+      });
+      const at = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`INSERT INTO workflow_runs
+        (run_id, workflow, version, engine_tag, idempotency_key, title, status, started_at, updated_at, requested_by_member_id, owner_sealed)
+        VALUES (${runId}, 'triage', 1, 'test', ${runId}, 'Legacy step', 'running', ${at}, ${at}, NULL, 0)`;
+      const refused = yield* Effect.gen(function* () {
+        const agents = yield* WorkflowAgents;
+        return yield* agents.start({
+          key: `${runId}/0`,
+          origin: { runId, workflow: "triage", step: "fix" },
+          title: "triage: fix",
+          prompt: "Fix it.",
+          outputSchema: undefined,
+          model: undefined,
+          project: undefined,
+          environment: undefined,
+          thread: threadId,
+        });
+      }).pipe(Effect.provide(layerWorkflowAgentThreads), Effect.flip);
+      assert.equal(refused._tag, "WorkflowAgentError");
+      if (refused._tag === "WorkflowAgentError") {
+        assert.include(refused.reason, "shared project");
+        assert.isTrue(refused.held === true);
+      }
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.lengthOf(projection.messages, 0);
+    }),
+  );
+
+  it.effect("keeps a legacy workflow run as the owner's in a single-member project", () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("workflow-legacy-single-project");
+      const threadId = ThreadId.make("workflow-legacy-single-thread");
+      const runId = "run:workflow-legacy-single";
+      yield* projects.create({
+        commandId: CommandId.make(`${projectId}:create`),
+        projectId,
+        title: "Workflow legacy single",
+        workspaceRoot: "/tmp/workflow-legacy-single",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${threadId}:create`),
+        threadId,
+        projectId,
+        title: "Workflow legacy single",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const at = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`INSERT INTO workflow_runs
+        (run_id, workflow, version, engine_tag, idempotency_key, title, status, started_at, updated_at, requested_by_member_id, owner_sealed)
+        VALUES (${runId}, 'triage', 1, 'test', ${runId}, 'Legacy single', 'running', ${at}, ${at}, NULL, 0)`;
+      const started = yield* Effect.gen(function* () {
+        const agents = yield* WorkflowAgents;
+        return yield* agents.start({
+          key: `${runId}/0`,
+          origin: { runId, workflow: "triage", step: "fix" },
+          title: "triage: fix",
+          prompt: "Continue it.",
+          outputSchema: undefined,
+          model: undefined,
+          project: undefined,
+          environment: undefined,
+          thread: threadId,
+        });
+      }).pipe(Effect.provide(layerWorkflowAgentThreads));
+      assert.equal(started.threadId, threadId);
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(projection.messages.at(-1)?.requestedByMemberId, undefined);
     }),
   );
 

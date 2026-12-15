@@ -8,6 +8,7 @@ import {
   ProviderInstanceId,
   type RunId,
   ThreadId,
+  WORKFLOW_RUN_LEGACY_OWNER_SEAL_REQUIRED_MESSAGE,
 } from "@t3tools/contracts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -174,11 +175,11 @@ const make = Effect.gen(function* () {
     return found.value.id;
   });
 
-  const workflowMemberId = (runId: string) =>
+  const workflowProvenance = (runId: string) =>
     Option.isNone(sql)
       ? Effect.succeed(null)
-      : WorkflowRunProvenance.workflowRunMemberId(sql.value, runId);
-  const assertMemberMayRun = (memberId: string | null, projectId: ProjectId) =>
+      : WorkflowRunProvenance.workflowRunProvenance(sql.value, runId);
+  const assertMemberMayRun = (memberId: string | null, projectId: ProjectId | null) =>
     memberId === null
       ? Effect.void
       : isUnattributableMemberId(memberId)
@@ -187,30 +188,73 @@ const make = Effect.gen(function* () {
               reason: "This workflow run's member could not be identified, so its step cannot run.",
             }),
           )
-        : ProjectMemberGrants.memberMayRunProject(memberGrants, memberId, projectId).pipe(
-            Effect.flatMap((allowed) =>
-              allowed
-                ? Effect.void
-                : Effect.fail(
-                    new WorkflowAgentError({
-                      reason:
-                        "The member this workflow runs for no longer has access to this project.",
-                    }),
-                  ),
-            ),
-          );
+        : projectId === null
+          ? Effect.fail(
+              new WorkflowAgentError({
+                reason:
+                  "The project this workflow step runs in could not be determined, so the member's access cannot be checked.",
+              }),
+            )
+          : ProjectMemberGrants.memberMayRunProject(memberGrants, memberId, projectId).pipe(
+              Effect.flatMap((allowed) =>
+                allowed
+                  ? Effect.void
+                  : Effect.fail(
+                      new WorkflowAgentError({
+                        reason:
+                          "The member this workflow runs for no longer has access to this project.",
+                      }),
+                    ),
+              ),
+            );
+  const assertStepMayRun = Effect.fn("WorkflowAgentThreads.assertStepMayRun")(function* (
+    provenance: WorkflowRunProvenance.WorkflowRunProvenanceValue | null,
+    projectId: ProjectId | null,
+  ) {
+    if (provenance === null) return;
+    if (provenance.requestedByMemberId !== null) {
+      yield* assertMemberMayRun(provenance.requestedByMemberId, projectId);
+      return;
+    }
+    if (provenance.ownerSealed) return;
+    const shared =
+      projectId === null ||
+      Option.isNone(memberGrants) ||
+      (yield* memberGrants.value.isSharedProject(projectId));
+    if (shared) {
+      return yield* new WorkflowAgentError({
+        reason: WORKFLOW_RUN_LEGACY_OWNER_SEAL_REQUIRED_MESSAGE,
+        held: true,
+      });
+    }
+  });
 
   const agents = WorkflowAgents.of({
     start: Effect.fn("WorkflowAgentThreads.start")(function* (input) {
       const id = yield* idOf(input.key);
-      const memberId = yield* workflowMemberId(input.origin.runId);
+      const provenance = yield* workflowProvenance(input.origin.runId);
+      const memberId = provenance?.requestedByMemberId ?? null;
       const environment = elsewhere(input.environment);
       if (memberId !== null && isUnattributableMemberId(memberId)) {
         return yield* new WorkflowAgentError({
           reason: "This workflow run's member could not be identified, so its step cannot run.",
         });
       }
-      if (environment !== undefined) return yield* linked.start(input, environment, id, here);
+      if (environment !== undefined) {
+        let projectId: ProjectId | null = null;
+        if (input.project !== undefined) {
+          if (!isProjectPath(input.project)) {
+            projectId = ProjectId.make(input.project);
+          } else {
+            const found = yield* projects
+              .getByWorkspaceRoot(input.project)
+              .pipe(Effect.orElseSucceed(() => Option.none()));
+            if (Option.isSome(found)) projectId = found.value.id;
+          }
+        }
+        yield* assertStepMayRun(provenance, projectId);
+        return yield* linked.start(input, environment, id, here);
+      }
       const commandId = CommandId.make(id);
       const messageId = MessageId.make(id);
       const outputSchema =
@@ -227,7 +271,7 @@ const make = Effect.gen(function* () {
             reason: `Thread ${input.thread} no longer exists, so it cannot be continued.`,
           });
         }
-        yield* assertMemberMayRun(memberId, shell.projectId);
+        yield* assertStepMayRun(provenance, shell.projectId);
         const sent = yield* threads
           .sendToThread({
             projectId: shell.projectId,
@@ -253,7 +297,7 @@ const make = Effect.gen(function* () {
         });
       }
       const projectId = yield* projectIdOf(input.project);
-      yield* assertMemberMayRun(memberId, projectId);
+      yield* assertStepMayRun(provenance, projectId);
       const defaults = yield* projectDefaults(projectId);
       const modelSelection: ModelSelection | undefined =
         input.model === undefined

@@ -637,6 +637,7 @@ const fakeAgents = () => {
   }> = [];
   let threads = 0;
   let refusals = 0;
+  let heldFailures = 0;
   const unreadable = new Set<string>();
   const unanswered = new Set<string>();
   const unstartable = new Set<string>();
@@ -657,6 +658,14 @@ const fakeAgents = () => {
           // The engine's own setting for reading integers must not reach what a step calls.
           if (yield* SqlClient.SafeIntegers) {
             return yield* new WorkflowAgentError({ reason: "SafeIntegers leaked into a step" });
+          }
+          if (heldFailures > 0) {
+            heldFailures--;
+            return yield* new WorkflowAgentError({
+              reason:
+                "This workflow run was recorded before owner provenance was added, so it cannot run in a shared project. The owner must resume the run to confirm it as the owner's.",
+              held: true,
+            });
           }
           if (input.project === "nowhere" || unstartable.delete(input.key)) {
             return yield* new WorkflowAgentError({ reason: "No project is registered there." });
@@ -712,6 +721,10 @@ const fakeAgents = () => {
     /** The turn of `runId` with this key cannot be started. */
     unstartable: (runId: string, key: string) => {
       unstartable.add(`${runId}/${key}`);
+    },
+    /** The next turn cannot be started, failing held until the owner resumes it. */
+    failHeldOnce: () => {
+      heldFailures++;
     },
     /** Turns down the next `count` stops. */
     refuseStops: (count: number) => {
@@ -4286,11 +4299,11 @@ it.effect("one run moving sends a watcher an update about that run, not the whol
 );
 
 it.effect(
-  "a member-started workflow run records its member and rejects an unattributable start",
+  "a member-started workflow run records its member, rejects a marker dispatch, and marks an originless start unattributable",
   () =>
     Effect.gen(function* () {
       const { boot, database } = yield* harness();
-      const runId = yield* boot(
+      const { runId, originlessRunId } = yield* boot(
         Effect.gen(function* () {
           const workflows = yield* Workflows.Workflows;
           const { runId } = yield* workflows
@@ -4310,20 +4323,37 @@ it.effect(
               Effect.flip,
             );
           assert.equal(refused._tag, "WorkflowInputError");
-          return runId;
+
+          const originless = yield* workflows.start(
+            "flaky",
+            { id: "originless" },
+            { idempotencyKey: "originless" },
+          );
+          yield* workflows.waitFor(originless.runId, status("completed"));
+          return { runId, originlessRunId: originless.runId };
         }),
       );
       const rows = yield* Effect.flatMap(
         SqlClient.SqlClient,
         (sql) =>
-          sql<{ readonly requested_by_member_id: string | null }>`
-        SELECT requested_by_member_id FROM workflow_runs WHERE run_id = ${runId}
-      `,
+          sql<{
+            readonly run_id: string;
+            readonly requested_by_member_id: string | null;
+            readonly owner_sealed: number;
+          }>`SELECT run_id, requested_by_member_id, owner_sealed FROM workflow_runs
+             WHERE run_id = ${runId} OR run_id = ${originlessRunId}`,
       ).pipe(Effect.provide(database));
-      assert.deepEqual(
-        rows.map((row) => row.requested_by_member_id),
-        ["member:bea"],
-      );
+      const byId = new Map(rows.map((row) => [row.run_id, row]));
+      assert.deepEqual(byId.get(runId), {
+        run_id: runId,
+        requested_by_member_id: "member:bea",
+        owner_sealed: 0,
+      });
+      assert.deepEqual(byId.get(originlessRunId), {
+        run_id: originlessRunId,
+        requested_by_member_id: UNATTRIBUTABLE_MEMBER_ID,
+        owner_sealed: 0,
+      });
       const markerRows = yield* Effect.flatMap(
         SqlClient.SqlClient,
         (sql) =>
@@ -4333,4 +4363,241 @@ it.effect(
       ).pipe(Effect.provide(database));
       assert.lengthOf(markerRows, 0);
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a member-started workflow's spawned and invoked children inherit its member stamp", () =>
+  Effect.gen(function* () {
+    const { boot, database } = yield* harness();
+    const childIds = yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const dispatch = Option.some("member:bea");
+        const spawner = yield* workflows
+          .start("spawner", {}, { idempotencyKey: "member-spawner" })
+          .pipe(Effect.provideService(McpWriteProvenance.McpWriteDispatch, dispatch));
+        const spawned = (yield* workflows.waitFor(spawner.runId, status("completed")))
+          .result as ReadonlyArray<string>;
+        for (const runId of spawned) yield* workflows.waitFor(runId, status("completed"));
+        const parent = yield* workflows
+          .start("parent", { mode: "finish" }, { idempotencyKey: "member-parent" })
+          .pipe(Effect.provideService(McpWriteProvenance.McpWriteDispatch, dispatch));
+        yield* workflows.waitFor(parent.runId, status("completed"));
+        const child = (yield* workflows.get(parent.runId)).children?.[0];
+        assert.isDefined(child);
+        return [...spawned, child!.runId];
+      }),
+    );
+    const rows = yield* Effect.flatMap(
+      SqlClient.SqlClient,
+      (sql) =>
+        sql<{
+          readonly run_id: string;
+          readonly requested_by_member_id: string | null;
+          readonly owner_sealed: number;
+        }>`SELECT run_id, requested_by_member_id, owner_sealed FROM workflow_runs`,
+    ).pipe(Effect.provide(database));
+    const byId = new Map(rows.map((row) => [row.run_id, row]));
+    for (const runId of childIds) {
+      assert.deepEqual(byId.get(runId), {
+        run_id: runId,
+        requested_by_member_id: "member:bea",
+        owner_sealed: 0,
+      });
+    }
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "engine triggers seal runs as the owner's and member starts of triggered workflows stay members",
+  () =>
+    Effect.gen(function* () {
+      const { boot, forge, database } = yield* harness();
+      forge.open.push(issueAt("prov", "1970-01-01T00:00:30.000Z"));
+      const ids = yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* workflows.sweep;
+          yield* TestClock.adjust("2 minutes");
+          yield* workflows.sweep;
+          const issueRuns = (yield* workflows.list()).filter((run) => run.workflow === "triage");
+          assert.lengthOf(issueRuns, 1);
+          yield* workflows.waitFor(issueRuns[0]!.runId, status("completed"));
+
+          yield* TestClock.adjust("59 minutes");
+          yield* workflows.sweep;
+          const nightlyRuns = (yield* workflows.list()).filter((run) => run.workflow === "nightly");
+          assert.lengthOf(nightlyRuns, 1);
+          yield* workflows.waitFor(nightlyRuns[0]!.runId, status("completed"));
+
+          const [hook] = yield* workflows.hooks;
+          const [hookId, token] = hook!.path.split("/").slice(-2).map(decodeURIComponent);
+          const delivered = Option.getOrThrow(
+            yield* workflows.deliver({
+              hookId: hookId!,
+              token: token!,
+              request: {
+                method: "POST",
+                headers: { "x-delivery": "prov-hook" },
+                query: "",
+                body: "hello",
+              },
+            }),
+          );
+          assert.equal(
+            (yield* workflows.waitFor(delivered.runId, status("completed"))).result,
+            "hello",
+          );
+
+          const member = yield* workflows
+            .start(
+              "nightly",
+              { scheduledAt: "1970-01-01T00:00:00.000Z" },
+              { idempotencyKey: "member-triggered" },
+            )
+            .pipe(
+              Effect.provideService(McpWriteProvenance.McpWriteDispatch, Option.some("member:bea")),
+            );
+          yield* workflows.waitFor(member.runId, status("completed"));
+          return {
+            ownerIds: [issueRuns[0]!.runId, nightlyRuns[0]!.runId, delivered.runId],
+            memberId: member.runId,
+          };
+        }),
+      );
+      const rows = yield* Effect.flatMap(
+        SqlClient.SqlClient,
+        (sql) =>
+          sql<{
+            readonly run_id: string;
+            readonly requested_by_member_id: string | null;
+            readonly owner_sealed: number;
+          }>`SELECT run_id, requested_by_member_id, owner_sealed FROM workflow_runs`,
+      ).pipe(Effect.provide(database));
+      const byId = new Map(rows.map((row) => [row.run_id, row]));
+      for (const runId of ids.ownerIds) {
+        assert.deepEqual(byId.get(runId), {
+          run_id: runId,
+          requested_by_member_id: null,
+          owner_sealed: 1,
+        });
+      }
+      assert.deepEqual(byId.get(ids.memberId), {
+        run_id: ids.memberId,
+        requested_by_member_id: "member:bea",
+        owner_sealed: 0,
+      });
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a held legacy workflow run stays paused until the owner resumes and seals it", () =>
+  Effect.gen(function* () {
+    const legacyHeld = workflow("legacyHeld", { version: 1, payload: Schema.Struct({}) }, () =>
+      Effect.gen(function* () {
+        yield* wait("go", { returns: Schema.Null });
+        yield* agent("write", { brief: "Do it.", project: "p1" });
+      }),
+    );
+    const { boot, agents, database } = yield* harness();
+    const readRow = (runId: string) =>
+      Effect.flatMap(
+        SqlClient.SqlClient,
+        (sql) =>
+          sql<{
+            readonly status: string;
+            readonly held: number | bigint;
+            readonly detail: string | null;
+            readonly owner_sealed: number;
+            readonly requested_by_member_id: string | null;
+          }>`SELECT status, held, detail, owner_sealed, requested_by_member_id
+           FROM workflow_runs WHERE run_id = ${runId}`,
+      ).pipe(
+        Effect.provide(database),
+        Effect.map((rows) => rows[0]),
+      );
+    const makeLegacy = (runId: string) =>
+      Effect.flatMap(
+        SqlClient.SqlClient,
+        (sql) =>
+          sql`UPDATE workflow_runs SET requested_by_member_id = NULL, owner_sealed = 0
+            WHERE run_id = ${runId}`,
+      ).pipe(Effect.provide(database));
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const first = yield* workflows.start("legacyHeld", {}, { idempotencyKey: "held-member" });
+        yield* workflows.waitFor(
+          first.runId,
+          (run) => run.status === "waiting" && run.detail === "go",
+        );
+        yield* makeLegacy(first.runId);
+        agents.failHeldOnce();
+        yield* workflows.signal({ runId: first.runId, wait: "go" }, null, { id: "go-member" });
+        const paused = yield* workflows.waitFor(first.runId, status("paused"));
+        assert.include(paused.detail ?? "", "shared project");
+        const pausedRow = yield* readRow(first.runId);
+        assert.equal(pausedRow?.status, "paused");
+        assert.equal(Number(pausedRow?.held), 1);
+        assert.equal(pausedRow?.owner_sealed, 0);
+
+        yield* TestClock.adjust("2 hours");
+        yield* workflows.sweep;
+        const swept = yield* readRow(first.runId);
+        assert.equal(swept?.status, "paused");
+        assert.equal(Number(swept?.held), 1);
+        assert.equal(swept?.owner_sealed, 0);
+
+        agents.failHeldOnce();
+        yield* workflows
+          .resume(first.runId)
+          .pipe(
+            Effect.provideService(McpWriteProvenance.McpWriteDispatch, Option.some("member:bea")),
+          );
+        const memberResumed = yield* workflows.waitFor(
+          first.runId,
+          (run) => run.status === "paused" && run.pauses >= 2,
+        );
+        assert.include(memberResumed.detail ?? "", "shared project");
+        const memberResumedRow = yield* readRow(first.runId);
+        assert.equal(memberResumedRow?.status, "paused");
+        assert.equal(Number(memberResumedRow?.held), 1);
+        assert.equal(memberResumedRow?.owner_sealed, 0);
+
+        yield* workflows.resume(first.runId);
+        assert.equal((yield* readRow(first.runId))?.owner_sealed, 1);
+        yield* workflows.waitFor(
+          first.runId,
+          (run) => run.status === "waiting" && run.detail === "agent write",
+        );
+        yield* agents.started(first.runId, "write/0");
+        yield* agents.end(first.runId, "write/0", { reply: "done" });
+        yield* workflows.waitFor(first.runId, status("completed"));
+        assert.equal((yield* readRow(first.runId))?.owner_sealed, 1);
+
+        const second = yield* workflows.start("legacyHeld", {}, { idempotencyKey: "held-owner" });
+        yield* workflows.waitFor(
+          second.runId,
+          (run) => run.status === "waiting" && run.detail === "go",
+        );
+        yield* makeLegacy(second.runId);
+        agents.failHeldOnce();
+        yield* workflows.signal({ runId: second.runId, wait: "go" }, null, { id: "go-owner" });
+        yield* workflows.waitFor(second.runId, status("paused"));
+        const ownerPausedRow = yield* readRow(second.runId);
+        assert.equal(Number(ownerPausedRow?.held), 1);
+        assert.equal(ownerPausedRow?.owner_sealed, 0);
+
+        yield* workflows.resume(second.runId);
+        assert.equal((yield* readRow(second.runId))?.owner_sealed, 1);
+        yield* workflows.waitFor(
+          second.runId,
+          (run) => run.status === "waiting" && run.detail === "agent write",
+        );
+        yield* agents.started(second.runId, "write/0");
+        yield* agents.end(second.runId, "write/0", { reply: "done" });
+        yield* workflows.waitFor(second.runId, status("completed"));
+        assert.equal((yield* readRow(second.runId))?.owner_sealed, 1);
+      }),
+      [legacyHeld],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

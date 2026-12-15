@@ -22,6 +22,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
+import * as WorkflowRunProvenance from "./WorkflowRunProvenance.ts";
 
 export { WorkflowRun, WorkflowRunStatus, WorkflowStep };
 
@@ -913,16 +914,18 @@ export const make = Effect.gen(function* () {
     changes,
     runStarted: Effect.fn("WorkflowStore.runStarted")(function* (run) {
       const at = yield* now;
+      const provenance = yield* WorkflowRunProvenance.WorkflowRunInsertProvenance;
       // A start under a key that already has its run changes nothing, and tells nobody.
       const inserted = yield* sql`
           INSERT INTO workflow_runs (
             run_id, workflow, version, engine_tag, idempotency_key, title, status, input_json,
-            parent_run_id, parent_wait, started_at, updated_at
+            parent_run_id, parent_wait, started_at, updated_at, requested_by_member_id,
+            owner_sealed
           ) VALUES (
             ${run.runId}, ${run.workflow}, ${run.version}, ${run.engineTag},
             ${run.idempotencyKey}, ${`${run.workflow} ${run.idempotencyKey}`}, 'running',
             ${jsonText(run.input)}, ${run.parent?.runId ?? null}, ${run.parent?.wait ?? null},
-            ${at}, ${at}
+            ${at}, ${at}, ${provenance.requestedByMemberId}, ${provenance.ownerSealed ? 1 : 0}
           )
           ON CONFLICT DO NOTHING
           RETURNING run_id

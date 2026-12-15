@@ -303,6 +303,8 @@
   "b6bcd5a674924f68": "Пул-реквесты",
   "b1b6544a2908aef6": "Задачи",
   "883cb1fd1467ce6f": "Использование",
+  "b58d300f627848f9": "This workflow run was recorded before owner provenance was added, so it cannot run in a shared project. The owner must resume the run to confirm it as the owner's.",
+  "7f3c66e249f7fab8": "This scheduled task was saved before owner provenance was recorded, so it cannot run in a shared project. Re-enable or edit the task to run it again as the owner's.",
   "a4656c0da1840e7b": [
     "Для ",
     ["names"],
@@ -7283,6 +7285,7 @@
   "5fe8a6634a3529f6": "Отправка отзыва",
   "67a503b54c93e830": "Загрузка сообщений",
   "1d71de619ed453a1": "Подготовка рабочего дерева",
+  "f9c83dff2a8045a8": "This is a bot's thread. Mention the bot on the board to give it more work.",
   "14e47f82040ceff1": "API буфера обмена недоступен при копировании команды.",
   "fe23c9028563a843": "Не удалось скопировать команду в буфер обмена.",
   "53aa3165c34a2082": "Копировать команду",
@@ -24471,6 +24474,5 @@
   "8a7fde7c3ead39fc": "Гид по ревью готов",
   "6d7f7e9d1c304fbf": "Не удалось создать гид по ревью",
   "3c0251c48f1b09b1": "Открыть гид",
-  "f105ebba00bd4f07": "Не удалось запустить гид по ревью",
-  "f9c83dff2a8045a8": "This is a bot's thread. Mention the bot on the board to give it more work."
+  "f105ebba00bd4f07": "Не удалось запустить гид по ревью"
 }

@@ -6,6 +6,7 @@ import { assert, it } from "@effect/vitest";
 import {
   ProjectId,
   ProviderInstanceId,
+  SCHEDULED_TASK_LEGACY_OWNER_SEAL_REQUIRED_MESSAGE,
   ScheduledTaskError,
   ScheduledTaskId,
   type ScheduledTaskUpsertInput,
@@ -53,6 +54,8 @@ const insertRow = (
     status: string;
     scheduleJson?: string;
     prompt?: string;
+    requestedByMemberId?: string | null;
+    ownerSealed?: number;
   },
   now: string,
 ) =>
@@ -77,6 +80,8 @@ const insertRow = (
     last_run_status: row.status,
     last_run_error: null,
     run_count: 0,
+    requested_by_member_id: row.requestedByMemberId ?? null,
+    owner_sealed: row.ownerSealed ?? 1,
   })}`;
 
 it.effect("loads only due tasks and skips corrupt due rows without decoding settled tasks", () =>
@@ -1127,4 +1132,224 @@ it.effect(
         assert.deepEqual(yield* Ref.get(launched), ["bea"]);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+const scheduledTaskProvenanceLayer = (launched: Array<string | undefined>) =>
+  ScheduledTaskService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        ManagedPolicy.layerTest(),
+        Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+          launch: (input) =>
+            Effect.sync(() => {
+              launched.push(input.initialMessage?.requestedByMemberId);
+              return {
+                threadId: ThreadId.make("thread:provenance"),
+                resumed: false,
+              } as never;
+            }),
+        }),
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: () => Effect.succeed(null),
+        }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          namedProjectsRoot: "/projects",
+          isScratchProject: () => Effect.succeed(false),
+        }),
+        NodeCrypto.layer,
+        Layer.mock(Scheduler.Scheduler)({ register: () => Effect.void }),
+      ),
+    ),
+  );
+
+const scheduledTaskProvenanceLayerWithGrants = (launched: Array<string | undefined>) =>
+  scheduledTaskProvenanceLayer(launched).pipe(Layer.provideMerge(ProjectMemberGrants.layerGrants));
+
+const scheduledTaskInput = (overrides: Partial<ScheduledTaskUpsertInput> = {}) => ({
+  title: "Provenance task",
+  prompt: "Run it.",
+  enabled: false,
+  schedule: { type: "interval" as const, everyMs: 60_000 },
+  projectId: ProjectId.make("project:test"),
+  threadMode: "new_thread" as const,
+  workspaceStrategy: { type: "root" as const },
+  modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+  runtimeMode: "full-access" as const,
+  interactionMode: "default" as const,
+  createdBy: "user" as const,
+  creationSource: "web" as const,
+  ...overrides,
+});
+
+it.effect("scheduled tasks persist owner seals, member stamps, and marker stamps", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const layer = scheduledTaskProvenanceLayer([]);
+    const readProvenance = (id: string) =>
+      sql<{
+        requested_by_member_id: string | null;
+        owner_sealed: number;
+      }>`SELECT requested_by_member_id, owner_sealed FROM scheduled_tasks WHERE task_id = ${id}`;
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const owner = yield* service.upsert(scheduledTaskInput());
+      assert.deepEqual(yield* readProvenance(owner.task.id), [
+        { requested_by_member_id: null, owner_sealed: 1 },
+      ]);
+
+      const member = yield* service
+        .upsert(scheduledTaskInput())
+        .pipe(Effect.provideService(McpWriteProvenance.McpWriteDispatch, Option.some("bea")));
+      assert.deepEqual(yield* readProvenance(member.task.id), [
+        { requested_by_member_id: "bea", owner_sealed: 0 },
+      ]);
+
+      yield* service.upsert(scheduledTaskInput({ id: member.task.id }));
+      assert.deepEqual(yield* readProvenance(member.task.id), [
+        { requested_by_member_id: "bea", owner_sealed: 0 },
+      ]);
+
+      yield* service
+        .upsert(scheduledTaskInput({ id: owner.task.id }))
+        .pipe(Effect.provideService(McpWriteProvenance.McpWriteDispatch, Option.some("bea")));
+      assert.deepEqual(yield* readProvenance(owner.task.id), [
+        { requested_by_member_id: "bea", owner_sealed: 0 },
+      ]);
+
+      const marker = yield* service
+        .upsert(scheduledTaskInput())
+        .pipe(
+          Effect.provideService(
+            McpWriteProvenance.McpWriteDispatch,
+            Option.some(UNATTRIBUTABLE_MEMBER_ID),
+          ),
+        );
+      assert.deepEqual(yield* readProvenance(marker.task.id), [
+        { requested_by_member_id: UNATTRIBUTABLE_MEMBER_ID, owner_sealed: 0 },
+      ]);
+
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const legacyId = "legacy-edit";
+      yield* insertRow(
+        sql,
+        { id: legacyId, next: null, enabled: 1, status: "never", ownerSealed: 0 },
+        now,
+      );
+      yield* service.upsert(
+        scheduledTaskInput({ id: ScheduledTaskId.make(legacyId), enabled: true }),
+      );
+      assert.deepEqual(yield* readProvenance(legacyId), [
+        { requested_by_member_id: null, owner_sealed: 1 },
+      ]);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a legacy scheduled task in a shared project pauses until the owner re-enables it", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const launched: Array<string | undefined> = [];
+    const layer = scheduledTaskProvenanceLayerWithGrants(launched);
+    const projectId = ProjectId.make("project:test");
+    const taskId = "legacy-shared";
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* Effect.gen(function* () {
+      const grants = yield* ProjectMemberGrants.ProjectMemberGrants;
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      yield* grants.write("bea", {
+        name: "Bea",
+        createdAt: now,
+        roles: new Map([[projectId, "editor"]]),
+      });
+      yield* insertRow(
+        sql,
+        { id: taskId, next: now, enabled: 1, status: "never", ownerSealed: 0 },
+        now,
+      );
+
+      const refused = yield* service.runNow({ id: ScheduledTaskId.make(taskId) });
+      assert.isNull(refused.threadId);
+      assert.isFalse(refused.task.enabled);
+      assert.isNull(refused.task.nextRunAt);
+      assert.equal(refused.task.lastRunStatus, "failed");
+      assert.equal(refused.task.lastRunError, SCHEDULED_TASK_LEGACY_OWNER_SEAL_REQUIRED_MESSAGE);
+      assert.deepEqual(launched, []);
+      const paused = yield* sql<{
+        enabled: number;
+        next_run_at: string | null;
+        last_run_status: string;
+        last_run_error: string | null;
+        owner_sealed: number;
+      }>`SELECT enabled, next_run_at, last_run_status, last_run_error, owner_sealed
+         FROM scheduled_tasks WHERE task_id = ${taskId}`;
+      assert.deepEqual(paused, [
+        {
+          enabled: 0,
+          next_run_at: null,
+          last_run_status: "failed",
+          last_run_error: SCHEDULED_TASK_LEGACY_OWNER_SEAL_REQUIRED_MESSAGE,
+          owner_sealed: 0,
+        },
+      ]);
+
+      yield* service.setEnabled({ id: ScheduledTaskId.make(taskId), enabled: true });
+      const sealed = yield* sql<{
+        requested_by_member_id: string | null;
+        owner_sealed: number;
+      }>`SELECT requested_by_member_id, owner_sealed FROM scheduled_tasks WHERE task_id = ${taskId}`;
+      assert.deepEqual(sealed, [{ requested_by_member_id: null, owner_sealed: 1 }]);
+
+      const ran = yield* service.runNow({ id: ScheduledTaskId.make(taskId) });
+      assert.equal(ran.task.lastRunStatus, "succeeded");
+      assert.deepEqual(launched, [undefined]);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a legacy scheduled task runs as the owner in a single-member project", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const launched: Array<string | undefined> = [];
+    const layer = scheduledTaskProvenanceLayerWithGrants(launched);
+    const taskId = "legacy-single";
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      yield* insertRow(
+        sql,
+        { id: taskId, next: now, enabled: 1, status: "never", ownerSealed: 0 },
+        now,
+      );
+      const ran = yield* service.runNow({ id: ScheduledTaskId.make(taskId) });
+      assert.equal(ran.task.lastRunStatus, "succeeded");
+      assert.deepEqual(launched, [undefined]);
+      const rows = yield* sql<{
+        owner_sealed: number;
+      }>`SELECT owner_sealed FROM scheduled_tasks WHERE task_id = ${taskId}`;
+      assert.deepEqual(rows, [{ owner_sealed: 0 }]);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a legacy scheduled task pauses when member grants are unavailable", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const launched: Array<string | undefined> = [];
+    const layer = scheduledTaskProvenanceLayer(launched);
+    const taskId = "legacy-no-grants";
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      yield* insertRow(
+        sql,
+        { id: taskId, next: now, enabled: 1, status: "never", ownerSealed: 0 },
+        now,
+      );
+      const refused = yield* service.runNow({ id: ScheduledTaskId.make(taskId) });
+      assert.equal(refused.task.lastRunStatus, "failed");
+      assert.equal(refused.task.lastRunError, SCHEDULED_TASK_LEGACY_OWNER_SEAL_REQUIRED_MESSAGE);
+      assert.deepEqual(launched, []);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

@@ -38,6 +38,7 @@ import {
   WorkflowForge,
 } from "./WorkflowForge.ts";
 import { subjectSet } from "./runReferences.ts";
+import * as WorkflowRunProvenance from "./WorkflowRunProvenance.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import { withoutRoutineSpans } from "@t3tools/shared/observability";
 
@@ -45,6 +46,7 @@ import { withoutRoutineSpans } from "@t3tools/shared/observability";
 export class StepFailed extends Schema.TaggedError<StepFailed>()("StepFailed", {
   step: Schema.String,
   reason: Schema.String,
+  held: Schema.optional(Schema.Boolean),
 }) {
   override get message(): string {
     return `${this.step}: ${this.reason}`;
@@ -220,15 +222,28 @@ export const journaled = <A, I, E>(
       // The engine reads its own 64-bit ids as BigInt. What a step calls must not inherit that.
       Effect.provideService(SqlClient.SafeIntegers, false),
       // Also a step that dies: left as a defect the engine would park the run without a word.
-      Effect.catchCause((cause) =>
-        Cause.hasInterruptsOnly(cause)
-          ? Effect.failCause(cause as Cause.Cause<never>)
-          : Effect.fail(new StepFailed({ step: name, reason: text(Cause.squash(cause)) })),
-      ),
+      Effect.catchCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause as Cause.Cause<never>);
+        const failure = Cause.squash(cause);
+        const heldByFailure =
+          typeof failure === "object" &&
+          failure !== null &&
+          (failure as { readonly held?: unknown }).held === true;
+        return Effect.fail(
+          new StepFailed({
+            step: name,
+            reason: text(failure),
+            ...(heldByFailure ? { held: true } : {}),
+          }),
+        );
+      }),
       Effect.tapError((error) =>
         Effect.andThen(
           run.store.stepEnded(run.runId, name, "failed", error.reason),
-          Effect.andThen(run.store.runPaused(run.runId, error.message, held), run.placesFreed),
+          Effect.andThen(
+            run.store.runPaused(run.runId, error.message, held || error.held === true),
+            run.placesFreed,
+          ),
         ),
       ),
       (attempt) => Effect.andThen(unlessPaused, attempt),
@@ -1225,6 +1240,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
               if (link.current !== undefined) yield* link.current.placesFreed;
             }),
       ),
+      Effect.provideService(WorkflowRunProvenance.WorkflowRunOrigin, runId),
     ),
   );
 };

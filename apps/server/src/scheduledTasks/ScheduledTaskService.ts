@@ -4,6 +4,7 @@ import {
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type ProjectId,
   ScheduledTask,
+  SCHEDULED_TASK_LEGACY_OWNER_SEAL_REQUIRED_MESSAGE,
   ScheduledTaskError,
   ScheduledTaskGitHubRecipe,
   ScheduledTaskId,
@@ -276,7 +277,18 @@ interface ScheduledTaskRow {
   readonly webhook_secret: string | null;
   readonly github_json: string | null;
   readonly requested_by_member_id: string | null;
+  readonly owner_sealed: number;
 }
+
+interface ScheduledTaskProvenance {
+  readonly requestedByMemberId: string | null;
+  readonly ownerSealed: boolean;
+}
+
+const provenanceOfRow = (row: ScheduledTaskRow): ScheduledTaskProvenance => ({
+  requestedByMemberId: row.requested_by_member_id ?? null,
+  ownerSealed: Number(row.owner_sealed) === 1,
+});
 
 interface WebhookDeliveryRow {
   readonly delivery_id: string;
@@ -629,7 +641,8 @@ export const layer = Layer.effect(
         webhook_token,
         webhook_secret,
         github_json,
-        requested_by_member_id
+        requested_by_member_id,
+        owner_sealed
       FROM scheduled_tasks
       -- Not updated_at: toggles, runs and edits rewrite it, and clients render
       -- this order as-is, so rows would move under the pointer.
@@ -673,12 +686,15 @@ export const layer = Layer.effect(
         webhook_token,
         webhook_secret,
         github_json,
-        requested_by_member_id
+        requested_by_member_id,
+        owner_sealed
       FROM scheduled_tasks
       WHERE task_id = ${id}
     `.pipe(NodeSqliteClient.readOnly);
 
-    const findTask = Effect.fn("ScheduledTaskService.findTask")(function* (id: ScheduledTaskId) {
+    const findTaskRecord = Effect.fn("ScheduledTaskService.findTaskRecord")(function* (
+      id: ScheduledTaskId,
+    ) {
       const rows = yield* getRows(id).pipe(
         Effect.mapError((cause) =>
           taskError("Could not load schedule task.", { taskId: id, cause }),
@@ -686,7 +702,15 @@ export const layer = Layer.effect(
       );
       const row = rows[0];
       if (row === undefined) return null;
-      return withPolicy(yield* decodeRow(row, yield* readWebhookOrigin));
+      return {
+        task: withPolicy(yield* decodeRow(row, yield* readWebhookOrigin)),
+        provenance: provenanceOfRow(row),
+      };
+    });
+
+    const findTask = Effect.fn("ScheduledTaskService.findTask")(function* (id: ScheduledTaskId) {
+      const record = yield* findTaskRecord(id);
+      return record?.task ?? null;
     });
 
     const findWebhookCredentials = (id: ScheduledTaskId) =>
@@ -730,12 +754,18 @@ export const layer = Layer.effect(
           ),
         ),
     });
-    const loadTask = Effect.fn("ScheduledTaskService.loadTask")(function* (id: ScheduledTaskId) {
-      const task = yield* findTask(id);
-      if (task === null) {
+    const loadTaskRecord = Effect.fn("ScheduledTaskService.loadTaskRecord")(function* (
+      id: ScheduledTaskId,
+    ) {
+      const record = yield* findTaskRecord(id);
+      if (record === null) {
         return yield* taskError("Schedule task not found.", { taskId: id });
       }
-      return task;
+      return record;
+    });
+
+    const loadTask = Effect.fn("ScheduledTaskService.loadTask")(function* (id: ScheduledTaskId) {
+      return (yield* loadTaskRecord(id)).task;
     });
 
     // Run transitions own run-state columns; settings saves must not overwrite them.
@@ -753,6 +783,7 @@ export const layer = Layer.effect(
         readonly secretChanged: boolean;
       },
       refuseRecipe: boolean,
+      ownerSealed: boolean,
     ) =>
       sql<{ task_id: string }>`
         INSERT INTO scheduled_tasks (
@@ -780,7 +811,8 @@ export const layer = Layer.effect(
           webhook_token,
           webhook_secret,
           github_json,
-          requested_by_member_id
+          requested_by_member_id,
+          owner_sealed
         )
         SELECT
           ${task.id},
@@ -815,7 +847,8 @@ export const layer = Layer.effect(
                   interactionMode: task.interactionMode,
                 })
           },
-          ${task.requestedByMemberId ?? null}
+          ${task.requestedByMemberId ?? null},
+          ${ownerSealed ? 1 : 0}
         WHERE ${requireExisting ? 0 : 1} = 1
            OR EXISTS (SELECT 1 FROM scheduled_tasks WHERE task_id = ${task.id})
         ON CONFLICT (task_id)
@@ -861,7 +894,8 @@ export const layer = Layer.effect(
             ELSE scheduled_tasks.webhook_secret
           END,
           github_json = excluded.github_json,
-          requested_by_member_id = excluded.requested_by_member_id
+          requested_by_member_id = excluded.requested_by_member_id,
+          owner_sealed = excluded.owner_sealed
         WHERE ${refuseRecipe ? 1 : 0} = 0 OR scheduled_tasks.github_json IS NULL
         RETURNING task_id
       `.pipe(
@@ -1173,8 +1207,8 @@ export const layer = Layer.effect(
       const startedAtIso = iso(startedAt);
       const run = Effect.gen(function* () {
         // Re-read stale poll snapshots so deleted, paused or postponed tasks cannot fire.
-        const active = yield* findTask(task.id);
-        if (active === null) {
+        const activeRecord = yield* findTaskRecord(task.id);
+        if (activeRecord === null) {
           if (webhook !== undefined) {
             return yield* new WebhookDeliverySkipped({
               reason: "The task was deleted before this delivery ran.",
@@ -1185,6 +1219,8 @@ export const layer = Layer.effect(
           }
           return { task, threadId: null, dispatchFailed: false };
         }
+        const active = activeRecord.task;
+        const activeProvenance = activeRecord.provenance;
         if (
           webhook !== undefined &&
           (yield* sql`SELECT 1 FROM scheduled_task_webhook_pending WHERE delivery_id = ${webhook.deliveryId} AND state = 'completed'`.pipe(
@@ -1196,6 +1232,20 @@ export const layer = Layer.effect(
             threadId: null,
             dispatchFailed: false,
           };
+        // Reject queued deliveries after pause, same-id recreation or trigger changes.
+        if (webhook !== undefined) {
+          const reason =
+            active.createdAt !== task.createdAt
+              ? "The task was replaced before this delivery ran."
+              : active.schedule.type !== "webhook"
+                ? "The task's trigger changed before this delivery ran."
+                : webhookPolicyBlock !== undefined
+                  ? webhookPolicyBlock
+                  : !active.enabled
+                    ? "The task was paused before this delivery ran."
+                    : null;
+          if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
+        }
         const parsedNextRunAt =
           active.nextRunAt === null ? Option.none() : DateTime.make(active.nextRunAt);
         if (
@@ -1208,6 +1258,42 @@ export const layer = Layer.effect(
               DateTime.toEpochMillis(slot) > DateTime.toEpochMillis(startedAt)))
         ) {
           return { task: active, threadId: null, dispatchFailed: false };
+        }
+        if (activeProvenance.requestedByMemberId === null && !activeProvenance.ownerSealed) {
+          const shared =
+            Option.isNone(memberGrants) ||
+            (yield* memberGrants.value.isSharedProject(active.projectId));
+          if (shared) {
+            const reason = SCHEDULED_TASK_LEGACY_OWNER_SEAL_REQUIRED_MESSAGE;
+            yield* sql`
+              UPDATE scheduled_tasks
+              SET enabled = 0,
+                  next_run_at = NULL,
+                  last_run_status = 'failed',
+                  last_run_error = ${reason},
+                  last_run_at = ${startedAtIso},
+                  updated_at = ${startedAtIso}
+              WHERE task_id = ${active.id}
+            `.pipe(
+              Effect.mapError((cause) =>
+                taskError("Could not pause a legacy schedule task.", {
+                  taskId: active.id,
+                  cause,
+                }),
+              ),
+            );
+            yield* notifyChanged;
+            const updated = (yield* findTask(active.id)) ?? {
+              ...active,
+              enabled: false,
+              nextRunAt: null,
+              lastRunAt: startedAtIso,
+              lastRunStatus: "failed" as const,
+              lastRunError: reason,
+              updatedAt: startedAtIso,
+            };
+            return { task: updated, threadId: null, dispatchFailed: true };
+          }
         }
         // A thread that stays busy would otherwise collect one copy of the
         // prompt per interval. A failed read falls through to the normal send.
@@ -1232,20 +1318,6 @@ export const layer = Layer.effect(
             );
             return { task: active, threadId: null, dispatchFailed: false };
           }
-        }
-        // Reject queued deliveries after pause, same-id recreation or trigger changes.
-        if (webhook !== undefined) {
-          const reason =
-            active.createdAt !== task.createdAt
-              ? "The task was replaced before this delivery ran."
-              : active.schedule.type !== "webhook"
-                ? "The task's trigger changed before this delivery ran."
-                : webhookPolicyBlock !== undefined
-                  ? webhookPolicyBlock
-                  : !active.enabled
-                    ? "The task was paused before this delivery ran."
-                    : null;
-          if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
         }
         // The recipe was removed after this delivery claimed its version, which it no longer owes.
         if (webhook !== undefined && active.github === undefined) {
@@ -1867,7 +1939,9 @@ export const layer = Layer.effect(
       // Look up by the *resolved* id so idempotent creates (commandId replays)
       // keep their run history, and so real load failures propagate instead
       // of silently resetting an existing row.
-      const existingTask = yield* findTask(id);
+      const existingRecord = yield* findTaskRecord(id);
+      const existingTask = existingRecord?.task ?? null;
+      const existingProvenance = existingRecord?.provenance ?? null;
       const refuseRecipe = options?.refuseGitHubRecipe === true;
       if (refuseRecipe && existingTask?.github !== undefined) {
         return yield* taskError(RECIPE_REFUSED, { taskId: id });
@@ -1897,10 +1971,18 @@ export const layer = Layer.effect(
         }
       }
       const dispatchedMember = yield* McpWriteProvenance.McpWriteDispatch;
-      const requestedByMemberId =
-        dispatchedMember === undefined
-          ? existingTask?.requestedByMemberId
-          : Option.getOrUndefined(dispatchedMember);
+      let requestedByMemberId: string | undefined;
+      let ownerSealed: boolean;
+      if (dispatchedMember !== undefined && Option.isSome(dispatchedMember)) {
+        requestedByMemberId = dispatchedMember.value;
+        ownerSealed = false;
+      } else if (existingProvenance !== null && existingProvenance.requestedByMemberId !== null) {
+        requestedByMemberId = existingProvenance.requestedByMemberId;
+        ownerSealed = false;
+      } else {
+        requestedByMemberId = undefined;
+        ownerSealed = true;
+      }
       const keptThreadId =
         input.threadId ?? (input.unbindThread === true ? null : (existingTask?.threadId ?? null));
       // A bound thread belongs to its project, so moving the task leaves it for a new one.
@@ -2036,6 +2118,7 @@ export const layer = Layer.effect(
         threadId === null && input.unbindThread === true ? (existingTask?.threadId ?? null) : null,
         webhook,
         refuseRecipe,
+        ownerSealed,
       );
       yield* notifyChanged;
       return { task: (yield* findTask(id)) ?? task };
@@ -2044,7 +2127,9 @@ export const layer = Layer.effect(
     const setEnabled: ScheduledTaskService["Service"]["setEnabled"] = Effect.fn(
       "ScheduledTaskService.setEnabled",
     )(function* (input) {
-      const existing = yield* loadTask(input.id);
+      const existingRecord = yield* loadTaskRecord(input.id);
+      const existing = existingRecord.task;
+      const existingProvenance = existingRecord.provenance;
       if (existing.enabled === input.enabled) return { task: existing };
       if (
         input.enabled &&
@@ -2067,13 +2152,24 @@ export const layer = Layer.effect(
         input.id,
       );
       const next = nextRunAt({ enabled: input.enabled, schedule: existing.schedule }, now);
+      const dispatchedMember = yield* McpWriteProvenance.McpWriteDispatch;
+      let nextMemberId = existingProvenance.requestedByMemberId;
+      let nextOwnerSealed = existingProvenance.ownerSealed;
+      if (dispatchedMember !== undefined && Option.isSome(dispatchedMember)) {
+        nextMemberId = dispatchedMember.value;
+        nextOwnerSealed = false;
+      } else if (input.enabled && nextMemberId === null) {
+        nextOwnerSealed = true;
+      }
       // RETURNING so a task deleted between the load and this UPDATE is a
       // visible not-found error, not a false success.
       const updated = yield* sql<{ task_id: string }>`
           UPDATE scheduled_tasks
           SET enabled = ${input.enabled ? 1 : 0},
               next_run_at = ${next},
-              updated_at = ${iso(now)}
+              updated_at = ${iso(now)},
+              requested_by_member_id = ${nextMemberId},
+              owner_sealed = ${nextOwnerSealed ? 1 : 0}
           WHERE task_id = ${input.id}
           RETURNING task_id
         `.pipe(
@@ -2086,7 +2182,12 @@ export const layer = Layer.effect(
       }
       yield* notifyChanged;
       return {
-        task: { ...existing, enabled: input.enabled, nextRunAt: next, updatedAt: iso(now) },
+        task: (yield* findTask(input.id)) ?? {
+          ...existing,
+          enabled: input.enabled,
+          nextRunAt: next,
+          updatedAt: iso(now),
+        },
       };
     });
 

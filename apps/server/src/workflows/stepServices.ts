@@ -14,6 +14,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { checkOptions } from "./options.ts";
 import { type StepReferences, stepReferences } from "./runReferences.ts";
 import type { WorkflowDefinition } from "./workflow.ts";
+import * as WorkflowRunProvenance from "./WorkflowRunProvenance.ts";
 import { type SubjectInput, subjectReference, WorkflowForge } from "./WorkflowForge.ts";
 import type { WorkflowError, WorkflowInputError } from "./Workflows.ts";
 import {
@@ -260,7 +261,9 @@ export const forStep = (
       Runs.of({
         start: Effect.fn("Runs.start")(function* (workflow, input, options) {
           const engine = yield* engineOf(link);
-          return yield* engine.start(workflow, input, options);
+          return yield* engine
+            .start(workflow, input, options)
+            .pipe(Effect.provideService(WorkflowRunProvenance.WorkflowRunOrigin, runId));
         }),
         cancel: Effect.fn("Runs.cancel")(function* (target, reason) {
           // Cancelling interrupts the run, and this step is the run: it would cut itself off

@@ -19,6 +19,7 @@ import { useRef, useState } from "react";
 import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { workflowPauseReasonText } from "@t3tools/client-runtime/contract-labels";
 import { RelativeTime } from "../../components/RelativeTime";
 import { AppBar } from "../../components/ui/AppBar";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
@@ -281,7 +282,9 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
       <Text className="font-t3-medium text-sm text-danger-foreground">
         {gt({ context: "workflow run status" })`Paused`}
       </Text>
-      <Text className="text-sm text-foreground">{run.detail ?? gt`A step failed.`}</Text>
+      <Text className="text-sm text-foreground">
+        {workflowPauseReasonText(run.detail, m) ?? gt`A step failed.`}
+      </Text>
       <Text className="text-xs text-foreground-muted">
         {run.retired
           ? gt`It cannot go on until its workflow version is registered again.`

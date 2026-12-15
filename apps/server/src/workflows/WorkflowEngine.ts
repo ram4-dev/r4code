@@ -350,31 +350,49 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           problem: `The run of ${name} under this key was skipped and has since been deleted, so it is not started again. Give the start a key of its own.`,
         });
       }
-      let requestedByMemberId: string | null = null;
+      let insertProvenance = WorkflowRunProvenance.unattributableWorkflowRun;
       if (earlier === undefined) {
-        if (options.parent !== undefined) {
-          requestedByMemberId = Option.isNone(sql)
-            ? null
-            : yield* WorkflowRunProvenance.workflowRunMemberId(sql.value, options.parent.runId);
+        const inheritedFrom = (parentRunId: string) =>
+          Option.isNone(sql)
+            ? Effect.succeed(WorkflowRunProvenance.inheritedWorkflowRunProvenance(null))
+            : WorkflowRunProvenance.workflowRunProvenance(sql.value, parentRunId).pipe(
+                Effect.map(WorkflowRunProvenance.inheritedWorkflowRunProvenance),
+              );
+        const originRunId = yield* WorkflowRunProvenance.WorkflowRunOrigin;
+        if (originRunId !== undefined) {
+          insertProvenance = yield* inheritedFrom(originRunId);
+        } else if (options.parent !== undefined) {
+          insertProvenance = yield* inheritedFrom(options.parent.runId);
+        } else if (yield* WorkflowRunProvenance.WorkflowTriggerOrigin) {
+          insertProvenance = WorkflowRunProvenance.ownerSealedWorkflowRun;
         } else {
           const dispatched = yield* McpWriteProvenance.McpWriteDispatch;
-          requestedByMemberId =
-            dispatched === undefined ? null : (Option.getOrUndefined(dispatched) ?? null);
-        }
-        if (requestedByMemberId !== null) {
-          if (isUnattributableMemberId(requestedByMemberId)) {
-            return yield* new WorkflowInputError({
-              problem:
-                "This workflow run cannot be attributed to a member or the owner, so it cannot start.",
-            });
-          }
-          const grants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
-          if (Option.isSome(grants)) {
-            const member = yield* grants.value.member(requestedByMemberId);
-            if (Option.isNone(member)) {
+          if (dispatched === undefined) {
+            insertProvenance = WorkflowRunProvenance.unattributableWorkflowRun;
+          } else if (Option.isNone(dispatched)) {
+            insertProvenance = WorkflowRunProvenance.ownerSealedWorkflowRun;
+          } else {
+            const memberId = dispatched.value;
+            if (isUnattributableMemberId(memberId)) {
               return yield* new WorkflowInputError({
-                problem: "The member this workflow runs for no longer exists.",
+                problem:
+                  "This workflow run cannot be attributed to a member or the owner, so it cannot start.",
               });
+            }
+            insertProvenance = { requestedByMemberId: memberId, ownerSealed: false };
+          }
+        }
+        const requestedByMemberId = insertProvenance.requestedByMemberId;
+        if (requestedByMemberId !== null) {
+          if (!isUnattributableMemberId(requestedByMemberId)) {
+            const grants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
+            if (Option.isSome(grants)) {
+              const member = yield* grants.value.member(requestedByMemberId);
+              if (Option.isNone(member)) {
+                return yield* new WorkflowInputError({
+                  problem: "The member this workflow runs for no longer exists.",
+                });
+              }
             }
           }
           if (Option.isNone(sql)) {
@@ -398,21 +416,25 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // The row is written first, with who waits for it: the run's own first step writes the same
       // row without that, and whichever write lands first is the one that stays.
       const runId = yield* engine.executionId(payload);
-      yield* store.runStarted({
-        runId,
-        workflow: definition.name,
-        version: definition.version,
-        engineTag: engineTag(definition),
-        idempotencyKey: options.idempotencyKey,
-        input: payload.input,
-        parent: options.parent,
-      });
+      yield* store
+        .runStarted({
+          runId,
+          workflow: definition.name,
+          version: definition.version,
+          engineTag: engineTag(definition),
+          idempotencyKey: options.idempotencyKey,
+          input: payload.input,
+          parent: options.parent,
+        })
+        .pipe(
+          Effect.provideService(
+            WorkflowRunProvenance.WorkflowRunInsertProvenance,
+            insertProvenance,
+          ),
+        );
       // The key is unique, so the row holding it is the run, even one another version started.
       const holder = yield* store.runByKey(name, options.idempotencyKey);
       if (holder !== undefined && holder.run_id !== runId) return yield* other(holder);
-      if (earlier === undefined && requestedByMemberId !== null && Option.isSome(sql)) {
-        yield* WorkflowRunProvenance.setWorkflowRunMemberId(sql.value, runId, requestedByMemberId);
-      }
       if (earlier === undefined && options.subject !== undefined) {
         yield* subjectSet(store, runId, options.subject);
       }
@@ -485,6 +507,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
               { scheduledAt },
               { idempotencyKey: `trigger:${id}:${scheduledAt}` },
             ).pipe(
+              Effect.provideService(WorkflowRunProvenance.WorkflowTriggerOrigin, true),
               Effect.as(true),
               Effect.catch((error) =>
                 Effect.as(
@@ -611,6 +634,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
                 const key = `trigger:${id}:${entry.url}`;
                 if (!turnedDown.has(key) && !(yield* store.runSeen(definition.name, key))) {
                   yield* start(definition.name, entry, { idempotencyKey: key }).pipe(
+                    Effect.provideService(WorkflowRunProvenance.WorkflowTriggerOrigin, true),
                     // What started the run is the first thing it touched.
                     Effect.flatMap(({ runId }) =>
                       noteFor(
@@ -745,7 +769,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         }
         hookStarts.set(hook.hookId, [...recent, now]);
       }
-      return Option.some(yield* start(hook.workflow, delivery.request, { idempotencyKey }));
+      return Option.some(
+        yield* start(hook.workflow, delivery.request, { idempotencyKey }).pipe(
+          Effect.provideService(WorkflowRunProvenance.WorkflowTriggerOrigin, true),
+        ),
+      );
     },
   );
 
@@ -821,7 +849,13 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       yield* send(wait, WorkflowStore.jsonValue(wait.woke_json ?? "null") as typeof Woke.Type);
     }
   });
-  const resume: Workflows["Service"]["resume"] = (runId) => resumeRun(runId);
+  const resume: Workflows["Service"]["resume"] = Effect.fn("Workflows.resume")(function* (runId) {
+    const dispatched = yield* McpWriteProvenance.McpWriteDispatch;
+    if ((dispatched === undefined || Option.isNone(dispatched)) && Option.isSome(sql)) {
+      yield* WorkflowRunProvenance.sealWorkflowRunOwner(sql.value, runId);
+    }
+    return yield* resumeRun(runId);
+  });
 
   /** A run the engine holds as failed while its row says it goes on: paused, after all. */
   const reconcile = Effect.fn("WorkflowEngine.reconcile")(function* (row: WorkflowStore.RunRow) {

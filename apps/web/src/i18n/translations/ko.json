@@ -267,6 +267,8 @@
   "b6bcd5a674924f68": "풀 리퀘스트",
   "b1b6544a2908aef6": "이슈",
   "883cb1fd1467ce6f": "사용량",
+  "b58d300f627848f9": "This workflow run was recorded before owner provenance was added, so it cannot run in a shared project. The owner must resume the run to confirm it as the owner's.",
+  "7f3c66e249f7fab8": "This scheduled task was saved before owner provenance was recorded, so it cannot run in a shared project. Re-enable or edit the task to run it again as the owner's.",
   "a4656c0da1840e7b": [
     ["names"],
     "을(를) 사용하려면 ",
@@ -6156,6 +6158,7 @@
   "5fe8a6634a3529f6": "피드백 보내는 중",
   "67a503b54c93e830": "메시지 불러오는 중",
   "1d71de619ed453a1": "워크트리 준비 중",
+  "f9c83dff2a8045a8": "This is a bot's thread. Mention the bot on the board to give it more work.",
   "14e47f82040ceff1": "명령을 복사하는 중 클립보드 API를 사용할 수 없습니다.",
   "fe23c9028563a843": "명령을 클립보드에 복사하지 못했습니다.",
   "53aa3165c34a2082": "명령 복사",
@@ -21835,6 +21838,5 @@
   "8a7fde7c3ead39fc": "검토 가이드 준비됨",
   "6d7f7e9d1c304fbf": "검토 가이드 실패",
   "3c0251c48f1b09b1": "가이드 열기",
-  "f105ebba00bd4f07": "검토 가이드를 시작할 수 없습니다",
-  "f9c83dff2a8045a8": "This is a bot's thread. Mention the bot on the board to give it more work."
+  "f105ebba00bd4f07": "검토 가이드를 시작할 수 없습니다"
 }

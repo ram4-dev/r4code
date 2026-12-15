@@ -1,5 +1,8 @@
 import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
-import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
+import {
+  managedCapabilityDenial,
+  scheduledTaskRunErrorText,
+} from "@t3tools/client-runtime/contract-labels";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -1684,7 +1687,7 @@ function EnvironmentTasks({
               {task.lastRunError ? (
                 <Text className="text-sm text-danger-foreground" numberOfLines={2}>
                   <T>
-                    Last run failed: <Var>{task.lastRunError}</Var>
+                    Last run failed: <Var>{scheduledTaskRunErrorText(task.lastRunError, m)}</Var>
                   </T>
                 </Text>
               ) : null}

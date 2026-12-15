@@ -1492,11 +1492,14 @@ const provideRegistrationServices = <Services>() =>
  * built with the server are provided here; `McpInvocationContext` is left to
  * the transport, whose auth middleware resolves it per request.
  */
+const registeredToolkits = new Map<object, object>();
+
 export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, RX>(
   toolkit: Toolkit.Toolkit<Tools>,
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX>,
-) =>
-  Layer.effectDiscard(
+) => {
+  registeredToolkits.set(toolkit, toolkit);
+  return Layer.effectDiscard(
     withToolAnalytics(
       withToolResultCapture(
         withToolSpans(
@@ -1515,6 +1518,12 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
     Layer.provide(McpServer.McpServer.layer),
     Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
   );
+};
+
+let registeredServerToolkits: ReadonlyArray<object> = [];
+
+export const registeredToolAccess = () =>
+  registeredServerToolkits.flatMap((toolkit) => McpToolAccess.toolAccessDeclarations(toolkit));
 
 const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, EX, RX>(
   register: Effect.Effect<A, E, R>,
@@ -1867,6 +1876,8 @@ export const layerToolSearch = Layer.mergeAll(
   Layer.effectDiscard(registerToolCall()),
   layerDeferredListing,
 ).pipe(Layer.provide(layerToolExposure));
+
+registeredServerToolkits = [...registeredToolkits.values()];
 
 /**
  * A webhook subscription belongs to the outside client's session. Its id is the same for the

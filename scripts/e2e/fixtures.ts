@@ -34,7 +34,10 @@ export const test = base.extend<E2eFixtures>({
           throw new Error(`No E2E member with role "${role}" in state`);
         }
         const pairingUrl = await mintMemberPairingUrl(e2e.home, e2e.origin, member.memberId);
-        const context = await browser.newContext({ baseURL: e2e.origin });
+        const context = await browser.newContext({
+          baseURL: e2e.origin,
+          storageState: { cookies: [], origins: [] },
+        });
         contexts.push(context);
         const page = await context.newPage();
         await page.goto(pairingUrl);

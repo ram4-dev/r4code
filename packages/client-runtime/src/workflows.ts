@@ -1,4 +1,5 @@
 import { mFallback, msg } from "gt-i18n";
+import { workflowPauseReasonText } from "./contractLabels.ts";
 import type { M } from "gt-i18n";
 import {
   type IssueRef,
@@ -494,7 +495,7 @@ const firstLine = (text: string) => text.trim().split("\n", 1)[0]!.trim();
 /** What a run is at right now, as the line under its title. */
 export function workflowRunNow(node: WorkflowRunNode, resolve: M = mFallback): string {
   const { run } = node;
-  const detail = run.detail?.trim() ?? "";
+  const detail = workflowPauseReasonText(run.detail, resolve)?.trim() ?? "";
   const asked = node.questions[0];
   if (asked !== undefined) {
     const more = node.questions.length - 1;

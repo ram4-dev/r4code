@@ -1,10 +1,12 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import * as Workflows from "../../../workflows/Workflows.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as McpWriteProvenance from "../../McpWriteProvenance.ts";
 import { WORKFLOW_READ_ACTIONS, WorkflowToolkit } from "./tools.ts";
 
 const invalid = (message: string) =>
@@ -57,6 +59,14 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
         const workflows = yield* Workflows.Workflows;
         // A hook's path holds its secret, and posting to it starts a run.
         if (input.action === "hooks") {
+          const provenance = yield* McpWriteProvenance.McpWriteProvenance;
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          if (scope.client?.linked === true || Option.isSome(provenance)) {
+            return yield* new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message: "Only the owner can read workflow hook paths.",
+            });
+          }
           return { hooks: yield* workflows.hooks.pipe(Effect.mapError(refused)) };
         }
         if (input.action === "start") {

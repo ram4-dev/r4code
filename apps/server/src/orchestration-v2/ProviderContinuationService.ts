@@ -256,6 +256,11 @@ export const layer = Layer.effectDiscard(
               threadId: request.threadId,
               providerThreadId: request.providerThreadId,
             });
+            if (request.clearIfCurrent !== undefined) {
+              yield* request.clearIfCurrent();
+            } else if (request.dispatchIfCurrent !== undefined) {
+              yield* request.dispatchIfCurrent(Effect.void);
+            }
             return;
           }
           yield* bots.value.admitServerTurn(request.threadId, messageId);

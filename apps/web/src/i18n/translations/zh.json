@@ -239,6 +239,8 @@
   "b6bcd5a674924f68": "PR",
   "b1b6544a2908aef6": "问题",
   "883cb1fd1467ce6f": "用量",
+  "b58d300f627848f9": "This workflow run was recorded before owner provenance was added, so it cannot run in a shared project. The owner must resume the run to confirm it as the owner's.",
+  "7f3c66e249f7fab8": "This scheduled task was saved before owner provenance was recorded, so it cannot run in a shared project. Re-enable or edit the task to run it again as the owner's.",
   "a4656c0da1840e7b": [
     "使用 ",
     ["names"],
@@ -5987,6 +5989,7 @@
   "5fe8a6634a3529f6": "正在发送反馈",
   "67a503b54c93e830": "正在加载消息",
   "1d71de619ed453a1": "正在准备工作树",
+  "f9c83dff2a8045a8": "This is a bot's thread. Mention the bot on the board to give it more work.",
   "14e47f82040ceff1": "复制命令时剪贴板 API 不可用。",
   "fe23c9028563a843": "无法将命令复制到剪贴板。",
   "53aa3165c34a2082": "复制命令",
@@ -21453,6 +21456,5 @@
   "8a7fde7c3ead39fc": "审查导览已就绪",
   "6d7f7e9d1c304fbf": "审查导览生成失败",
   "3c0251c48f1b09b1": "打开导览",
-  "f105ebba00bd4f07": "无法开始生成审查导览",
-  "f9c83dff2a8045a8": "This is a bot's thread. Mention the bot on the board to give it more work."
+  "f105ebba00bd4f07": "无法开始生成审查导览"
 }

@@ -1,5 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
+import {
+  managedCapabilityDenial,
+  scheduledTaskRunErrorText,
+} from "@t3tools/client-runtime/contract-labels";
 import {
   DEFAULT_WEBHOOK_PROMPT,
   emptyWebhookFilterDraft,
@@ -233,7 +236,9 @@ function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now
             ) : null}
             {task.lastRunError ? (
               <Text fontSize={14} color={theme.danger} numberOfLines={2}>
-                {m(msg`Last run failed: ${{ error: task.lastRunError }}`)}
+                {m(
+                  msg`Last run failed: ${{ error: scheduledTaskRunErrorText(task.lastRunError, m) }}`,
+                )}
               </Text>
             ) : null}
           </Pressable>

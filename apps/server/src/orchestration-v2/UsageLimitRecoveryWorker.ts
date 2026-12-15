@@ -116,11 +116,12 @@ const makeSweep = Effect.gen(function* () {
     });
     let acted = false;
     for (const thread of candidates) {
-      // A bot's settled run has nothing left to resume, so its thread is not this sweep's work.
+      // A bot's settled run has nothing left to resume, and a deleted bot's thread has no run.
       if (
         Option.isSome(bots) &&
-        Option.isSome(yield* bots.value.botForThread(thread.id)) &&
-        Option.isNone(yield* bots.value.openRunTurn(thread.id))
+        (yield* bots.value.isBotThread(thread.id)) &&
+        (Option.isNone(yield* bots.value.botForThread(thread.id)) ||
+          Option.isNone(yield* bots.value.openRunTurn(thread.id)))
       ) {
         continue;
       }

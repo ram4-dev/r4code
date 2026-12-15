@@ -11,6 +11,7 @@ import {
   type WorkflowFeedRow,
   type WorkflowRunNode,
 } from "@t3tools/client-runtime/workflows";
+import { workflowPauseReasonText } from "@t3tools/client-runtime/contract-labels";
 import type { WorkflowQuestion } from "@t3tools/contracts";
 import { useGT, useMessages, plural, part as gtPart } from "gt-react-native";
 import type { ReactNode } from "react";
@@ -350,7 +351,8 @@ export function WorkflowTimeline(props: {
     }
   };
   const asideOf = (beat: WorkflowBeat): string | null => {
-    if (beat.status === "failed") return workflowOneLine(beat.detail ?? gt`failed`);
+    if (beat.status === "failed")
+      return workflowOneLine(workflowPauseReasonText(beat.detail, m) ?? gt`failed`);
     if (beat.status === "running") return null;
     switch (beat.kind) {
       case "agent": {
@@ -588,7 +590,7 @@ export function WorkflowTimeline(props: {
                 ? gt({ context: "how a workflow run ended" })`Skipped`
                 : gt({ context: "how a workflow run ended" })`Cancelled`
           }
-          aside={run.detail}
+          aside={workflowPauseReasonText(run.detail, m)}
           verb={null}
           time={null}
         />

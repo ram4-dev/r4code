@@ -134,6 +134,7 @@ import {
   requireThreadScope,
   threadLinkFor,
 } from "./McpInvocationContext.ts";
+import * as McpWriteProvenance from "./McpWriteProvenance.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import {
   interactionModeRank,
@@ -3525,6 +3526,9 @@ const make = Effect.gen(function* () {
     createThreads: Effect.fn("OrchestratorMcpService.createThreads")(
       function* (callerScope, input) {
         const { scope, parent } = yield* loadThreadCaller(callerScope, "create_threads");
+        const provenance = McpWriteProvenance.requestedByMemberIdOf(
+          yield* McpWriteProvenance.McpWriteProvenance,
+        );
         const parentRun = ThreadManagementService.latestActiveRun(parent);
         if (
           parentRun === undefined ||
@@ -3603,6 +3607,7 @@ const make = Effect.gen(function* () {
                       }),
                       text: request.prompt,
                       attachments: [],
+                      ...(provenance === undefined ? {} : { requestedByMemberId: provenance }),
                     };
               const created = yield* threadManagement
                 .dispatch({
@@ -3966,6 +3971,9 @@ const make = Effect.gen(function* () {
       } satisfies OrchestratorMcpThreadReadResult;
     }),
     sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(function* (scope, input) {
+      const provenance = McpWriteProvenance.requestedByMemberIdOf(
+        yield* McpWriteProvenance.McpWriteProvenance,
+      );
       // A bot's run thread takes no turns from an agent either: the board is how it gets work.
       if (Option.isSome(bots) && (yield* bots.value.isBotThread(input.threadId))) {
         return yield* failure("capability_denied", BOT_THREAD_TAKES_NO_MESSAGES);
@@ -4001,6 +4009,7 @@ const make = Effect.gen(function* () {
           mode,
           ...(input.freshContext ? { freshContext: true } : {}),
           ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+          ...(provenance === undefined ? {} : { requestedByMemberId: provenance }),
           createdBy: "agent",
           creationSource: "mcp",
         })

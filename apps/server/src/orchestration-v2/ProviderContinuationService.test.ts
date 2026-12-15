@@ -23,6 +23,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as ProjectBotRegistry from "../bots/ProjectBotRegistry.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderContinuationService from "./ProviderContinuationService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -478,6 +479,61 @@ describe("ProviderContinuationService", () => {
       );
     });
   });
+  it.effect(
+    "a bot continuation dispatches while its window is open and releases when closed",
+    () => {
+      return Effect.gen(function* () {
+        const dispatched = yield* Queue.unbounded<unknown>();
+        const admitted = yield* Ref.make<ReadonlyArray<MessageId>>([]);
+        const cleared = yield* Deferred.make<void>();
+        let open = true;
+        const layerThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadRecords: () => Effect.succeed(projection),
+          dispatch: (command) => Queue.offer(dispatched, command).pipe(Effect.as({} as never)),
+        });
+        const bots = Layer.mock(ProjectBotRegistry.ProjectBotRegistry)({
+          botForThread: () => Effect.succeedSome({} as never),
+          openRunTurn: () =>
+            open ? Effect.succeedSome(MessageId.make("bot-run:open")) : Effect.succeedNone,
+          admitServerTurn: (_threadId, messageId) =>
+            Ref.update(admitted, (current) => [...current, messageId]),
+        });
+        const layerWorker = ProviderContinuationService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              ProviderContinuationRequests.layer,
+              layerThreads,
+              bots,
+            ),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+          yield* requests.offer({ ...request(), messageId: MessageId.make("bot-continuation") });
+          const command = (yield* Queue.take(dispatched)) as { readonly messageId: MessageId };
+          assert.equal(command.messageId, MessageId.make("bot-continuation"));
+          assert.deepEqual(yield* Ref.get(admitted), [MessageId.make("bot-continuation")]);
+
+          open = false;
+          yield* requests.offer({
+            ...request(),
+            messageId: MessageId.make("bot-continuation-closed"),
+            clearIfCurrent: () => Deferred.succeed(cleared, undefined),
+          });
+          yield* Deferred.await(cleared);
+          yield* Effect.yieldNow;
+          assert.isTrue(Option.isNone(yield* Queue.poll(dispatched)));
+          assert.deepEqual(yield* Ref.get(admitted), [MessageId.make("bot-continuation")]);
+        }).pipe(
+          Effect.provide(Layer.merge(ProviderContinuationRequests.layer, layerWorker)),
+          Effect.scoped,
+        );
+      });
+    },
+  );
+
   it.effect(
     "a wake held by another thread's parent lock does not delay other threads' wakes",
     () => {

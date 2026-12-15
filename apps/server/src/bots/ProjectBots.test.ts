@@ -17,6 +17,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   ThreadId,
+  UNATTRIBUTABLE_MEMBER_ID,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -28,7 +29,7 @@ import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
-import type * as SqlClient from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
 import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
@@ -194,13 +195,17 @@ const layerRepository = Repository.layer.pipe(Layer.provideMerge(SqlitePersisten
 
 /** Rows written before the service starts, as a restart finds them. */
 const layerSeeded = (
-  seed: (repository: Repository.ProjectBotRepository["Service"]) => Effect.Effect<void>,
+  seed: (
+    repository: Repository.ProjectBotRepository["Service"],
+    sql: SqlClient.SqlClient,
+  ) => Effect.Effect<void>,
 ) =>
   Layer.effect(
     Repository.ProjectBotRepository,
     Effect.gen(function* () {
       const repository = yield* Repository.ProjectBotRepository;
-      yield* seed(repository);
+      const sql = yield* SqlClient.SqlClient;
+      yield* seed(repository, sql);
       return repository;
     }),
   ).pipe(Layer.provide(Repository.layer));
@@ -674,6 +679,250 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
     }).pipe(Effect.provide(layerRepository)),
   );
 
+  it.effect("a restart rebuilds the open window from the thread's server-started runs", () =>
+    Effect.gen(function* () {
+      const repository = yield* Repository.ProjectBotRepository;
+      const sql = yield* SqlClient.SqlClient;
+      const at = "2026-12-09T00:00:00.000Z";
+      const bot: ProjectBot = {
+        ...botInput(),
+        botId: ProjectBotId.make("bot-seeded-continuations"),
+        notes: "",
+        notesVersion: 0,
+        status: "active",
+        createdAt: DateTime.makeUnsafe(at),
+        updatedAt: DateTime.makeUnsafe(at),
+      };
+      const event = (
+        kind: ProjectBotEventKind,
+        runId: ProjectBotRunId | null = null,
+      ): Repository.NewProjectBotEvent => ({
+        botId: bot.botId,
+        botName: bot.name,
+        projectId: projectA,
+        kind,
+        actor: BOARD_OWNER_PARTICIPANT_ID,
+        actorName: "Owner",
+        runId,
+        detail: null,
+        at,
+      });
+      yield* repository.upsertBot(
+        {
+          botId: bot.botId,
+          projectId: bot.projectId,
+          name: bot.name,
+          settingsJson: ProjectBotRegistry.settingsJsonOf(bot),
+          notes: bot.notes,
+          notesVersion: bot.notesVersion,
+          status: bot.status,
+          createdAt: at,
+          updatedAt: at,
+        },
+        event("created"),
+      );
+      const threadId = ThreadId.make("thread:seeded-continuations");
+      const runId = ProjectBotRunId.make("bot-run:seeded-continuations");
+      yield* repository.insertRun(
+        {
+          runId,
+          botId: bot.botId,
+          projectId: projectA,
+          postId: null,
+          invokedBy: BOARD_OWNER_PARTICIPANT_ID,
+          invokedByName: "Owner",
+          requestedByMemberId: null,
+          hop: 0,
+          prompt: "Review the diff.",
+          createdBy: "user",
+          queuedAt: at,
+        },
+        event("invoked", runId),
+      );
+      yield* repository.transitionRun({
+        runId,
+        from: "queued",
+        to: "running",
+        threadId,
+        notesVersion: bot.notesVersion,
+        startedAt: at,
+        event: event("run_started", runId),
+      });
+      const continuationId = MessageId.make("bot-continuation:seeded");
+      const answerId = MessageId.make("bot-answer:seeded");
+      const clientTurnId = MessageId.make("message:seeded-client");
+      const addProjectionRun = (id: string, ordinal: number, payload: Record<string, unknown>) =>
+        sql`INSERT INTO orchestration_v2_projection_runs ${sql.insert({
+          run_id: id,
+          thread_id: threadId,
+          ordinal,
+          provider: "codex",
+          status: "completed",
+          requested_at: at,
+          payload_json: JSON.stringify({ id, threadId, ...payload }),
+        })}`;
+      yield* addProjectionRun("run:seeded-start", 1, {
+        userMessageId: `bot-run:${runId}`,
+        serverStarted: true,
+      });
+      yield* addProjectionRun("run:seeded-continuation", 2, {
+        userMessageId: continuationId,
+        serverStarted: true,
+      });
+      yield* addProjectionRun("run:seeded-answer", 3, {
+        userMessageId: answerId,
+        serverStarted: true,
+      });
+      yield* addProjectionRun("run:seeded-client", 4, {
+        userMessageId: clientTurnId,
+      });
+
+      const open = yield* ProjectBotRegistry.make;
+      const registry = Option.some(open);
+      for (const messageId of [MessageId.make(`bot-run:${runId}`), continuationId, answerId]) {
+        expect(
+          yield* ProjectBotRegistry.botStartRefusal(
+            registry,
+            threadId,
+            { messageId, serverStarted: true, continuesRun: false },
+            projectA,
+            false,
+          ),
+        ).toBeUndefined();
+      }
+      expect(
+        yield* ProjectBotRegistry.botStartRefusal(
+          registry,
+          threadId,
+          { messageId: clientTurnId, serverStarted: true, continuesRun: false },
+          projectA,
+          false,
+        ),
+      ).toBe("The bot runs only the mentions it was woken by.");
+    }).pipe(Effect.provide(layerRepository)),
+  );
+
+  it.effect("a usage-limit resume turn does not count as another running bot run", () => {
+    const at = "2026-12-09T00:00:00.000Z";
+    const runningThread = ThreadId.make("thread:seeded-resume-quota");
+    const runningRun = ProjectBotRunId.make("bot-run:seeded-resume-quota");
+    const queuedRun = ProjectBotRunId.make("bot-run:seeded-resume-quota-queued");
+    const continuationId = MessageId.make("bot-resume:seeded-quota");
+    const seed = (
+      repository: Repository.ProjectBotRepository["Service"],
+      sql: SqlClient.SqlClient,
+    ) =>
+      Effect.gen(function* () {
+        const bot: ProjectBot = {
+          ...botInput({ maxConcurrentRuns: 1 }),
+          botId: ProjectBotId.make("bot-seeded-quota"),
+          notes: "",
+          notesVersion: 0,
+          status: "active",
+          createdAt: DateTime.makeUnsafe(at),
+          updatedAt: DateTime.makeUnsafe(at),
+        };
+        const event = (
+          kind: ProjectBotEventKind,
+          runId: ProjectBotRunId | null = null,
+        ): Repository.NewProjectBotEvent => ({
+          botId: bot.botId,
+          botName: bot.name,
+          projectId: projectA,
+          kind,
+          actor: BOARD_OWNER_PARTICIPANT_ID,
+          actorName: "Owner",
+          runId,
+          detail: null,
+          at,
+        });
+        yield* repository.upsertBot(
+          {
+            botId: bot.botId,
+            projectId: bot.projectId,
+            name: bot.name,
+            settingsJson: ProjectBotRegistry.settingsJsonOf(bot),
+            notes: bot.notes,
+            notesVersion: bot.notesVersion,
+            status: bot.status,
+            createdAt: at,
+            updatedAt: at,
+          },
+          event("created"),
+        );
+        const addRun = (runId: ProjectBotRunId, prompt: string) =>
+          repository.insertRun(
+            {
+              runId,
+              botId: bot.botId,
+              projectId: projectA,
+              postId: null,
+              invokedBy: BOARD_OWNER_PARTICIPANT_ID,
+              invokedByName: "Owner",
+              requestedByMemberId: null,
+              hop: 0,
+              prompt,
+              createdBy: "user",
+              queuedAt: at,
+            },
+            event("invoked", runId),
+          );
+        yield* addRun(runningRun, "First run.");
+        yield* repository.transitionRun({
+          runId: runningRun,
+          from: "queued",
+          to: "running",
+          threadId: runningThread,
+          notesVersion: bot.notesVersion,
+          startedAt: at,
+          event: event("run_started", runningRun),
+        });
+        yield* addRun(queuedRun, "Second run.");
+        const addProjectionRun = (id: string, ordinal: number, payload: Record<string, unknown>) =>
+          sql`INSERT INTO orchestration_v2_projection_runs ${sql.insert({
+            run_id: id,
+            thread_id: runningThread,
+            ordinal,
+            provider: "codex",
+            status: "completed",
+            requested_at: at,
+            payload_json: JSON.stringify({ id, threadId: runningThread, ...payload }),
+          })}`;
+        yield* addProjectionRun("run:quota-start", 1, {
+          userMessageId: `bot-run:${runningRun}`,
+          serverStarted: true,
+        });
+        yield* addProjectionRun("run:quota-resume", 2, {
+          userMessageId: continuationId,
+          serverStarted: true,
+        });
+      }).pipe(Effect.orDie);
+
+    return Effect.gen(function* () {
+      const bots = yield* ProjectBots.ProjectBots;
+      const threads = yield* Threads;
+      const registry = yield* ProjectBotRegistry.ProjectBotRegistry;
+      // The usage-limit resume turn is admitted by the open run window.
+      expect(yield* registry.admitsRunTurn(runningThread, continuationId)).toBe(true);
+      // The bot's one slot is held by its running run, not by its extra turn.
+      yield* bots.update(owner, {
+        ...botInput({ maxConcurrentRuns: 1 }),
+        botId: ProjectBotId.make("bot-seeded-quota"),
+      });
+      expect(yield* Queue.size(threads.launched)).toBe(0);
+      const waiting = yield* bots.snapshot(projectA);
+      expect(waiting.runs.map((run) => run.status).toSorted()).toEqual(["queued", "running"]);
+
+      yield* Deferred.succeed(endOf(threads, runningThread), "completed");
+      const launch = yield* Queue.take(threads.launched);
+      expect(launch.threadId).toBe(ThreadId.make("bot-run-seeded-resume-quota-queued"));
+    }).pipe(
+      Effect.provide(
+        layerWith(layerSeeded(seed), new Set(), (threadId) => threadId === runningThread),
+      ),
+    );
+  });
+
   it.effect("a relaunch after a crash writes the notes its prompt showed", () => {
     const restartedThread = ThreadId.make("thread:restarted-run");
     const restartedRunId = ProjectBotRunId.make("bot-run:restarted");
@@ -767,6 +1016,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
     const relaunched = ThreadId.make("thread:relaunched-run");
     const queuedThread = ThreadId.make("bot-run-queued");
     const brokenRun = ProjectBotRunId.make("bot-run:broken");
+    const brokenQueuedRun = ProjectBotRunId.make("bot-run:broken-queued");
     const wholeRun = ProjectBotRunId.make("bot-run:whole");
     const queuedRun = ProjectBotRunId.make("bot-run:queued");
     const warnings: string[] = [];
@@ -849,6 +1099,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
         for (const bot of [broken, whole, waiting]) yield* addBot(bot);
         yield* addRun(broken, brokenRun, "Review the broken diff.");
         yield* startRun(broken, brokenRun, unreadable);
+        yield* addRun(broken, brokenQueuedRun, "Review the broken queue.");
         yield* addRun(whole, wholeRun, "Review the whole diff.");
         yield* startRun(whole, wholeRun, relaunched);
         yield* addRun(waiting, queuedRun, "Triage the queue.");
@@ -856,16 +1107,30 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
 
     return Effect.gen(function* () {
       const threads = yield* Threads;
-      const launches = [yield* Queue.take(threads.launched), yield* Queue.take(threads.launched)];
+      const repository = yield* Repository.ProjectBotRepository;
+      const registry = yield* ProjectBotRegistry.ProjectBotRegistry;
+      const launches = [
+        yield* Queue.take(threads.launched),
+        yield* Queue.take(threads.launched),
+        yield* Queue.take(threads.launched),
+      ];
+      const brokenQueuedThread = ThreadId.make("bot-run-broken-queued");
       expect(launches.map((launch) => launch.threadId).toSorted()).toEqual(
-        [relaunched, queuedThread].toSorted(),
+        [brokenQueuedThread, relaunched, queuedThread].toSorted(),
       );
       expect(
         launches.find((launch) => launch.threadId === relaunched)?.initialMessage?.text,
       ).toContain("Review the whole diff.");
       expect(
+        launches.find((launch) => launch.threadId === brokenQueuedThread)?.initialMessage?.text,
+      ).toContain("Review the broken queue.");
+      expect(
         launches.find((launch) => launch.threadId === queuedThread)?.initialMessage?.text,
       ).toContain("Triage the queue.");
+      const failed = yield* repository.getRun(brokenRun);
+      expect(failed?.status).toBe("failed");
+      expect(failed?.detail).toBe("The run's thread could not be followed.");
+      expect(Option.isNone(yield* registry.openRunTurn(unreadable))).toBe(true);
       expect(
         warnings.filter(
           (line) => line.includes("Bot run recovery failed") && line.includes(brokenRun),
@@ -1315,6 +1580,65 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("ProjectB
           memberId: "beto",
         }),
       ).toEqual(Option.none());
+
+      // The unattributable marker never matches an answerer, not even itself.
+      const markerThread = ThreadId.make("thread:marker-answer");
+      const markerRun = ProjectBotRunId.make("bot-run:marker-answer");
+      const repository = yield* Repository.ProjectBotRepository;
+      const at = "2026-12-09T00:00:00.000Z";
+      yield* repository.insertRun(
+        {
+          runId: markerRun,
+          botId: bot.botId,
+          projectId: projectA,
+          postId: null,
+          invokedBy: BOARD_OWNER_PARTICIPANT_ID,
+          invokedByName: "Owner",
+          requestedByMemberId: UNATTRIBUTABLE_MEMBER_ID,
+          hop: 0,
+          prompt: "Unattributable work.",
+          createdBy: "user",
+          queuedAt: at,
+        },
+        {
+          botId: bot.botId,
+          botName: bot.name,
+          projectId: projectA,
+          kind: "invoked",
+          actor: BOARD_OWNER_PARTICIPANT_ID,
+          actorName: "Owner",
+          runId: markerRun,
+          detail: null,
+          at,
+        },
+      );
+      yield* repository.transitionRun({
+        runId: markerRun,
+        from: "queued",
+        to: "running",
+        threadId: markerThread,
+        startedAt: at,
+        event: {
+          botId: bot.botId,
+          botName: bot.name,
+          projectId: projectA,
+          kind: "run_started",
+          actor: BOARD_OWNER_PARTICIPANT_ID,
+          actorName: "Owner",
+          runId: markerRun,
+          detail: null,
+          at,
+        },
+      });
+      expect(
+        yield* bots.answerRefusal(markerThread, {
+          kind: "member",
+          memberId: UNATTRIBUTABLE_MEMBER_ID,
+        }),
+      ).toEqual(Option.some(ProjectBotRegistry.BOT_ANSWER_OTHER_MEMBER));
+      expect(yield* bots.answerRefusal(markerThread, { kind: "member", memberId: "bea" })).toEqual(
+        Option.some(ProjectBotRegistry.BOT_ANSWER_OTHER_MEMBER),
+      );
     }).pipe(Effect.provide(layer)),
   );
 

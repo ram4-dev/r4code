@@ -79,6 +79,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
 import { routineSpan } from "@t3tools/shared/observability";
+import * as McpWriteProvenance from "../mcp/McpWriteProvenanceContext.ts";
 
 export type ThreadManagementSendMode = "auto" | "queue" | "steer" | "restart";
 
@@ -842,10 +843,46 @@ const make = Effect.gen(function* () {
     }
   };
 
+  const stampMcpWrite = Effect.fn("ThreadManagementService.stampMcpWrite")(function* (
+    command: OrchestrationV2ServerCommand,
+  ) {
+    if (command.type === "message.dispatch" && command.creationSource === "mcp") {
+      const dispatched = yield* McpWriteProvenance.McpWriteDispatch;
+      if (dispatched !== undefined) {
+        const requestedByMemberId = Option.getOrUndefined(dispatched);
+        if (requestedByMemberId === undefined) {
+          const { requestedByMemberId: _dropped, ...rest } = command;
+          return rest as OrchestrationV2ServerCommand;
+        }
+        return { ...command, requestedByMemberId };
+      }
+    }
+    if (
+      command.type === "thread.create" &&
+      command.creationSource === "mcp" &&
+      command.initialMessage !== undefined
+    ) {
+      const dispatched = yield* McpWriteProvenance.McpWriteDispatch;
+      if (dispatched !== undefined) {
+        const requestedByMemberId = Option.getOrUndefined(dispatched);
+        if (requestedByMemberId === undefined) {
+          const { requestedByMemberId: _dropped, ...initialMessage } = command.initialMessage;
+          return { ...command, initialMessage };
+        }
+        return { ...command, initialMessage: { ...command.initialMessage, requestedByMemberId } };
+      }
+    }
+    return command;
+  });
+
   const dispatch: ThreadManagementServiceShape["dispatch"] = (command, options) =>
-    ensureCommandTranscripts(command).pipe(
-      Effect.andThen(assertDispatchTargetEnabled(command)),
-      Effect.andThen(orchestrator.dispatch(command, options)),
+    stampMcpWrite(command).pipe(
+      Effect.flatMap((stamped) =>
+        ensureCommandTranscripts(stamped).pipe(
+          Effect.andThen(assertDispatchTargetEnabled(stamped)),
+          Effect.andThen(orchestrator.dispatch(stamped, options)),
+        ),
+      ),
     );
 
   const getProjectThreadRecords: ThreadManagementServiceShape["getProjectThreadRecords"] = (
@@ -968,6 +1005,10 @@ const make = Effect.gen(function* () {
         );
     }
 
+    const requestedByMemberId = yield* McpWriteProvenance.requestedByMemberIdForWrite(
+      input.creationSource,
+      input.requestedByMemberId,
+    );
     const dispatched = yield* dispatch({
       type: "message.dispatch",
       commandId: input.commandId,
@@ -986,9 +1027,7 @@ const make = Effect.gen(function* () {
       ...(mode === "queue" ? { explicitQueue: true as const } : {}),
       createdBy: input.createdBy,
       creationSource: input.creationSource,
-      ...(input.requestedByMemberId === undefined
-        ? {}
-        : { requestedByMemberId: input.requestedByMemberId }),
+      ...(requestedByMemberId === undefined ? {} : { requestedByMemberId }),
     });
     const projection = yield* getProjectThreadRecords(input, ["runs", "messages", "turnItems"], {
       messageIds: [input.messageId],

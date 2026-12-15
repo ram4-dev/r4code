@@ -311,6 +311,8 @@
   "b6bcd5a674924f68": "Pull requests",
   "b1b6544a2908aef6": "Tickets",
   "883cb1fd1467ce6f": "Utilisation",
+  "b58d300f627848f9": "This workflow run was recorded before owner provenance was added, so it cannot run in a shared project. The owner must resume the run to confirm it as the owner's.",
+  "7f3c66e249f7fab8": "This scheduled task was saved before owner provenance was recorded, so it cannot run in a shared project. Re-enable or edit the task to run it again as the owner's.",
   "a4656c0da1840e7b": [
     ["names"],
     " nécessite ",
@@ -6662,6 +6664,7 @@
   "5fe8a6634a3529f6": "Envoi des commentaires",
   "67a503b54c93e830": "Chargement des messages",
   "1d71de619ed453a1": "Préparation du worktree",
+  "f9c83dff2a8045a8": "This is a bot's thread. Mention the bot on the board to give it more work.",
   "14e47f82040ceff1": "L’API Presse-papiers n’est pas disponible pour copier la commande.",
   "fe23c9028563a843": "Impossible de copier la commande dans le presse-papiers.",
   "53aa3165c34a2082": "Copier la commande",
@@ -23105,6 +23108,5 @@
   "8a7fde7c3ead39fc": "Guide de revue prêt",
   "6d7f7e9d1c304fbf": "Échec du guide de revue",
   "3c0251c48f1b09b1": "Ouvrir le guide",
-  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue",
-  "f9c83dff2a8045a8": "This is a bot's thread. Mention the bot on the board to give it more work."
+  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue"
 }

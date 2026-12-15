@@ -48,6 +48,7 @@ import {
 } from "../../delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as McpWriteProvenance from "../../McpWriteProvenance.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import { newCommandId, readCaller, resolveProjectId, unavailable } from "../../threadAccess.ts";
@@ -236,6 +237,9 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const context = yield* readCaller();
         const { caller } = context;
+        const requestedByMemberId = McpWriteProvenance.requestedByMemberIdOf(
+          yield* McpWriteProvenance.McpWriteProvenance,
+        );
         // A retry with the same key replays the first launch: the ids derive
         // from the caller and the key, and the launch service replays a
         // command it already accepted.
@@ -507,6 +511,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                   text: input.message ?? "",
                   attachments,
                   ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+                  ...(requestedByMemberId === undefined ? {} : { requestedByMemberId }),
                 },
               }),
           createdBy: "agent",
@@ -617,6 +622,9 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         });
         const imports = yield* ThreadImportService.ThreadImportService;
         const handoffs = yield* HandoffImport.HandoffImport;
+        const requestedByMemberId = McpWriteProvenance.requestedByMemberIdOf(
+          yield* McpWriteProvenance.McpWriteProvenance,
+        );
         const bundle = input.bundle;
         const workspace =
           bundle === undefined
@@ -632,6 +640,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         return yield* imports
           .importThread({
             ...input,
+            ...(requestedByMemberId === undefined ? {} : { requestedByMemberId }),
             ...(worktreePath === undefined ? {} : { worktreePath }),
             runtimeMode: offeredMode,
             interactionMode,

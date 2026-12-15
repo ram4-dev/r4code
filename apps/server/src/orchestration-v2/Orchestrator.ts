@@ -30,6 +30,7 @@ import {
   type GuestMessageId,
   isCompactionCommandMessage,
   isDeliveredProviderTurn,
+  isUnattributableMemberId,
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
   MessageId,
@@ -10903,6 +10904,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         text: command.task,
         attachments: [],
         modelSelection: command.modelSelection,
+        ...(parentRun.requestedByMemberId === undefined
+          ? {}
+          : { requestedByMemberId: parentRun.requestedByMemberId }),
         dispatchMode:
           command.workspaceStrategy === undefined
             ? { type: "start_immediately" }
@@ -12541,6 +12545,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         // The actor is identified positively: the member the run acts for, or a verified owner answer.
         const byRunMember =
           command.requestedByMemberId !== undefined &&
+          !isUnattributableMemberId(command.requestedByMemberId) &&
+          !isUnattributableMemberId(botAnswerer.value.requestedByMemberId) &&
           command.requestedByMemberId === botAnswerer.value.requestedByMemberId;
         if (!byRunMember && ownerAnswer !== true) {
           return yield* new OrchestratorDispatchError({

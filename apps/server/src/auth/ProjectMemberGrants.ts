@@ -1,6 +1,7 @@
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  isUnattributableMemberId,
   type ProjectId,
   ProjectMemberError,
   type ProjectMemberRole,
@@ -59,7 +60,7 @@ export const memberMayRunProject = Effect.fnUntraced(function* (
   projectId: ProjectId,
 ) {
   if (memberId === undefined) return true;
-  if (Option.isNone(grants)) return false;
+  if (isUnattributableMemberId(memberId) || Option.isNone(grants)) return false;
   const member = yield* grants.value.member(memberId);
   return Option.isSome(member) && memberRoleAllows(member.value.roles.get(projectId), "editor");
 });

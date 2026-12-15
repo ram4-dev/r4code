@@ -22,7 +22,8 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { T, Var, useGT } from "gt-react-native";
+import { workflowPauseReasonText } from "@t3tools/client-runtime/contract-labels";
+import { T, Var, useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { View } from "react-native";
 
@@ -127,6 +128,7 @@ export function BeatCard(props: {
   const withdrawal = beat.kind === "ask" ? workflowWithdrawal(beat.result) : null;
   const running = beat.status === "running";
   const gt = useGT();
+  const m = useMessages();
   return (
     <Card>
       <View className="flex-row items-center gap-2">
@@ -194,7 +196,9 @@ export function BeatCard(props: {
         <Text className="text-sm text-foreground">{plain(summary.said)}</Text>
       )}
       {beat.status === "failed" && beat.detail !== null ? (
-        <Text className="text-sm text-danger-foreground">{beat.detail}</Text>
+        <Text className="text-sm text-danger-foreground">
+          {workflowPauseReasonText(beat.detail, m)}
+        </Text>
       ) : null}
       {answer === null ? <Facts facts={summary.facts} /> : null}
       {thread === null && child === null ? null : (

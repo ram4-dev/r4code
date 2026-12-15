@@ -84,6 +84,7 @@ export class ThreadImportService extends Context.Service<
         readonly runtimeMode: RuntimeMode;
         readonly interactionMode: ProviderInteractionMode;
         readonly linkOrigin: OrchestrationV2LinkOrigin | undefined;
+        readonly requestedByMemberId?: string;
         /** Prepares the thread's checkout, only when this import creates the thread. */
         readonly workspace?: Effect.Effect<ImportedWorkspace, E>;
       },
@@ -255,6 +256,9 @@ const make = Effect.gen(function* () {
             attachments: [],
             modelSelection: input.modelSelection,
             dispatchMode: { type: "start_immediately" },
+            ...(input.requestedByMemberId === undefined
+              ? {}
+              : { requestedByMemberId: input.requestedByMemberId }),
             createdBy: "agent",
             creationSource: "mcp",
           })

@@ -1,11 +1,12 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import { McpSchema, McpServer } from "effect/ai";
 
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as Workflows from "../../../workflows/Workflows.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -20,12 +21,13 @@ const supervised = { sessionId: "session-2", label: "Bot", access: "approval-req
 const handlersWith = (
   workflows: Partial<Workflows.Workflows["Service"]>,
   scope: Partial<McpInvocationContext.McpInvocationScope> = {},
+  threads?: Layer.Layer<ThreadManagementService.ThreadManagementService>,
 ) =>
   McpToolAccess.HandlersLayer.layer(WorkflowHandlers.layer).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         NodeCrypto.layer,
-        McpToolAccessTestkit.liveThreadsLayer,
+        threads ?? McpToolAccessTestkit.liveThreadsLayer,
         Layer.succeed(McpInvocationContext.McpInvocationContext, {
           environmentId: EnvironmentId.make("environment:workflow"),
           requestNamespace: "client:workflow",
@@ -107,6 +109,79 @@ it.effect("hook paths go only to a caller at the broadest mode", () =>
     const refused = yield* read(supervised);
     expect(refused).toMatchObject({ code: "capability_denied" });
     expect(JSON.stringify(refused)).not.toContain("token");
+  }),
+);
+
+it.effect("hook paths are refused to member and unattributable threads", () =>
+  Effect.gen(function* () {
+    const hooks = [{ workflow: "release", name: "push", path: "/api/hooks/wf-release.push/token" }];
+    let hooksRead = 0;
+    const workflows = {
+      hooks: Effect.sync(() => {
+        hooksRead++;
+        return hooks;
+      }),
+    };
+    const threadId = ThreadId.make("thread:hooks");
+    const threadScope: Partial<McpInvocationContext.McpInvocationScope> = {
+      thread: {
+        threadId,
+        providerSessionId: "provider:hooks",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      },
+    };
+    const memberThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getThreadShell: (id) =>
+        Effect.succeed(
+          McpToolAccessTestkit.liveThreadShell(id, {
+            activeRunId: RunId.make("run:member"),
+          }),
+        ),
+      getProjectThreadRecords: () =>
+        Effect.succeed({
+          runs: [{ id: RunId.make("run:member"), requestedByMemberId: "member:bea" }],
+        } as never),
+    });
+    const memberRefused = yield* call({ action: "hooks" }).pipe(
+      Effect.provide(handlersWith({ hooks: workflows.hooks as never }, threadScope, memberThreads)),
+    );
+    expect(memberRefused).toMatchObject({ code: "capability_denied" });
+    expect(JSON.stringify(memberRefused)).not.toContain("token");
+
+    const unattributableThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getThreadShell: (id) =>
+        Effect.succeed(
+          McpToolAccessTestkit.liveThreadShell(id, {
+            activeRunId: RunId.make("run:unreadable"),
+          }),
+        ),
+      getProjectThreadRecords: () => Effect.succeed(null as never),
+    });
+    const unattributableRefused = yield* call({ action: "hooks" }).pipe(
+      Effect.provide(
+        handlersWith({ hooks: workflows.hooks as never }, threadScope, unattributableThreads),
+      ),
+    );
+    expect(unattributableRefused).toMatchObject({ code: "capability_denied" });
+    expect(JSON.stringify(unattributableRefused)).not.toContain("token");
+
+    const linkedRefused = yield* call({ action: "hooks" }).pipe(
+      Effect.provide(
+        handlersWith(
+          { hooks: workflows.hooks as never },
+          { client: { ...fullAccess, linked: true } },
+        ),
+      ),
+    );
+    expect(linkedRefused).toMatchObject({ code: "capability_denied" });
+    expect(JSON.stringify(linkedRefused)).not.toContain("token");
+    expect(hooksRead).toBe(0);
+
+    const owner = yield* call({ action: "hooks" }).pipe(
+      Effect.provide(handlersWith({ hooks: workflows.hooks as never })),
+    );
+    expect(owner).toEqual({ hooks });
+    expect(hooksRead).toBe(1);
   }),
 );
 

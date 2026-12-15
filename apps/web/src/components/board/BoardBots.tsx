@@ -16,6 +16,7 @@ import {
   boardHandleBase,
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
 import * as DateTime from "effect/DateTime";
@@ -395,7 +396,10 @@ function BotEditor(props: {
   const [error, setError] = useState<string | null>(null);
 
   const serverNames = [
-    ...new Set([...Object.keys(settings.mcpServers ?? {}), ...Object.keys(servers)]),
+    ...new Set([
+      ...Object.keys(resolveProjectSettings(settings, props.projectId).settings.mcpServers ?? {}),
+      ...Object.keys(servers),
+    ]),
   ].toSorted();
   const credentialRefs = credentials
     .split(/[\s,]+/)

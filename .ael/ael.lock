@@ -162,7 +162,7 @@
       "signatures": {
         "apps::server::src::board::ProjectBoard::make": {
           "file": "apps/server/src/board/ProjectBoard.ts",
-          "signature_hash": "01fb76818d80daece785365c94c878fa4b10e16b74bfd752d0caf8f87d3e8533"
+          "signature_hash": "321108301a38f7549666dd4d7d9046fba225f7fe0c401a375f8ee4afd4eab8fe"
         }
       }
     },

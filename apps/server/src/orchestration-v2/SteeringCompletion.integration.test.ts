@@ -23,6 +23,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   type ProjectBot,
+  UNATTRIBUTABLE_MEMBER_ID,
 } from "@t3tools/contracts";
 import {
   expandAssistantCitationsForProvider,
@@ -2323,6 +2324,140 @@ const startTurn = Effect.fn(function* (name: string, text: string, memberId?: st
   yield* (yield* ThreadCommandExecutor.ThreadCommandExecutor).withLock(threadId, Effect.void);
   return threadId;
 });
+
+it.effect("does not steer a queued unattributable marker message when promoted", () =>
+  Effect.gen(function* () {
+    const { steered, layer, startFirstTurn } = yield* nextTurnSelectionHarness(
+      "marker-promote",
+      false,
+      true,
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      const running = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("marker-queued"),
+        threadId,
+        messageId: MessageId.make("message:marker-queued"),
+        text: "unattributable words",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        requestedByMemberId: UNATTRIBUTABLE_MEMBER_ID,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.userMessageId === MessageId.make("message:marker-queued"),
+      )!;
+      yield* orchestrator.dispatch({
+        type: "queued-message.promote-to-steer",
+        commandId: CommandId.make("promote"),
+        threadId,
+        queuedRunId: queued.id,
+        targetRunId: running.id,
+      });
+      yield* worker.drain();
+
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(steered, []);
+      assert.equal(after.runs.find((run) => run.id === queued.id)?.status, "cancelled");
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("never carries an unattributable marker's unsent words into a side chat", () =>
+  Effect.gen(function* () {
+    const name = "marker-withheld-words";
+    const { started, layer } = yield* nextTurnSelectionHarness(name);
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = ThreadId.make(`thread:${name}`);
+      const sideChatId = ThreadId.make(`side:${name}`);
+      yield* createThread(name, threadId);
+      yield* memberMessage(
+        threadId,
+        "marker",
+        "Marker's unsent words",
+        "defer_start",
+        UNATTRIBUTABLE_MEMBER_ID,
+      );
+      yield* worker.drain();
+      yield* orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("side-fork"),
+        sourceThreadId: threadId,
+        targetThreadId: sideChatId,
+        sourcePoint: { type: "latest_stable" },
+        sideChat: true,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain();
+      yield* memberMessage(sideChatId, "side-1", "owner side question", "start_immediately");
+      yield* worker.drain();
+
+      const sideTurn = started.at(-1)!.message.text;
+      assert.include(sideTurn, "owner side question");
+      assert.include(sideTurn, "You are in a side chat beside the main thread.");
+      assert.notInclude(sideTurn, "Marker's unsent words");
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("an automatic continuation keeps the source run's unattributable marker", () =>
+  Effect.gen(function* () {
+    const name = "marker-automatic-continuation";
+    const { layer } = yield* nextTurnSelectionHarness(name);
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = ThreadId.make(`thread:${name}`);
+      yield* createThread(name, threadId);
+      yield* memberMessage(
+        threadId,
+        "source",
+        "marker source words",
+        "defer_start",
+        UNATTRIBUTABLE_MEMBER_ID,
+      );
+      yield* worker.drain();
+      const source = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make(`${threadId}:cancelled`),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...source, status: "cancelled" as const, completedAt: now },
+          },
+        ],
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`${threadId}:continue`),
+        threadId,
+        messageId: MessageId.make(`${threadId}:continue`),
+        text: "Continue where you left off.",
+        attachments: [],
+        modelSelection: runSelection,
+        dispatchMode: { type: "start_immediately" },
+        restartContinuationOfRunId: source.id,
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      const continued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.restartContinuationOfRunId === source.id,
+      )!;
+      assert.equal(continued.requestedByMemberId, UNATTRIBUTABLE_MEMBER_ID);
+    }).pipe(Effect.provide(layer));
+  }),
+);
 
 it.effect("does not deliver a member's restart steer once they lost access before it started", () =>
   Effect.gen(function* () {

@@ -15,6 +15,9 @@ export const WorkflowRunStatus = Schema.Literals([
 ]);
 export type WorkflowRunStatus = typeof WorkflowRunStatus.Type;
 
+export const WORKFLOW_RUN_LEGACY_OWNER_SEAL_REQUIRED_MESSAGE =
+  "This workflow run was recorded before owner provenance was added, so it cannot run in a shared project. The owner must resume the run to confirm it as the owner's.";
+
 /**
  * The one thing a run is about, as the workflow declared it: an issue, a pull request, a thread
  * or a web address. Its `kind`, `key` and `address` read as a `WorkflowRunReference`'s.

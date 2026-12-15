@@ -13,6 +13,7 @@ import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as McpWriteProvenance from "../../McpWriteProvenance.ts";
 import {
   dispatchFailure,
   newCommandId,
@@ -298,7 +299,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               requestId,
               answers,
             },
-            scope.thread === undefined && scope.client !== undefined
+            scope.thread === undefined && scope.client !== undefined && scope.client.linked !== true
               ? { ownerAnswer: true }
               : undefined,
           )
@@ -307,28 +308,30 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }),
     ),
   ),
-  t3_submit_output: McpToolAccess.actsAsCaller((input) =>
-    Effect.gen(function* () {
-      const { scope, threads } = yield* readCaller();
-      if (scope.thread === undefined) return yield* unavailable();
-      return yield* threads
-        .submitRunOutput({
-          threadId: scope.thread.threadId,
-          commandId: yield* newCommandId(),
-          json: input.json,
-        })
-        .pipe(
-          Effect.mapError((error) =>
-            error._tag === "ThreadManagementRunOutputRejectedError"
-              ? new OrchestratorMcpFailure({
-                  code: "invalid_request",
-                  // The agent wrote the value, so it is told what in it did not fit.
-                  message: rejectionText(error),
-                })
-              : unavailable(),
-          ),
-        );
-    }),
+  t3_submit_output: McpToolAccess.actsAsCaller(
+    (input) =>
+      Effect.gen(function* () {
+        const { scope, threads } = yield* readCaller();
+        if (scope.thread === undefined) return yield* unavailable();
+        return yield* threads
+          .submitRunOutput({
+            threadId: scope.thread.threadId,
+            commandId: yield* newCommandId(),
+            json: input.json,
+          })
+          .pipe(
+            Effect.mapError((error) =>
+              error._tag === "ThreadManagementRunOutputRejectedError"
+                ? new OrchestratorMcpFailure({
+                    code: "invalid_request",
+                    // The agent wrote the value, so it is told what in it did not fit.
+                    message: rejectionText(error),
+                  })
+                : unavailable(),
+            ),
+          );
+      }),
+    { writesThreads: false },
   ),
   t3_queue: McpToolAccess.either(
     (input) => input.action === "list" || input.action === "read",
@@ -373,6 +376,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           case "edit": {
             const text = yield* required(input.text, "text");
             const { threads, projection } = yield* readThread(input.threadId);
+            const provenance = yield* McpWriteProvenance.McpWriteProvenance;
+            const requestedByMemberId = McpWriteProvenance.requestedByMemberIdOf(provenance);
             // An agent must not turn a person's queued message into a provider sign-out.
             const command = yield* ThreadMessageIntake.withQueuedAttachmentsOnSignOutText({
               type: "queued-run.edit",
@@ -380,6 +385,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               threadId: projection.thread.id,
               runId,
               text,
+              ...(requestedByMemberId === undefined ? {} : { requestedByMemberId }),
             }).pipe(
               Effect.mapError((error) =>
                 error._tag === "EnvironmentAuthorizationError"

@@ -4,6 +4,7 @@ import { expect, it } from "@effect/vitest";
 import { EnvironmentId, ProjectId, ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
 import * as ProviderAdapters from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Launch from "../orchestration-v2/ThreadLaunchService.ts";
@@ -21,6 +22,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as Git from "../vcs/GitVcsDriver.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import * as Mcp from "./OrchestratorMcpService.ts";
+import * as McpWriteProvenance from "./McpWriteProvenanceContext.ts";
 
 const dependencies = Layer.mergeAll(
   NodeCrypto.layer,
@@ -218,5 +220,26 @@ it.effect("an MCP client cannot change, replay or delete a GitHub recipe", () =>
       true,
       true,
     ]);
+  }).pipe(Effect.provide(recipeLayer)),
+);
+
+it.effect("schedule_task from a member's run stores that member on the task", () =>
+  Effect.gen(function* () {
+    const schedules = yield* Schedules.ScheduledTaskService;
+    const result = yield* Effect.gen(function* () {
+      const mcp = yield* Mcp.OrchestratorMcpService;
+      return yield* mcp.scheduleTask(client, {
+        projectId: ProjectId.make("project"),
+        prompt: "Member relay.",
+        schedule: { type: "interval", everyMs: 60_000 },
+      });
+    }).pipe(
+      Effect.provide(Mcp.layer),
+      Effect.provideService(McpWriteProvenance.McpWriteDispatch, Option.some("member:bea")),
+    );
+    const stored = (yield* schedules.list()).tasks.find(
+      (task) => task.id === result.scheduledTaskId,
+    );
+    expect(stored?.requestedByMemberId).toBe("member:bea");
   }).pipe(Effect.provide(recipeLayer)),
 );

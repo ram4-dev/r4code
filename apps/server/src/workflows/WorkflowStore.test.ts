@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { UNATTRIBUTABLE_MEMBER_ID } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -22,6 +23,7 @@ import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_Wo
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
 import WorkflowAnswerReceiptsMigration from "../persistence/Migrations/135_WorkflowAnswerReceipts.ts";
+import WorkflowRunProvenanceMigration from "../persistence/Migrations/137_WorkflowRunProvenance.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 
@@ -50,6 +52,7 @@ const withStore = <A, E>(
         Effect.andThen(WorkflowRunTagIndexMigration),
         Effect.andThen(WorkflowRunResultPreviewsMigration),
         Effect.andThen(WorkflowAnswerReceiptsMigration),
+        Effect.andThen(WorkflowRunProvenanceMigration),
       ),
     );
     return yield* Effect.provide(
@@ -60,6 +63,31 @@ const withStore = <A, E>(
       ),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped);
+
+it.effect("a run written without insert provenance is unattributable, not owner-sealed", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const sql = yield* SqlClient.SqlClient;
+      yield* store.runStarted({
+        runId: "default-provenance",
+        workflow: "duo",
+        version: 1,
+        engineTag: "duo@1",
+        idempotencyKey: "default-provenance",
+        input: {},
+      });
+      const rows = yield* sql<{
+        readonly requested_by_member_id: string | null;
+        readonly owner_sealed: number;
+      }>`SELECT requested_by_member_id, owner_sealed FROM workflow_runs
+        WHERE run_id = 'default-provenance'`;
+      assert.deepStrictEqual(rows, [
+        { requested_by_member_id: UNATTRIBUTABLE_MEMBER_ID, owner_sealed: 0 },
+      ]);
+    }),
+  ),
+);
 
 it.effect("a run still waits while one of the things it started side by side is out", () =>
   withStore(

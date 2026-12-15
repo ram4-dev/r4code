@@ -1,12 +1,14 @@
 // Agent steps as threads: a step's turn is an ordinary thread turn that was asked for a result.
 import {
   CommandId,
+  isUnattributableMemberId,
   MessageId,
   type ModelSelection,
   ProjectId,
   ProviderInstanceId,
   type RunId,
   ThreadId,
+  WORKFLOW_RUN_LEGACY_OWNER_SEAL_REQUIRED_MESSAGE,
 } from "@t3tools/contracts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -32,6 +34,9 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as WorkflowRunProvenance from "./WorkflowRunProvenance.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import {
   isProjectPath,
@@ -74,6 +79,8 @@ const make = Effect.gen(function* () {
   const linked = yield* WorkflowAgentLinks.make;
   const forge = yield* WorkflowForge;
   const threadIssues = yield* ThreadIssueService.ThreadIssueService;
+  const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const memberGrants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
   const scope = yield* Effect.scope;
   // The step records its turn only once `start` returns, so a slow or down tracker must not
   // hold that up or cost the step its agent.
@@ -168,11 +175,90 @@ const make = Effect.gen(function* () {
     return found.value.id;
   });
 
+  const workflowProvenance = (runId: string) =>
+    Option.isNone(sql)
+      ? Effect.succeed(null)
+      : WorkflowRunProvenance.workflowRunProvenance(sql.value, runId);
+  const assertMemberMayRun = (memberId: string | null, projectId: ProjectId | null) =>
+    memberId === null
+      ? Effect.void
+      : isUnattributableMemberId(memberId)
+        ? Effect.fail(
+            new WorkflowAgentError({
+              reason: "This workflow run's member could not be identified, so its step cannot run.",
+            }),
+          )
+        : projectId === null
+          ? Effect.fail(
+              new WorkflowAgentError({
+                reason:
+                  "The project this workflow step runs in could not be determined, so the member's access cannot be checked.",
+              }),
+            )
+          : ProjectMemberGrants.memberMayRunProject(memberGrants, memberId, projectId).pipe(
+              Effect.flatMap((allowed) =>
+                allowed
+                  ? Effect.void
+                  : Effect.fail(
+                      new WorkflowAgentError({
+                        reason:
+                          "The member this workflow runs for no longer has access to this project.",
+                      }),
+                    ),
+              ),
+            );
+  const assertStepMayRun = Effect.fn("WorkflowAgentThreads.assertStepMayRun")(function* (
+    provenance: WorkflowRunProvenance.WorkflowRunProvenanceValue | null,
+    projectId: ProjectId | null,
+  ) {
+    if (provenance === null) {
+      return yield* new WorkflowAgentError({
+        reason: "This workflow run's provenance could not be read, so its step cannot run.",
+      });
+    }
+    if (provenance.requestedByMemberId !== null) {
+      yield* assertMemberMayRun(provenance.requestedByMemberId, projectId);
+      return;
+    }
+    if (provenance.ownerSealed) return;
+    const shared =
+      projectId === null ||
+      Option.isNone(memberGrants) ||
+      (yield* memberGrants.value.isSharedProject(projectId));
+    if (shared) {
+      return yield* new WorkflowAgentError({
+        reason: WORKFLOW_RUN_LEGACY_OWNER_SEAL_REQUIRED_MESSAGE,
+        held: true,
+      });
+    }
+  });
+
   const agents = WorkflowAgents.of({
     start: Effect.fn("WorkflowAgentThreads.start")(function* (input) {
       const id = yield* idOf(input.key);
+      const provenance = yield* workflowProvenance(input.origin.runId);
+      const memberId = provenance?.requestedByMemberId ?? null;
       const environment = elsewhere(input.environment);
-      if (environment !== undefined) return yield* linked.start(input, environment, id, here);
+      if (memberId !== null && isUnattributableMemberId(memberId)) {
+        return yield* new WorkflowAgentError({
+          reason: "This workflow run's member could not be identified, so its step cannot run.",
+        });
+      }
+      if (environment !== undefined) {
+        let projectId: ProjectId | null = null;
+        if (input.project !== undefined) {
+          if (!isProjectPath(input.project)) {
+            projectId = ProjectId.make(input.project);
+          } else {
+            const found = yield* projects
+              .getByWorkspaceRoot(input.project)
+              .pipe(Effect.orElseSucceed(() => Option.none()));
+            if (Option.isSome(found)) projectId = found.value.id;
+          }
+        }
+        yield* assertStepMayRun(provenance, projectId);
+        return yield* linked.start(input, environment, id, here);
+      }
       const commandId = CommandId.make(id);
       const messageId = MessageId.make(id);
       const outputSchema =
@@ -189,6 +275,7 @@ const make = Effect.gen(function* () {
             reason: `Thread ${input.thread} no longer exists, so it cannot be continued.`,
           });
         }
+        yield* assertStepMayRun(provenance, shell.projectId);
         const sent = yield* threads
           .sendToThread({
             projectId: shell.projectId,
@@ -199,6 +286,7 @@ const make = Effect.gen(function* () {
             attachments: [],
             mode: "queue",
             ...outputSchema,
+            ...(memberId === null ? {} : { requestedByMemberId: memberId }),
             createdBy: "system",
             creationSource: "server",
           })
@@ -213,6 +301,7 @@ const make = Effect.gen(function* () {
         });
       }
       const projectId = yield* projectIdOf(input.project);
+      yield* assertStepMayRun(provenance, projectId);
       const defaults = yield* projectDefaults(projectId);
       const modelSelection: ModelSelection | undefined =
         input.model === undefined
@@ -245,7 +334,13 @@ const make = Effect.gen(function* () {
           runtimeMode: input.launch?.runtimeMode ?? defaults.defaultRuntimeMode,
           interactionMode: input.launch?.interactionMode ?? "default",
           workspaceStrategy: input.launch?.workspace ?? { type: "root" },
-          initialMessage: { messageId, text: input.prompt, attachments: [], ...outputSchema },
+          initialMessage: {
+            messageId,
+            text: input.prompt,
+            attachments: [],
+            ...(memberId === null ? {} : { requestedByMemberId: memberId }),
+            ...outputSchema,
+          },
           createdBy: "system",
           creationSource: "server",
           workflowRun: { environmentId: here, ...input.origin },

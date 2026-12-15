@@ -80,6 +80,7 @@ import {
   type WorkflowRunNode,
   type WorkflowRunTone,
 } from "@t3tools/client-runtime/workflows";
+import { workflowPauseReasonText } from "@t3tools/client-runtime/contract-labels";
 import type { WorkflowPaneTab } from "./workflowPane.logic";
 import { WorkflowReferenceChip } from "./WorkflowReferences";
 import { useWorkflowThreadOpen } from "./useWorkflowThreadOpen";
@@ -673,7 +674,9 @@ export function WorkflowRunFeed({
                     sub={<RelativeLabel value={run.endedAt ?? run.updatedAt} />}
                   />
                   {run.status !== "completed" && run.detail ? (
-                    <p className="mt-3 text-sm break-words whitespace-pre-wrap">{run.detail}</p>
+                    <p className="mt-3 text-sm break-words whitespace-pre-wrap">
+                      {workflowPauseReasonText(run.detail, m)}
+                    </p>
                   ) : null}
                   <ResultLines lines={resultLines} />
                 </FeedCard>
@@ -1198,7 +1201,7 @@ function WorkflowTimeline({
           enters={endedMs > openedAtMs}
           draw={false}
           name={end}
-          aside={node.run.detail}
+          aside={workflowPauseReasonText(node.run.detail, m)}
           selected={focus === "end"}
           current={current === "end"}
           onPick={() => onPick("end")}
@@ -1318,7 +1321,7 @@ function WorkflowBeatRow({
     }
   })();
   const aside = (() => {
-    if (failed) return workflowOneLine(beat.detail ?? gt`failed`);
+    if (failed) return workflowOneLine(workflowPauseReasonText(beat.detail, m) ?? gt`failed`);
     if (under) return null;
     switch (beat.kind) {
       case "agent":
@@ -1818,7 +1821,9 @@ function WorkflowAgentCard({
       {beat.status === "failed" && beat.detail ? (
         <p className="mt-3 flex gap-1.5 text-sm text-destructive">
           <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
-          <span className="break-words whitespace-pre-wrap">{beat.detail}</span>
+          <span className="break-words whitespace-pre-wrap">
+            {workflowPauseReasonText(beat.detail, m)}
+          </span>
         </p>
       ) : null}
       {summary.said === null ? null : (
@@ -1898,7 +1903,11 @@ function WorkflowPauseCard({
           </Button>
         }
       />
-      {reason ? <p className="mt-3 text-sm break-words whitespace-pre-wrap">{reason}</p> : null}
+      {reason ? (
+        <p className="mt-3 text-sm break-words whitespace-pre-wrap">
+          {workflowPauseReasonText(reason, m)}
+        </p>
+      ) : null}
       {kept ? (
         <p className="mt-2 text-xs text-muted-foreground">
           <T>Only the failed step runs again; what finished before it is kept.</T>

@@ -1,0 +1,43 @@
+import { UNATTRIBUTABLE_MEMBER_ID } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as McpInvocationContext from "./McpInvocationContext.ts";
+
+export {
+  McpWriteDispatch,
+  McpWriteProvenance,
+  requestedByMemberIdOf,
+  type McpWriteStamp,
+} from "./McpWriteProvenanceContext.ts";
+
+export const writeProvenanceOf = Effect.fn("McpWriteProvenance.forCaller")(function* (
+  scope: McpInvocationContext.McpInvocationScope,
+) {
+  // A threadless owner-approved client or the owner's own session acts as the owner; a
+  // threadless scope with no client has no actor.
+  if (scope.thread === undefined) {
+    return scope.client === undefined
+      ? Option.some(UNATTRIBUTABLE_MEMBER_ID)
+      : Option.none<string>();
+  }
+  const threads = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
+  if (Option.isNone(threads)) return Option.some(UNATTRIBUTABLE_MEMBER_ID);
+  const threadId = scope.thread.threadId;
+  const shell = yield* threads.value
+    .getThreadShell(threadId)
+    .pipe(Effect.catchCause(() => Effect.succeed(null)));
+  if (shell === null || shell.activeRunId === null) return Option.some(UNATTRIBUTABLE_MEMBER_ID);
+  const run = yield* Effect.gen(function* () {
+    const projection = yield* threads.value.getProjectThreadRecords(
+      { projectId: shell.projectId, threadId },
+      ["runs"],
+    );
+    if (projection === null) return null;
+    if (!Array.isArray(projection.runs)) return null;
+    return projection.runs.find((candidate) => candidate.id === shell.activeRunId) ?? null;
+  }).pipe(Effect.catchCause(() => Effect.succeed(null)));
+  if (run === null) return Option.some(UNATTRIBUTABLE_MEMBER_ID);
+  return Option.fromNullishOr(run.requestedByMemberId);
+});

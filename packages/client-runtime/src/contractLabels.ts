@@ -14,6 +14,8 @@ import {
   RUN_STOPPED_BY_PROVIDER_REASON,
   RUN_STOPPED_BY_USER_REASON,
   type RuntimeMode,
+  SCHEDULED_TASK_LEGACY_OWNER_SEAL_REQUIRED_MESSAGE,
+  WORKFLOW_RUN_LEGACY_OWNER_SEAL_REQUIRED_MESSAGE,
   type WorktreeSetupStageId,
   worktreeSetupStageLabel as contractsWorktreeSetupStageLabel,
 } from "@t3tools/contracts";
@@ -260,4 +262,31 @@ const INSTALL_HINTS = [
 export function sourceControlInstallHintText(hint: string, resolve: M = mFallback): string {
   const known = INSTALL_HINTS.find((entry) => mFallback(entry) === hint);
   return known === undefined ? hint : resolve(known);
+}
+
+const WORKFLOW_LEGACY_OWNER_SEAL_REASON = msg(
+  "This workflow run was recorded before owner provenance was added, so it cannot run in a shared project. The owner must resume the run to confirm it as the owner's.",
+);
+const SCHEDULED_TASK_LEGACY_OWNER_SEAL_REASON = msg(
+  "This scheduled task was saved before owner provenance was recorded, so it cannot run in a shared project. Re-enable or edit the task to run it again as the owner's.",
+);
+
+/** @public */
+export function workflowPauseReasonText(
+  reason: string | null,
+  resolve: M = mFallback,
+): string | null {
+  if (reason === null) return null;
+  const at = reason.indexOf(WORKFLOW_RUN_LEGACY_OWNER_SEAL_REQUIRED_MESSAGE);
+  if (at < 0) return reason;
+  return `${reason.slice(0, at)}${resolve(WORKFLOW_LEGACY_OWNER_SEAL_REASON)}${reason.slice(
+    at + WORKFLOW_RUN_LEGACY_OWNER_SEAL_REQUIRED_MESSAGE.length,
+  )}`;
+}
+
+/** @public */
+export function scheduledTaskRunErrorText(error: string, resolve: M = mFallback): string {
+  return error === SCHEDULED_TASK_LEGACY_OWNER_SEAL_REQUIRED_MESSAGE
+    ? resolve(SCHEDULED_TASK_LEGACY_OWNER_SEAL_REASON)
+    : error;
 }

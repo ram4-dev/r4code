@@ -17,6 +17,14 @@ export const ProjectMemberId = TrimmedNonEmptyString.check(
 );
 export type ProjectMemberId = typeof ProjectMemberId.Type;
 
+/**
+ * Reserved marker for work whose calling run could not be attributed. It sits outside the
+ * ProjectMemberId format, so member checks fail closed and never read it as the owner.
+ */
+export const UNATTRIBUTABLE_MEMBER_ID = "!unattributable";
+export const isUnattributableMemberId = (memberId: string | null | undefined): boolean =>
+  memberId === UNATTRIBUTABLE_MEMBER_ID;
+
 export const PROJECT_MEMBER_NAME_MAX_LENGTH = 60;
 
 /** A member's pairing links and the sessions they mint carry this subject; nothing else does. */

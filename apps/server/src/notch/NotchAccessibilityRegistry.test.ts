@@ -164,26 +164,31 @@ const linkedThread = ThreadId.make("thread:notch-linked");
 const runId = (threadId: ThreadId) => RunId.make(`run:${threadId}`);
 
 const shells = new Map<ThreadId, OrchestrationV2ThreadShell>(
-  [
-    [ownerThread, liveThreadShell(ownerThread, { activeRunId: runId(ownerThread) })],
-    [memberThread, liveThreadShell(memberThread, { activeRunId: runId(memberThread) })],
+  (
     [
-      unattributableThread,
-      liveThreadShell(unattributableThread, { activeRunId: runId(unattributableThread) }),
-    ],
-    [unreadableThread, liveThreadShell(unreadableThread, { activeRunId: runId(unreadableThread) })],
-    [
-      linkedThread,
-      {
-        ...liveThreadShell(linkedThread, { activeRunId: runId(linkedThread) }),
-        linkOrigin: {
-          sessionId: "client:linked",
-          label: "Linked environment",
-          access: "full-access",
+      [ownerThread, liveThreadShell(ownerThread, { activeRunId: runId(ownerThread) })],
+      [memberThread, liveThreadShell(memberThread, { activeRunId: runId(memberThread) })],
+      [
+        unattributableThread,
+        liveThreadShell(unattributableThread, { activeRunId: runId(unattributableThread) }),
+      ],
+      [
+        unreadableThread,
+        liveThreadShell(unreadableThread, { activeRunId: runId(unreadableThread) }),
+      ],
+      [
+        linkedThread,
+        {
+          ...liveThreadShell(linkedThread, { activeRunId: runId(linkedThread) }),
+          linkOrigin: {
+            sessionId: "client:linked",
+            label: "Linked environment",
+            access: "full-access",
+          },
         },
-      },
-    ],
-  ].map(([threadId, shell]) => [threadId, shell] as const),
+      ],
+    ] as const
+  ).map(([threadId, shell]) => [threadId, shell] as const),
 );
 
 const projectionRuns = new Map<
@@ -324,10 +329,12 @@ const seedDevices = (registry: NotchAccessibilityRegistry.NotchAccessibilityRegi
 const callTool = (scope: McpInvocationContext.McpInvocationScope) =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
-    return yield* server.callTool({ name: "t3_notch_accessibility_read", arguments: {} }).pipe(
-      Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-      Effect.provideService(McpSchema.McpServerClient, mcpClient),
-    );
+    return yield* server
+      .callTool({ name: "t3_notch_accessibility_read", arguments: {} })
+      .pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provideService(McpSchema.McpServerClient, mcpClient),
+      );
   });
 
 const failureCode = (result: McpSchema.CallToolResult): string | undefined => {
@@ -342,7 +349,9 @@ const deviceIds = (result: McpSchema.CallToolResult): ReadonlyArray<string> =>
     result.structuredContent as {
       readonly devices?: ReadonlyArray<{ readonly clientId: string }>;
     }
-  ).devices?.map((device) => device.clientId).toSorted() ?? [];
+  ).devices
+    ?.map((device) => device.clientId)
+    .toSorted() ?? [];
 
 it.effect(
   "t3_notch_accessibility_read lets the owner run and an approved owner client see every device",

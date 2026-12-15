@@ -34,6 +34,13 @@
         }
       }
     },
+    "invariant.notch_accessibility_state_is_owner_or_member_readable": {
+      "verifier_files": {
+        "apps/server/src/notch/NotchAccessibilityRegistry.test.ts": {
+          "content_hash": "c322a2fd9e2b1464b1a9c81411bd9db8aa6eceaf8d3f8235f7c064566e9553b0"
+        }
+      }
+    },
     "invariant.notch_hides_locked_decisions": {
       "verifier_files": {
         "apps/desktop/src/notch/DesktopNotchLock.test.ts": {
@@ -79,6 +86,13 @@
       "verifier_files": {
         "apps/server/src/orchestration-v2/RuntimeAnswerDeliveryTracking.test.ts": {
           "content_hash": "90894fb368c12bde8f1835fd834001edf0862f9a8e9873bcdbf068c9ad7116aa"
+        }
+      }
+    },
+    "invariant.notch_surface_clears_menu_bar": {
+      "verifier_files": {
+        "apps/desktop/src/notch/notchSurfaceClearance.test.ts": {
+          "content_hash": "ecad94409daecb145d17c95b1674d3ec1f48b3d48691f4af1b1ac59ba91ef4ce"
         }
       }
     },
@@ -185,6 +199,14 @@
         }
       }
     },
+    "state.desktop::notch_surface": {
+      "signatures": {
+        "apps::desktop::src::notch::DesktopNotch::DesktopNotch": {
+          "file": "apps/desktop/src/notch/DesktopNotch.ts",
+          "signature_hash": "966bc74d2f611cc0973ed1884684590430a9ccfe1a749c0769fa3d7a806b49d2"
+        }
+      }
+    },
     "state.server::board_store": {
       "signatures": {
         "apps::server::src::persistence::ProjectBoard::ProjectBoardRepository": {
@@ -242,6 +264,14 @@
         "apps::server::src::workflows::WorkflowHookTokens::WorkflowHookTokens": {
           "file": "apps/server/src/workflows/WorkflowHookTokens.ts",
           "signature_hash": "b57642ca1b264ff2b83d2c3f0e7aad18b17c0420e25218a009313a33413b5adf"
+        }
+      }
+    },
+    "operation.desktop::notch_accessibility": {
+      "signatures": {
+        "apps::desktop::src::notch::DesktopNotch::DesktopNotch": {
+          "file": "apps/desktop/src/notch/DesktopNotch.ts",
+          "signature_hash": "966bc74d2f611cc0973ed1884684590430a9ccfe1a749c0769fa3d7a806b49d2"
         }
       }
     },

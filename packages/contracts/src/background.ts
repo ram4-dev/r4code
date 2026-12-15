@@ -8,6 +8,7 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
+import { NotchAccessibilityReport } from "./notchAccessibility.ts";
 
 export const BackgroundBooleanState = Schema.Literals(["true", "false", "unknown"]);
 export type BackgroundBooleanState = typeof BackgroundBooleanState.Type;
@@ -76,6 +77,7 @@ export const ClientActivityReportInput = Schema.Struct({
   scopes: Schema.Array(BackgroundScope),
   ttlMs: Schema.optionalKey(Schema.Number),
   observedAt: Schema.DateTimeUtc,
+  notchAccessibility: Schema.optionalKey(NotchAccessibilityReport),
 });
 export type ClientActivityReportInput = typeof ClientActivityReportInput.Type;
 

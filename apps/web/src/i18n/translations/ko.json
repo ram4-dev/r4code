@@ -16912,6 +16912,13 @@
       "c": "자세히 알아보기"
     }
   ],
+  "e781c5098776df95": "Granted",
+  "a7074e485249126d": "허용되지 않음",
+  "ec796c80943edb77": "Not requested",
+  "0cea071d5fda52e6": "The notch can read menu bar items to stay clear of them.",
+  "0cbe6cc2ff2737e7": "The notch works without it. Allow Accessibility to keep menu bar items clear.",
+  "bc3359de0670fc1b": "The notch works without it. Request access to keep menu bar items clear.",
+  "bd0f2c003f6d64ae": "The permission could not be read; the notch uses its conservative layout.",
   "dc6158cf9fe0382e": "노치 패널",
   "a61dd7d9cea9c104": "시스템 알림",
   "b4949a7024aeaef2": "둘 다",
@@ -16927,6 +16934,8 @@
   "e2a118676c9dd424": "열 때까지 패널을 접어 두고 소리를 재생하지 않습니다.",
   "7410c38db7330eac": "결정 조용히 유지",
   "04a8620022c6d2d4": "다음 시간 후 숨기기",
+  "ec91454d1362a028": "Request access",
+  "3d5a5aa2b4771c21": "Open System Settings",
   "b98758fde5f1896b": "스레드가 완료되거나 실패하거나, 입력 또는 승인이 필요할 때 시스템 알림을 표시합니다. T3 Code가 열려 있는 동안 이 기기에 적용됩니다.",
   "8f3543ce0f2efc8f": "알림을 사용하려면 HTTPS로 접속한 지원 브라우저나 데스크톱 앱이 필요합니다. 소리만 사용하는 옵션은 계속 사용할 수 있습니다.",
   "ef17f1556922239b": "이 브라우저에서는 알림을 사용할 수 없습니다. 소리만 사용하는 옵션은 계속 사용할 수 있습니다.",
@@ -18068,7 +18077,6 @@
     "에서 읽으며 설정이 해제됩니다. 시크릿 자체는 변경되지 않습니다."
   ],
   "1c683ad0ce1116f0": "허용됨",
-  "a7074e485249126d": "허용되지 않음",
   "32659cddbd37d220": "이 권한은 현재 경로에 적용됩니다. 다른 경로는 권한이 다를 수 있습니다.",
   "26fa470bd81ee396": "이 권한은 이 클라이언트의 현재 연결에 적용됩니다.",
   "1782dacf498be3dc": "저장소 규칙",
@@ -20250,6 +20258,7 @@
   "9ef71689ed3e29bf": "notch 알림 표면",
   "a7415fb1cc62b8db": "notch 무음 조용 접힘",
   "d9565a9fe995efd3": "notch 만료 제한 시간 분",
+  "8f2ead2058853c08": "notch accessibility permission menu bar system settings",
   "e53926e46882fb86": "알림 토스트 팝업 완료 입력 승인 실패",
   "5ac8ffe5a0115823": "로캘 번역 언어 english 영어 deutsch 독일어 español 스페인어 français 프랑스어 português 포르투갈어 brasil 브라질 중국어 中文 일본어 日本語 한국어 korean русский 스웨덴어 swedish svenska 러시아어 sprache idioma langue 语言 言語 язык",
   "c07429ef849c64c3": "타임스탬프 시계 로캘 시스템 브라우저 OS 12시간 24시간",

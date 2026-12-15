@@ -19286,6 +19286,13 @@
       "c": "Więcej informacji"
     }
   ],
+  "e781c5098776df95": "Granted",
+  "a7074e485249126d": "Nie przyznano",
+  "ec796c80943edb77": "Not requested",
+  "0cea071d5fda52e6": "The notch can read menu bar items to stay clear of them.",
+  "0cbe6cc2ff2737e7": "The notch works without it. Allow Accessibility to keep menu bar items clear.",
+  "bc3359de0670fc1b": "The notch works without it. Request access to keep menu bar items clear.",
+  "bd0f2c003f6d64ae": "The permission could not be read; the notch uses its conservative layout.",
   "dc6158cf9fe0382e": "Panel notcha",
   "a61dd7d9cea9c104": "Powiadomienia systemowe",
   "b4949a7024aeaef2": "Oba",
@@ -19301,6 +19308,8 @@
   "e2a118676c9dd424": "Trzyma panel zwinięty, dopóki go nie otworzysz, i nigdy nie odtwarza dźwięku.",
   "7410c38db7330eac": "Zachowaj ciszę decyzji",
   "04a8620022c6d2d4": "Ukryj po",
+  "ec91454d1362a028": "Request access",
+  "3d5a5aa2b4771c21": "Open System Settings",
   "b98758fde5f1896b": "Alerty systemowe, gdy wątek się zakończy, zakończy się niepowodzeniem albo wymaga danych lub zatwierdzenia. Dotyczy tego urządzenia, gdy T3 Code jest otwarty.",
   "8f3543ce0f2efc8f": "Powiadomienia wymagają obsługiwanej przeglądarki przez HTTPS lub aplikacji pulpitowej. Sam dźwięk nadal jest dostępny.",
   "ef17f1556922239b": "Powiadomienia są niedostępne w tej przeglądarce. Sam dźwięk nadal jest dostępny.",
@@ -20495,7 +20504,6 @@
     " i zostaną usunięte. Sekrety pozostają nietknięte."
   ],
   "1c683ad0ce1116f0": "Dozwolone",
-  "a7074e485249126d": "Nie przyznano",
   "32659cddbd37d220": "Te uprawnienia dotyczą Twojej aktywnej trasy. Inne trasy mogą mieć inne uprawnienia.",
   "26fa470bd81ee396": "Te uprawnienia dotyczą bieżącego połączenia tego klienta.",
   "1782dacf498be3dc": "Konwencje repozytorium",
@@ -22786,6 +22794,7 @@
   "9ef71689ed3e29bf": "notch powiadomienie powierzchnia",
   "a7415fb1cc62b8db": "notch cisza cicho zwinięty",
   "d9565a9fe995efd3": "notch wygaśnięcie limit czasu minuty",
+  "8f2ead2058853c08": "notch accessibility permission menu bar system settings",
   "e53926e46882fb86": "powiadomienie toast wyskakujące zakończenie wejście zatwierdzenie niepowodzenie",
   "5ac8ffe5a0115823": "locale translation english deutsch german español spanish français french português portuguese brasil brazilian chinese 中文 japanese 日本語 korean 한국어 russian русский swedish svenska sprache idioma langue 语言 言語 언어 язык",
   "c07429ef849c64c3": "znacznik czasu zegar ustawienia regionalne system przeglądarka system operacyjny 12 godzinny 24 godzinny",

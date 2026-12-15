@@ -17,12 +17,23 @@ import type { NotchLayout, NotchPanelState } from "@t3tools/contracts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { getDesktopUrl } from "../electron/ElectronProtocol.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
-import { NOTCH_LOCK_CHANGED_CHANNEL } from "../ipc/channels.ts";
 import {
-  NOTCH_PANEL_DEFAULT_CONTENT_HEIGHT,
-  notchMenuBarHeight,
-  notchPanelGeometry,
-} from "./notchPanelBounds.ts";
+  NOTCH_ACCESSIBILITY_CHANGED_CHANNEL,
+  NOTCH_LOCK_CHANGED_CHANNEL,
+} from "../ipc/channels.ts";
+import {
+  readMacNotchHelper,
+  selectMacNotchDisplay,
+  type MacNotchDisplayLike,
+} from "./macNotchHelper.ts";
+import { onNotchAccessibilityChanged, readNotchAccessibilityState } from "./notchAccessibility.ts";
+import { readMenuBarFreeSideSpace } from "./notchMenuBarSpace.ts";
+import { NOTCH_PANEL_DEFAULT_CONTENT_HEIGHT } from "./notchPanelBounds.ts";
+import {
+  notchSurfaceGeometry,
+  notchSurfaceHitTest,
+  type NotchSurface,
+} from "./notchSurfaceLayout.ts";
 
 export class DesktopNotch extends Context.Service<
   DesktopNotch,
@@ -37,6 +48,39 @@ export class DesktopNotch extends Context.Service<
   }
 >()("@t3tools/desktop/notch/DesktopNotch") {}
 
+interface ScreenLike {
+  readonly getPrimaryDisplay?: () => MacNotchDisplayLike;
+  readonly getAllDisplays?: () => ReadonlyArray<MacNotchDisplayLike>;
+  readonly on?: (event: string, listener: () => void) => void;
+  readonly removeListener?: (event: string, listener: () => void) => void;
+}
+
+type PanelWindow = Electron.BrowserWindow;
+
+const setPanelBounds = (window: Electron.BrowserWindow, bounds: NotchSurface["bounds"]) => {
+  try {
+    window.setBounds(bounds, true);
+  } catch {}
+};
+
+const toNotchLayout = (surface: NotchSurface): NotchLayout => ({
+  menuBarHeight: surface.menuBarHeight,
+  width: surface.bounds.width,
+  accessibility: surface.accessibility,
+  topBand: {
+    x: surface.topBand.x - surface.bounds.x,
+    y: surface.topBand.y - surface.bounds.y,
+    width: surface.topBand.width,
+    height: surface.topBand.height,
+  },
+  bounds: {
+    x: 0,
+    y: 0,
+    width: surface.bounds.width,
+    height: surface.bounds.height,
+  },
+});
+
 /** @public */
 export const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
@@ -48,9 +92,13 @@ export const make = Effect.gen(function* () {
   // The only channel name this app run's main window and panel share, so another renderer of the
   // same origin cannot subscribe to their views or post interactions of its own.
   const channel = NodeCrypto.randomUUID();
-  let panel: Electron.BrowserWindow | null = null;
+  let panel: PanelWindow | null = null;
+  let lastSurface: NotchSurface | null = null;
+  let lastPointer: { readonly x: number; readonly y: number } | undefined;
+  let lastIgnoreMouse: boolean | null = null;
+  let lastIgnoreWindow: PanelWindow | null = null;
 
-  const livePanel = (): Electron.BrowserWindow | null =>
+  const livePanel = (): PanelWindow | null =>
     panel !== null && !panel.isDestroyed() ? panel : null;
 
   let watchedMain: Electron.BrowserWindow | null = null;
@@ -77,18 +125,93 @@ export const make = Effect.gen(function* () {
     return true;
   });
 
-  const createPanel = Effect.fn("desktop.notch.createPanel")(function* (contentHeight: number) {
-    const { x, y, width, height } = notchPanelGeometry(
-      Electron.screen.getPrimaryDisplay(),
+  const resolveSurface = Effect.fn("desktop.notch.resolveSurface")(function* (
+    rendererHeight: number,
+    defaultContentWhenEmpty: boolean,
+  ) {
+    const screen = Electron.screen as unknown as ScreenLike | undefined;
+    const primary =
+      typeof screen?.getPrimaryDisplay === "function" ? screen.getPrimaryDisplay() : undefined;
+    const displays =
+      typeof screen?.getAllDisplays === "function"
+        ? screen.getAllDisplays()
+        : primary === undefined
+          ? []
+          : [primary];
+    const helper = yield* Effect.promise(() => readMacNotchHelper(environment));
+    const selection = selectMacNotchDisplay(displays, helper, primary);
+    const accessibility = readNotchAccessibilityState(environment);
+    const menuBarHeight = Math.max(0, selection.display.workArea.y - selection.display.bounds.y);
+    const contentHeight =
+      rendererHeight > 0
+        ? Math.max(0, rendererHeight - menuBarHeight)
+        : defaultContentWhenEmpty
+          ? NOTCH_PANEL_DEFAULT_CONTENT_HEIGHT
+          : 0;
+    const freeSideSpace =
+      selection.cutout !== null && accessibility === "granted" && menuBarHeight > 0
+        ? yield* Effect.promise(() => {
+            const provisional = notchSurfaceGeometry({
+              display: selection.display,
+              cutout: selection.cutout,
+              accessibility,
+              contentHeight,
+            });
+            return readMenuBarFreeSideSpace({
+              platform,
+              accessibility,
+              display: selection.display.bounds,
+              topBand: provisional.topBand,
+              menuBarHeight,
+            });
+          })
+        : undefined;
+    return notchSurfaceGeometry({
+      display: selection.display,
+      cutout: selection.cutout,
+      accessibility,
       contentHeight,
-    );
-    const window = yield* electronWindow.create(
+      ...(freeSideSpace === undefined ? {} : { freeSideSpace }),
+    });
+  });
+
+  const applyMousePassthrough = (
+    window: PanelWindow,
+    surface: NotchSurface | null,
+    pointer: { readonly x: number; readonly y: number } | undefined,
+  ) => {
+    if (surface === null) return;
+    const inside =
+      pointer !== undefined &&
+      notchSurfaceHitTest(surface, {
+        x: surface.bounds.x + pointer.x,
+        y: surface.bounds.y + pointer.y,
+      });
+    const ignore = !inside;
+    const target = window as unknown as {
+      readonly setIgnoreMouseEvents?: (
+        ignore: boolean,
+        options?: { readonly forward?: boolean },
+      ) => void;
+    };
+    if (typeof target.setIgnoreMouseEvents !== "function") return;
+    if (lastIgnoreWindow === window && lastIgnoreMouse === ignore) return;
+    try {
+      target.setIgnoreMouseEvents(ignore, { forward: true });
+      lastIgnoreMouse = ignore;
+      lastIgnoreWindow = window;
+    } catch {}
+  };
+
+  const createPanel = Effect.fn("desktop.notch.createPanel")(function* (surface: NotchSurface) {
+    const { x, y, width, height } = surface.bounds;
+    const window = (yield* electronWindow.create(
       {
         x,
         y,
         width,
         height,
-        // Electron has no notch API, so the window is a transparent canvas over the menu bar.
+        ...(supported ? { type: "panel" as const } : {}),
         frame: false,
         transparent: true,
         backgroundColor: "#00000000",
@@ -99,6 +222,8 @@ export const make = Effect.gen(function* () {
         fullscreenable: false,
         skipTaskbar: true,
         hasShadow: false,
+        roundedCorners: false,
+        acceptFirstMouse: true,
         show: false,
         alwaysOnTop: true,
         webPreferences: {
@@ -110,13 +235,23 @@ export const make = Effect.gen(function* () {
         },
       },
       { auxiliary: true },
-    );
-    window.setAlwaysOnTop(true, "screen-saver");
+    )) as PanelWindow;
+    window.setAlwaysOnTop(true, "status", 1);
     window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     panel = window;
+    lastSurface = surface;
+    lastPointer = undefined;
+    lastIgnoreMouse = null;
+    lastIgnoreWindow = null;
     window.once("closed", () => {
       if (panel === window) panel = null;
+      if (lastIgnoreWindow === window) {
+        lastIgnoreWindow = null;
+        lastIgnoreMouse = null;
+      }
+      if (lastSurface !== null && panel === null) lastSurface = null;
     });
+    applyMousePassthrough(window, surface, undefined);
     yield* Effect.promise(() =>
       window.loadURL(
         `${getDesktopUrl(environment.isDevelopment)}#/notch?channel=${encodeURIComponent(channel)}`,
@@ -127,10 +262,10 @@ export const make = Effect.gen(function* () {
     return window;
   });
 
-  const openPanel = (contentHeight: number) =>
-    createPanel(contentHeight).pipe(
+  const openPanel = (surface: NotchSurface) =>
+    createPanel(surface).pipe(
       Effect.tapError((error) => Effect.logWarning("Could not create the notch panel", error)),
-      Effect.orElseSucceed((): Electron.BrowserWindow | null => null),
+      Effect.orElseSucceed((): PanelWindow | null => null),
     );
 
   // macOS reports the lock through the idle state; any answer that is not a clear "locked" or a
@@ -178,6 +313,50 @@ export const make = Effect.gen(function* () {
       }),
     );
   };
+  const broadcastLayout = Effect.fn("desktop.notch.broadcastLayout")(function* () {
+    const surface = yield* resolveSurface(0, true);
+    yield* electronWindow.sendAll(NOTCH_ACCESSIBILITY_CHANGED_CHANNEL, toNotchLayout(surface));
+    return surface;
+  });
+  const handleExternalChange = () => {
+    runFork(
+      Effect.gen(function* () {
+        const surface = yield* broadcastLayout();
+        const current = livePanel();
+        if (current !== null) {
+          lastSurface = surface;
+          yield* Effect.sync(() => setPanelBounds(current, surface.bounds));
+          applyMousePassthrough(current, surface, lastPointer);
+        }
+      }).pipe(Effect.ignoreCause),
+    );
+  };
+
+  const screenEvents = ["display-added", "display-removed", "display-metrics-changed"] as const;
+  const screen = Electron.screen as unknown as ScreenLike | undefined;
+  for (const event of screenEvents) {
+    if (typeof screen?.on === "function") screen.on(event, handleExternalChange);
+  }
+  const app = Electron.app as unknown as {
+    readonly on?: (event: string, listener: () => void) => void;
+    readonly removeListener?: (event: string, listener: () => void) => void;
+  };
+  if (typeof app?.on === "function") app.on("browser-window-focus", handleExternalChange);
+  const stopAccessibility = onNotchAccessibilityChanged(handleExternalChange);
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      stopAccessibility();
+      for (const event of screenEvents) {
+        if (typeof screen?.removeListener === "function") {
+          screen.removeListener(event, handleExternalChange);
+        }
+      }
+      if (typeof app?.removeListener === "function") {
+        app.removeListener("browser-window-focus", handleExternalChange);
+      }
+    }),
+  );
+
   yield* Effect.addFinalizer(() =>
     Effect.suspend(() => {
       const fiber = lockRetryFiber;
@@ -207,14 +386,15 @@ export const make = Effect.gen(function* () {
         current?.hide();
         return;
       }
-      // The renderer reports the total height it draws, menu bar padding included, and the
-      // geometry adds the menu bar itself, so subtract it before measuring the content.
-      const display = Electron.screen.getPrimaryDisplay();
-      const contentHeight = Math.max(0, state.height - notchMenuBarHeight(display));
-      const window = current ?? (yield* openPanel(contentHeight));
+      const surface = yield* resolveSurface(state.height, true);
+      lastSurface = surface;
+      if (state.pointer !== undefined) lastPointer = state.pointer;
+      const window = current ?? (yield* openPanel(surface));
       if (window === null) return;
-      // 0 is the main window asking to show before the panel measured; keep its current bounds.
-      if (state.height > 0) window.setBounds(notchPanelGeometry(display, contentHeight));
+      if (state.height > 0) {
+        yield* Effect.sync(() => setPanelBounds(window, surface.bounds));
+      }
+      applyMousePassthrough(window, surface, lastPointer);
       if (!(yield* watchMainWindow())) return;
       // showInactive: the panel appears without taking focus from the app the user is typing in.
       window.showInactive();
@@ -226,21 +406,21 @@ export const make = Effect.gen(function* () {
         current?.hide();
         return null;
       }
+      const surface = yield* resolveSurface(0, true);
+      lastSurface = surface;
       // The height belongs to the renderer's measurement, so opening only reveals the default.
-      const window = current ?? (yield* openPanel(NOTCH_PANEL_DEFAULT_CONTENT_HEIGHT));
+      const window = current ?? (yield* openPanel(surface));
       if (window !== null && (yield* watchMainWindow())) {
+        applyMousePassthrough(window, surface, lastPointer);
         window.showInactive();
       }
       // Answered even when the panel failed to open: a later call reuses the same channel.
       return channel;
     }),
-    layout: Effect.sync(() => {
+    layout: Effect.gen(function* () {
       if (!supported) return null;
-      const display = Electron.screen.getPrimaryDisplay();
-      return {
-        menuBarHeight: notchMenuBarHeight(display),
-        width: notchPanelGeometry(display, 0).width,
-      };
+      const surface = yield* resolveSurface(0, true);
+      return toNotchLayout(surface);
     }),
     locked: Ref.get(lockedRef),
   });

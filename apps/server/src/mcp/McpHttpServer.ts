@@ -83,6 +83,7 @@ import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
 import * as Feedback from "../feedback/FeedbackService.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import * as EnvironmentHandlers from "./toolkits/environment/handlers.ts";
+import * as NotchAccessibilityRegistry from "../notch/NotchAccessibilityRegistry.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 import * as ThemeHandlers from "./toolkits/theme/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
@@ -1501,16 +1502,30 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX>,
 ) => {
   registeredToolkits.set(toolkit, toolkit);
-  return Layer.effectDiscard(
-    withToolAnalytics(
-      withToolResultCapture(
-        withToolSpans(
-          withClientInput(
-            withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
+  return Layer.effectContext(
+    Effect.gen(function* () {
+      const notchAccessibility = yield* Effect.serviceOption(
+        NotchAccessibilityRegistry.NotchAccessibilityRegistry,
+      );
+      yield* withToolAnalytics(
+        withToolResultCapture(
+          withToolSpans(
+            withClientInput(
+              withAdvertisedSchemas(
+                toolkit,
+                McpServer.registerToolkit(decodeAsAdvertised(toolkit)),
+              ),
+            ),
           ),
         ),
-      ),
-    ),
+      );
+      return Option.match(notchAccessibility, {
+        onNone: () =>
+          Context.empty() as Context.Context<NotchAccessibilityRegistry.NotchAccessibilityRegistry>,
+        onSome: (service) =>
+          Context.make(NotchAccessibilityRegistry.NotchAccessibilityRegistry, service),
+      });
+    }),
   ).pipe(
     Layer.provide(
       provideRegistrationServices<

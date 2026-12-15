@@ -16,6 +16,7 @@ import { ExecutionEnvironmentDescriptor } from "./environment.ts";
 import { type ClientSettings, type QuitConfirmationMode, SnapShotShortcut } from "./settings.ts";
 import type { EditorId } from "./editor.ts";
 import { KeybindingShortcut, type PreviewForwardedShortcut } from "./keybindings.ts";
+import { NotchAccessibilityState } from "./notchAccessibility.ts";
 
 import type {
   DesktopAppActivationRequest,
@@ -1120,20 +1121,40 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
   pcm: Schema.Uint8Array,
 });
 
-export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
+export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access", "accessibility"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
 export const NotchPanelState = Schema.Struct({
   visible: Schema.Boolean,
   count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   height: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  /** Panel-local pointer position, for deciding whether the drawn surface captures input. */
+  pointer: Schema.optionalKey(
+    Schema.Struct({
+      x: Schema.Number,
+      y: Schema.Number,
+    }),
+  ),
 });
 export type NotchPanelState = typeof NotchPanelState.Type;
+
+export const NotchSurfaceRectSchema = Schema.Struct({
+  x: Schema.Int,
+  y: Schema.Int,
+  width: Schema.Int.check(Schema.isGreaterThan(0)),
+  height: Schema.Int.check(Schema.isGreaterThan(0)),
+});
+export type NotchSurfaceRect = typeof NotchSurfaceRectSchema.Type;
 
 export const NotchLayoutSchema = Schema.Struct({
   /** The menu bar's height: the panel draws its content below it. */
   menuBarHeight: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   width: Schema.Int.check(Schema.isGreaterThan(0)),
+  accessibility: NotchAccessibilityState,
+  /** Panel-local top band: the only part of the menu bar the surface may draw over. */
+  topBand: NotchSurfaceRectSchema,
+  /** Panel-local window bounds. */
+  bounds: NotchSurfaceRectSchema,
 });
 export type NotchLayout = typeof NotchLayoutSchema.Type;
 
@@ -1162,6 +1183,9 @@ export interface DesktopBridge {
    */
   getNotchLocked: () => Promise<boolean | null>;
   onNotchLockChange: (listener: (locked: boolean) => void) => () => void;
+  /** Human-only: asks macOS for Accessibility and opens its pane when still not granted. */
+  requestNotchAccessibility?: () => Promise<void>;
+  onNotchAccessibilityChange?: (listener: (layout: NotchLayout | null) => void) => () => void;
   onTrackpadScrollBegin: (listener: () => void) => () => void;
   onTrackpadScrollEnd: (listener: () => void) => () => void;
   /**

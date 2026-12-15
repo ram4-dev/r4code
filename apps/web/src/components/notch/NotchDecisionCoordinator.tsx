@@ -1,4 +1,5 @@
 import { useRouter } from "@tanstack/react-router";
+import type { NotchLayout } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
@@ -68,7 +69,8 @@ export function NotchDecisionCoordinator() {
   const [locked, setLocked] = useState<boolean | null>(null);
   // Any lock state but a confirmed "not locked" hides the decision's text and actions.
   const screenLocked = locked !== false;
-  const [menuBarHeight, setMenuBarHeight] = useState<number | null>(null);
+  const [layout, setLayout] = useState<NotchLayout | null>(null);
+  const [pointer, setPointer] = useState<{ readonly x: number; readonly y: number } | null>(null);
   const [contentHeight, setContentHeight] = useState(0);
   const [channelToken, setChannelToken] = useState<string | null>(null);
 
@@ -105,7 +107,9 @@ export function NotchDecisionCoordinator() {
     expanded,
     pending,
     problem,
-    menuBarHeight,
+    menuBarHeight: layout?.menuBarHeight ?? null,
+    ...(layout?.topBand === undefined ? {} : { topBand: layout.topBand }),
+    ...(layout?.accessibility === undefined ? {} : { accessibility: layout.accessibility }),
   });
 
   const channel = useRef<BroadcastChannel | null>(null);
@@ -258,6 +262,9 @@ export function NotchDecisionCoordinator() {
       case "height":
         setContentHeight(message.height);
         return;
+      case "pointer":
+        setPointer(message.pointer);
+        return;
       case "ready": {
         const latest = latestView.current;
         if (latest !== null) {
@@ -321,11 +328,25 @@ export function NotchDecisionCoordinator() {
   useEffect(() => {
     if (!bridge) return;
     let live = true;
-    void bridge.getNotchLayout().then((value) => {
-      if (live) setMenuBarHeight(value?.menuBarHeight ?? null);
+    const apply = (value: NotchLayout | null) => {
+      if (live) setLayout(value);
+    };
+    const refresh = () => {
+      void bridge
+        .getNotchLayout()
+        .then(apply)
+        .catch(() => undefined);
+    };
+    refresh();
+    const stop = bridge.onNotchAccessibilityChange?.((value) => {
+      if (value === null) refresh();
+      else apply(value);
     });
+    window.addEventListener("focus", refresh);
     return () => {
       live = false;
+      stop?.();
+      window.removeEventListener("focus", refresh);
     };
   }, [bridge]);
 
@@ -356,10 +377,15 @@ export function NotchDecisionCoordinator() {
   useEffect(() => {
     void bridge?.setNotchPanel(
       wantsPanel
-        ? { visible: true, count: open.length, height: Math.round(contentHeight) }
+        ? {
+            visible: true,
+            count: open.length,
+            height: Math.round(contentHeight),
+            ...(pointer === null ? {} : { pointer }),
+          }
         : { visible: false, count: 0, height: 0 },
     );
-  }, [bridge, wantsPanel, open.length, contentHeight]);
+  }, [bridge, wantsPanel, open.length, contentHeight, pointer]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the system notification center is an external surface that only changes with the decisions it announces
   useEffect(() => {

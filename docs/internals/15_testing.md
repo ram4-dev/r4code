@@ -9,6 +9,7 @@ Rules for writing tests, and for asking for them in review.
   1. It catches a realistic regression that TypeScript, schemas, lint, and existing tests miss.
   2. Normal users would hit it and we would drop work to hotfix it — **or** it guards a high-consequence area: security/permissions/secrets, data loss/corruption, stuck/lost runs, protocol correctness, migrations, git/worktree safety, or a documented perf/budget guard.
 - **Leave out:** what types or schemas already guarantee, trivial logic, smoke runs, mock-call mirrors, callback wiring, props rendered to static markup, exotic edges (rare Unicode/encodings, symlink swaps with harmless outcomes, multi-way races with harmless fallbacks), UI cosmetic/copy/ordering/threshold/focus/scroll-hide tweaks, one-off typo or null guards, dev/CI tooling scripts, and redundant `.each` rows taking the same branch as a kept row.
+- Feature and user-visible changes also ship with a Playwright e2e test in `scripts/e2e/*.spec.ts` that runs in CI's `E2E` job; docs, CI and spec-only changes are exempt. See [docs/operations/07_e2e.md](../operations/07_e2e.md).
 - **Backend changes** to orchestration, persistence, auth, git/worktree safety, or provider protocol main flows ship with focused tests.
 - **Extend before you add.** When an existing test or table covers the behavior, add a row or assertion there instead of a new `it`. Almost never create a new standalone test file for a single bug fix (especially `*.browser.test.*`). Test at one layer—the lowest one that fails on `main`—and when a shared helper fixes several call sites, test one representative caller instead of repeating the case in wrappers or across web and mobile.
 - **Browser tests are expensive.** Add a browser test only when the behavior clears the keep bar above **and** needs a real browser (real workers or a critical component wired to its hooks). Logic a component calls gets a unit test beside it (`*.logic.test.ts`). A browser test file spends seconds in CI loading its module graph before its first test runs; a unit test takes milliseconds. Purely visual, layout, threshold, scroll-hide, or focus polish gets before/after captures as proof and no test.
@@ -44,6 +45,12 @@ Rules for writing tests, and for asking for them in review.
     expect(onSave).toHaveBeenCalledWith("Title");
   });
   ```
+
+## Playwright E2E
+
+Product-level specs live in `scripts/e2e/*.spec.ts` and use the config at `scripts/playwright.config.ts`. They drive the real built server and web client on an isolated home with the free `Replay (dev)` provider and real pairing performed in the setup project. Build first, then run the suite with `vp run --filter t3 build && vp run test:e2e`; see [docs/operations/07_e2e.md](../operations/07_e2e.md) for the harness, fixtures and writing rules.
+
+These are distinct from [Scenarios](#scenarios) (`scripts/scenarios/*.e2e.ts`, an optional Replay-based proof for a specific bug) and browser tests (`*.browser.test.*`, component-level tests that render in Chromium without the real server).
 
 ## Scenarios
 

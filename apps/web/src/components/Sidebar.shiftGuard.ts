@@ -44,6 +44,7 @@ export function createSidebarShiftGuard(list: HTMLElement) {
   const heldDrops = new Set<number>();
   let pressDropped = false;
   let releasedDrop: number | null = null;
+  let pointer: { x: number; y: number } | null = null;
 
   const rowOf = (target: EventTarget | null) => {
     let node = target instanceof Node ? target : null;
@@ -83,6 +84,9 @@ export function createSidebarShiftGuard(list: HTMLElement) {
   const onPointerCancel = (event: PointerEvent) => {
     heldDrops.delete(event.pointerId);
   };
+  const onPointerMove = (event: PointerEvent) => {
+    pointer = { x: event.clientX, y: event.clientY };
+  };
   const onKeyDown = (event: KeyboardEvent) => {
     pressDropped = false;
     if (!editsText(event)) lastInputAt = performance.now();
@@ -101,6 +105,7 @@ export function createSidebarShiftGuard(list: HTMLElement) {
   view?.addEventListener("pointerdown", onPointerDown, { capture: true });
   view?.addEventListener("pointerup", onPointerUp, { capture: true });
   view?.addEventListener("pointercancel", onPointerCancel, { capture: true });
+  view?.addEventListener("pointermove", onPointerMove, { capture: true });
   view?.addEventListener("keydown", onKeyDown, { capture: true });
   for (const type of PRESS_FOLLOW_UPS) {
     view?.addEventListener(type, onPressFollowUp, { capture: true });
@@ -114,10 +119,26 @@ export function createSidebarShiftGuard(list: HTMLElement) {
       const ownMove = tops.size === 0 || now - lastInputAt < OWN_INPUT_WINDOW_MS;
       for (const [row, top] of next) {
         const previous = tops.get(row);
+        if (previous === undefined) {
+          const rect = row.getBoundingClientRect();
+          const underPointer =
+            pointer !== null &&
+            pointer.x >= rect.left &&
+            pointer.x <= rect.right &&
+            pointer.y >= rect.top &&
+            pointer.y <= rect.bottom;
+          if (!underPointer) {
+            movedAt.delete(row);
+            continue;
+          }
+          if (ownMove) movedAt.delete(row);
+          else movedAt.set(row, now);
+          continue;
+        }
         if (previous === top) continue;
         // A nudge of under half a row, such as a header settling, still leaves the row the pointer
         // aimed at under it.
-        if (previous !== undefined && Math.abs(top - previous) * 2 < row.offsetHeight) continue;
+        if (Math.abs(top - previous) * 2 < row.offsetHeight) continue;
         // The latest move decides: one the user caused clears an earlier mark.
         if (ownMove) movedAt.delete(row);
         else movedAt.set(row, now);
@@ -128,6 +149,7 @@ export function createSidebarShiftGuard(list: HTMLElement) {
       view?.removeEventListener("pointerdown", onPointerDown, { capture: true });
       view?.removeEventListener("pointerup", onPointerUp, { capture: true });
       view?.removeEventListener("pointercancel", onPointerCancel, { capture: true });
+      view?.removeEventListener("pointermove", onPointerMove, { capture: true });
       view?.removeEventListener("keydown", onKeyDown, { capture: true });
       for (const type of PRESS_FOLLOW_UPS) {
         view?.removeEventListener(type, onPressFollowUp, { capture: true });

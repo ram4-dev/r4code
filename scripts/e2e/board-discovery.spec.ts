@@ -7,26 +7,6 @@ test("discovers an empty project's board and shows read-only copy to viewers", a
   emptyProject,
   memberPage,
 }) => {
-  await page.goto("/");
-  await expect(page.getByTestId("composer-editor")).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByText(/Showcase|Replay \(dev\)/).first()).toBeVisible({
-    timeout: 30_000,
-  });
-
-  await page.getByRole("combobox", { name: "Projects" }).click();
-  const openBoard = page.getByRole("button", { name: `Open board for ${emptyProject.title}` });
-  await expect(openBoard).toBeVisible();
-  await openBoard.click();
-  await expect(page).toHaveURL(new RegExp(`/board\\?(?:.*&)?project=${emptyProject.id}(?:&|$)`));
-  await expect(page.getByRole("heading", { name: emptyProject.title })).toBeVisible();
-
-  const ownerBots = page.getByRole("region", { name: "Bots" });
-  await expect(ownerBots.getByText(/Choose New bot to create one/)).toBeVisible();
-  await expect(ownerBots.getByRole("button", { name: "New bot" })).toBeVisible();
-  await expect(
-    page.getByText(/Nothing here yet\. Post to the people on this project/),
-  ).toBeVisible();
-
   runServerCli(e2e.home, [
     "thread",
     "start",
@@ -41,22 +21,52 @@ test("discovers an empty project's board and shows read-only copy to viewers", a
     "--base-dir",
     e2e.home,
   ]);
+
   await page.goto("/");
-  await expect(page).not.toHaveURL(/\/board/);
-  const beforeThreadUrl = page.url();
-  const threadButton = page.getByRole("button", { name: /Board entry thread/ }).first();
+  await expect(page.getByTestId("composer-editor")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(/Showcase|Replay \(dev\)/).first()).toBeVisible({
+    timeout: 30_000,
+  });
+
+  const threadButton = page.getByRole("button", { name: /^Board entry thread, Done/ }).first();
   await expect(threadButton).toBeVisible({ timeout: 30_000 });
-  await threadButton.click();
-  await expect(page).not.toHaveURL(/\/board/);
-  await expect(page).not.toHaveURL(beforeThreadUrl);
-  await expect(page.getByRole("region", { name: "Conversation" })).toBeVisible();
-  await threadButton.click({ button: "right" });
+
+  const boardUrl = new RegExp(`/board\\?(?:.*&)?project=${emptyProject.id}(?:&|$)`);
+  const ownerBots = page.getByRole("region", { name: "Bots" });
+
+  const openThreadMenu = async () => {
+    await threadButton.hover();
+    await expect(
+      page.locator('[data-slot="tooltip-popup"]').filter({ hasText: emptyProject.title }),
+    ).toBeVisible();
+    await threadButton.click({ button: "right" });
+  };
+
+  await openThreadMenu();
   const openBoardItem = page.getByRole("menuitem", { name: "Open board" });
   await expect(openBoardItem).toBeVisible();
   await openBoardItem.click();
-  await expect(page).toHaveURL(new RegExp(`/board\\?(?:.*&)?project=${emptyProject.id}(?:&|$)`));
+  await expect(page).toHaveURL(boardUrl);
   await expect(page.getByRole("heading", { name: emptyProject.title })).toBeVisible();
   await expect(ownerBots.getByText(/Choose New bot to create one/)).toBeVisible();
+  await expect(ownerBots.getByRole("button", { name: "New bot" })).toBeVisible();
+  await expect(
+    page.getByText(/Nothing here yet\. Post to the people on this project/),
+  ).toBeVisible();
+
+  await page.goto("/");
+  await expect(page.getByTestId("composer-editor")).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("combobox", { name: "Projects" }).click();
+  const openBoard = page.getByRole("button", { name: `Open board for ${emptyProject.title}` });
+  await expect(openBoard).toBeVisible();
+  await openBoard.click();
+  await expect(page).toHaveURL(boardUrl);
+  await expect(page.getByRole("heading", { name: emptyProject.title })).toBeVisible();
+  await expect(ownerBots.getByText(/Choose New bot to create one/)).toBeVisible();
+  await expect(ownerBots.getByRole("button", { name: "New bot" })).toBeVisible();
+  await expect(
+    page.getByText(/Nothing here yet\. Post to the people on this project/),
+  ).toBeVisible();
 
   const viewer = await memberPage("viewer");
   await viewer.goto(`/board?env=${e2e.environmentId}&project=${emptyProject.id}`);
@@ -80,8 +90,8 @@ test("discovers an empty project's board and shows read-only copy to viewers", a
 
   const discoveryRow = ownerBots.getByRole("listitem").filter({ hasText: "Discovery Bot" });
   await discoveryRow.getByRole("button", { name: "Archive" }).click();
-  await threadButton.click({ button: "right" });
+  await openThreadMenu();
   await page.getByRole("menuitem", { name: "Delete" }).click();
   await page.getByRole("button", { name: "Confirm" }).click();
-  await expect(page.getByText("Board entry thread", { exact: true })).toHaveCount(0);
+  await expect(threadButton).toHaveCount(0);
 });

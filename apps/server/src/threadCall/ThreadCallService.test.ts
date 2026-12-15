@@ -126,6 +126,8 @@ const makeHarness = Effect.fn("makeHarness")(function* (options?: {
   readonly instance?: false;
   /** The assistant text the thread's last run reports as its result. */
   readonly assistantText?: string;
+  /** The thread's pending runtime requests, as read by the task follower. */
+  readonly runtimeRequests?: () => ReadonlyArray<{ readonly status: string }>;
   /** The first stored-event subscription fails, as a stream that dies while the thread lives would. */
   readonly streamFailsOnce?: true;
   /** Every stored-event subscription fails at once, as a stream that can't be read does. */
@@ -282,6 +284,7 @@ const makeHarness = Effect.fn("makeHarness")(function* (options?: {
                     ],
                   }
                 : {}),
+              runtimeRequests: options?.runtimeRequests?.() ?? [],
               providerThreads: [
                 {
                   id: "provider-thread",
@@ -1141,6 +1144,55 @@ describe("ThreadCallService", () => {
         yield* Queue.take(lent.replied);
         yield* finishRun("run-1", "waiting");
         assert.include(yield* Queue.take(lent.tells), "approve");
+      }),
+    ),
+  );
+
+  it.effect("a running task with a pending runtime request is told to the voice once", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        let pending: ReadonlyArray<{ readonly status: string }> = [];
+        const { service, lent, finishRun } = yield* makeHarness({
+          openai: true,
+          runtimeRequests: () => pending,
+        });
+        const { callId } = yield* service.start({ threadId, offerSdp: "offer" }, owner);
+        const statuses = yield* Queue.unbounded<string>();
+        const attached = yield* Deferred.make<void>();
+        yield* service.watch({ threadId, callId }, owner).pipe(
+          Stream.tap(() => Deferred.succeed(attached, undefined)),
+          Stream.runForEach((event) => {
+            const task = event.type === "live" ? event.tasks?.at(-1) : undefined;
+            return task === undefined ? Effect.void : Queue.offer(statuses, task.status);
+          }),
+          Effect.forkChild,
+        );
+        yield* Deferred.await(attached);
+        yield* Queue.offer(lent.toolCalls, {
+          id: "tool-1",
+          instruction: "deploy",
+          contaminated: false,
+        });
+        yield* Queue.take(lent.replied);
+        assert.strictEqual(yield* Queue.take(statuses), "running");
+
+        pending = [{ status: "pending" }];
+        yield* finishRun("run-1", "running");
+        assert.strictEqual(yield* Queue.take(statuses), "waiting");
+        assert.include(yield* Queue.take(lent.tells), "approve");
+
+        pending = [];
+        yield* finishRun("run-1", "running");
+        assert.strictEqual(yield* Queue.take(statuses), "running");
+        yield* Effect.yieldNow;
+        assert.strictEqual(yield* Queue.size(lent.tells), 0);
+
+        yield* finishRun("run-1", "completed");
+        assert.strictEqual(yield* Queue.take(statuses), "completed");
+        const quoted = yield* Queue.take(lent.quoted);
+        assert.include(quoted, "Tests pass.");
+        assert.strictEqual(yield* Queue.size(lent.tells), 0);
+        assert.strictEqual(lent.sends.length, 1);
       }),
     ),
   );

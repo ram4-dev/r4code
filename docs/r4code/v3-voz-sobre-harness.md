@@ -40,7 +40,7 @@ sequenceDiagram
 
 ## Política de transcripción
 
-R4Code no persiste audio ni transcripciones de la voz: el servidor lee del sideband sólo `response.created`, `response.done`, `response.function_call_arguments.done` e `input_audio_buffer.committed` (el aviso de que la persona habló, sin audio ni texto), y no los registra. Lo que se guarda es lo que el thread necesita para ejecutar: cada instrucción enviada queda como mensaje del que llama, visible para quien pueda leer el thread. OpenAI recibe esas instrucciones y la respuesta final de cada tarea. Lo que OpenAI conserve por su cuenta queda fuera de R4Code.
+R4Code no persiste audio ni transcripciones de la voz: el servidor lee del sideband sólo `response.created`, `response.done`, `response.function_call_arguments.done`, `input_audio_buffer.committed`, `input_audio_buffer.speech_started` e `input_audio_buffer.speech_stopped` (avisos de que la persona habló y de inicio y fin del habla, sin audio ni texto), y no los registra. Lo que se guarda es lo que el thread necesita para ejecutar: cada instrucción enviada queda como mensaje del que llama, visible para quien pueda leer el thread. OpenAI recibe esas instrucciones y la respuesta final de cada tarea. Lo que OpenAI conserve por su cuenta queda fuera de R4Code.
 
 ## Pendiente del dueño
 

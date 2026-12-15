@@ -488,6 +488,16 @@ jobs:
       - name: Run Playwright E2E
         run: vp run --filter @t3tools/scripts test:e2e
 
+      # The fake-provider latency spec writes test-results/voice-latency.json.
+      - name: Upload voice latency artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: voice-latency
+          path: test-results/voice-latency.json
+          if-no-files-found: error
+          retention-days: 30
+
       # Traces, videos, screenshots and the sanitized server log live under
       # test-results; .e2e/ holds pairing credentials and is never uploaded.
       - name: Upload Playwright artifacts

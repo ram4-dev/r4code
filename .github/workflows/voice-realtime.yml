@@ -1,0 +1,102 @@
+name: Voice Realtime (real provider)
+
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: Speech/interrupt cycles to measure
+        required: false
+        default: "10"
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: voice-realtime
+  cancel-in-progress: false
+
+jobs:
+  voice_realtime:
+    name: Real Realtime voice latency
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+          sparse-checkout-cone-mode: false
+
+      # Fails before installing dependencies or calling the paid provider.
+      - name: Check OpenAI Realtime secret
+        env:
+          OPENAI_REALTIME_API_KEY: ${{ secrets.OPENAI_REALTIME_API_KEY }}
+        run: |
+          if [[ -z "${OPENAI_REALTIME_API_KEY//[[:space:]]/}" ]]; then
+            echo "::error::OPENAI_REALTIME_API_KEY secret is not configured"
+            exit 1
+          fi
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          task-cache-read-token: ${{ secrets.T3_TASK_CACHE_READ_TOKEN }}
+
+      # Same cache key as CI's E2E job.
+      - name: Resolve Playwright version
+        id: playwright_version
+        run: echo "version=$(node -p "require('./apps/web/node_modules/playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Chromium
+        id: chromium_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright_version.outputs.version }}
+
+      - name: Install Chromium for real E2E
+        if: steps.chromium_cache.outputs.cache-hit != 'true'
+        run: node apps/web/node_modules/playwright/cli.js install --only-shell chromium
+
+      - name: Install missing Chromium system dependencies
+        run: |
+          browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
+          test -n "$browser"
+          if ldd "$browser" | grep '=> not found'; then
+            node apps/web/node_modules/playwright/cli.js install-deps chromium
+          fi
+
+      - name: Build web and server
+        run: vp run --filter t3 build
+
+      - name: Run real Realtime voice latency E2E
+        env:
+          OPENAI_REALTIME_API_KEY: ${{ secrets.OPENAI_REALTIME_API_KEY }}
+          E2E_REAL_ROUNDS: ${{ inputs.rounds || '10' }}
+        run: vp run --filter @t3tools/scripts test:e2e:real
+
+      # The real spec writes test-results/voice-latency-real.json.
+      - name: Upload real voice latency artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: voice-latency-real
+          path: test-results/voice-latency-real.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      # Traces, videos and screenshots live under test-results; .e2e/ holds
+      # credentials and state and is never uploaded.
+      - name: Upload Playwright artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-e2e-real
+          path: test-results
+          if-no-files-found: ignore
+          retention-days: 7

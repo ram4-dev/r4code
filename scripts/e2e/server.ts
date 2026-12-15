@@ -2,6 +2,8 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import type { FakeRealtimeProvider } from "./fake-realtime.ts";
+import { startFakeRealtimeProvider } from "./fake-realtime.ts";
 import type { E2eState } from "./state.ts";
 import { E2E_DIR, REPLAY_AGENT, REPO_ROOT, SERVER_BIN, STATE_PATH, WEB_INDEX } from "./state.ts";
 import { cliEnv, runServerCli, seedMembers } from "./server-api.ts";
@@ -13,9 +15,12 @@ if (!Number.isInteger(port) || port <= 0 || port > 65_535) {
   process.exit(1);
 }
 const origin = `http://127.0.0.1:${port}`;
+const realRealtime = process.env.E2E_REALTIME_REAL === "1";
+const realApiKey = process.env.OPENAI_REALTIME_API_KEY?.trim();
 
 let rawLog = "";
 let child: NodeChildProcess.ChildProcess | undefined;
+let fakeRealtime: FakeRealtimeProvider | undefined;
 let childExited = false;
 let stopping = false;
 let cleanupPromise: Promise<never> | undefined;
@@ -34,7 +39,8 @@ function redact(text: string): string {
     .replace(/(Token:\s*)\S+/g, "$1<redacted>")
     .replace(/(pair#token=)\S+/g, "$1<redacted>")
     .replace(/(pair%23token%3D)\S+/g, "$1<redacted>")
-    .replace(/([?&]token=)[^&\s]+/g, "$1<redacted>");
+    .replace(/([?&]token=)[^&\s]+/g, "$1<redacted>")
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, "<redacted>");
 }
 
 function logTail(limit = 4000): string {
@@ -75,6 +81,14 @@ async function stop(code: number): Promise<never> {
         proc.kill("SIGKILL");
         await waitForChildExit(proc, 2_000);
       }
+    }
+    if (fakeRealtime !== undefined) {
+      try {
+        await fakeRealtime.close();
+      } catch (error) {
+        console.error(`Failed to close fake realtime provider: ${String(error)}`);
+      }
+      fakeRealtime = undefined;
     }
     try {
       const resultsDir = NodePath.join(REPO_ROOT, "test-results");
@@ -142,6 +156,11 @@ async function waitForServer(): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  if (realRealtime && !realApiKey) {
+    throw new Error(
+      "Real Realtime E2E requires the OPENAI_REALTIME_API_KEY secret/environment variable",
+    );
+  }
   if (!NodeFS.existsSync(SERVER_BIN) || !NodeFS.existsSync(WEB_INDEX)) {
     throw new Error("Missing server or web build artifacts. Run `vp run --filter t3 build` first.");
   }
@@ -158,6 +177,13 @@ async function main(): Promise<void> {
   NodeFS.mkdirSync(userHome, { recursive: true });
   NodeFS.mkdirSync(workspace, { recursive: true });
   NodeFS.mkdirSync(emptyWorkspace, { recursive: true });
+
+  let realtimeUrl: string | null = null;
+  if (!realRealtime) {
+    const realtime = await startFakeRealtimeProvider();
+    fakeRealtime = realtime;
+    realtimeUrl = realtime.url;
+  }
 
   NodeFS.writeFileSync(NodePath.join(workspace, "README.md"), "# E2E Project\n");
   NodeFS.writeFileSync(NodePath.join(emptyWorkspace, "README.md"), "# E2E Empty Project\n");
@@ -192,6 +218,11 @@ async function main(): Promise<void> {
 
   const settings = {
     defaultModelSelection: { instanceId: "devReplay", model: "showcase" },
+    cloudSpeechCredentials: {
+      openai: realRealtime ? (realApiKey ?? "") : "sk-e2e-fake-key",
+      xai: "",
+      openrouter: "",
+    },
     providerInstances: {
       devReplay: {
         displayName: "Replay (dev)",
@@ -253,7 +284,11 @@ async function main(): Promise<void> {
     [SERVER_BIN, "serve", "--host", "127.0.0.1", "--port", String(port), "--base-dir", home],
     {
       cwd: REPO_ROOT,
-      env: { ...cliEnv(home), T3CODE_NO_BROWSER: "1" },
+      env: {
+        ...cliEnv(home),
+        T3CODE_NO_BROWSER: "1",
+        ...(realtimeUrl !== null ? { OPENAI_BASE_URL: `${realtimeUrl}/v1` } : {}),
+      },
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
@@ -291,6 +326,7 @@ async function main(): Promise<void> {
   const state: E2eState = {
     origin,
     home,
+    realtimeUrl,
     environmentId,
     project: { id: projectId, title: "E2E Project", workspaceRoot: workspace },
     emptyProject: {

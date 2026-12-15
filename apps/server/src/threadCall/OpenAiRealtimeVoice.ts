@@ -105,7 +105,13 @@ const SidebandEvent = Schema.Union([
     arguments: Schema.String,
   }),
   Schema.Struct({
-    type: Schema.Literals(["response.created", "response.done", "input_audio_buffer.committed"]),
+    type: Schema.Literals([
+      "response.created",
+      "response.done",
+      "input_audio_buffer.committed",
+      "input_audio_buffer.speech_started",
+      "input_audio_buffer.speech_stopped",
+    ]),
   }),
 ]);
 const decodeSidebandEvent = Schema.decodeUnknownOption(Schema.fromJsonString(SidebandEvent));
@@ -173,6 +179,7 @@ export const layer = Layer.effect(
       const outbox = yield* Queue.unbounded<string>();
       const seen = new Set<string>();
       let responding = false;
+      let speaking = false;
       let responseOwed: "auto" | "none" | undefined;
       const contamination = makeContamination();
       let stopped = false;
@@ -180,7 +187,7 @@ export const layer = Layer.effect(
       // One response at a time: OpenAI rejects a second while the voice is still speaking.
       const requestResponse = (toolChoice: "auto" | "none") =>
         Effect.suspend(() => {
-          if (responding) {
+          if (responding || speaking) {
             responseOwed = toolChoice;
             return Effect.void;
           }
@@ -191,6 +198,17 @@ export const layer = Layer.effect(
               : { type: "response.create" },
           );
         });
+      const flushResponse = Effect.suspend(() => {
+        if (responding || speaking || responseOwed === undefined) return Effect.void;
+        const owed = responseOwed;
+        responseOwed = undefined;
+        responding = true;
+        return send(
+          owed === "none"
+            ? { type: "response.create", response: { tool_choice: "none" } }
+            : { type: "response.create" },
+        );
+      });
 
       const stop = Effect.suspend(() => {
         if (stopped) return Effect.void;
@@ -215,16 +233,19 @@ export const layer = Layer.effect(
             case "response.created":
               responding = true;
               return Effect.void;
+            case "input_audio_buffer.speech_started":
+              speaking = true;
+              return Effect.void;
+            case "input_audio_buffer.speech_stopped":
+              speaking = false;
+              return flushResponse;
             case "input_audio_buffer.committed":
               contamination.heard();
-              return Effect.void;
-            case "response.done": {
+              speaking = false;
+              return flushResponse;
+            case "response.done":
               responding = false;
-              const owed = responseOwed;
-              responseOwed = undefined;
-              if (owed === undefined) return Effect.void;
-              return requestResponse(owed);
-            }
+              return flushResponse;
             case "response.function_call_arguments.done": {
               const call = event.value;
               if (call.name !== SEND_TO_AGENT_TOOL || seen.has(call.call_id)) return Effect.void;

@@ -27,6 +27,7 @@ export interface E2eProject {
 export interface E2eState {
   readonly origin: string;
   readonly home: string;
+  readonly realtimeUrl: string | null;
   readonly environmentId: string;
   readonly project: E2eProject;
   readonly emptyProject: E2eProject;

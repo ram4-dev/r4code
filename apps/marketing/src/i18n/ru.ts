@@ -12,7 +12,7 @@ export const ru: Messages = {
     starsLabel: "Поставить звезду T3 Code на GitHub, звёзд: {stars}",
     githubStars: "{stars} звёзд на GitHub",
     language: "Язык",
-    mitLicensed: "Лицензия MIT",
+    licenseLabel: "Лицензия GPL-3.0",
     iosApp: "Приложение для iOS",
     androidApp: "Приложение для Android",
     terms: "Условия",

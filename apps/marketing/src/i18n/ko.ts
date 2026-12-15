@@ -12,7 +12,7 @@ export const ko: Messages = {
     starsLabel: "GitHub에서 T3 Code에 스타 주기, 현재 스타 {stars}",
     githubStars: "GitHub 스타 {stars}",
     language: "언어",
-    mitLicensed: "MIT 라이선스",
+    licenseLabel: "GPL-3.0 라이선스",
     iosApp: "iOS 앱",
     androidApp: "Android 앱",
     terms: "이용약관",

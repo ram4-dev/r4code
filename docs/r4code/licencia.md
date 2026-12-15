@@ -15,23 +15,34 @@ R4Code es un fork de [pingdotgg/t3code](https://github.com/pingdotgg/t3code), pu
 
 El identificador SPDX es `GPL-3.0-only` en `apps/server/package.json` (el único paquete publicable), en el `package.json` que genera el build de desktop y en el `metainfo.xml` de Linux de R4Code. La atribución del About de desktop (`packages/shared/src/distribution.ts`) dice `GPL-3.0 License`. Los paquetes del workspace son `private` y no declaran licencia. Los paquetes de `packaging/aur/` empaquetan t3code upstream y mantienen `MIT`.
 
+## Licencia de vorssaint-utils (verificada)
+
+Verificado el 2026-12-15 sobre `vorssaint/vorssaint-utils`, commit `72f0b57494a87af5ddb699ee44ff2af1a16697eb` (rama `main`):
+
+- `LICENSE` es el texto de GNU GPL versión 3.
+- Los 749 archivos `.swift` de `Sources/` y `Tests/` y los scripts de `Tools/` y `build.sh` llevan `SPDX-License-Identifier: GPL-3.0-or-later` y `Copyright (C) 2026 Vorssaint`. Ningún archivo declara otra cosa.
+- `TRADEMARKS.md` confirma "GPL-3.0-or-later" para el código fuente y no concede el nombre, logo, ícono, identidad de bundle ni identidad de firma de Vorssaint.
+- Es compatible con R4Code: el código `GPL-3.0-or-later` se puede usar bajo GPL-3.0 y combinar con `GPL-3.0-only`. El conjunto que distribuye R4Code queda bajo GPL-3.0-only. Cada archivo copiado conserva su propio encabezado `GPL-3.0-or-later`, sin cambiarlo.
+- Excepciones dentro de ese repositorio que no son GPL y no se pueden reetiquetar: `Sources/RecorderGIFCodec/vendor/cgif` (MIT, Daniel Löbl) y `Resources/FinderNewFileTemplates/LICENSE-MenuWish.txt` (MIT, Goonwb). Si se copian, traen su aviso. `Resources/Brand/` (ícono y logo) cae bajo `TRADEMARKS.md` y no se copia.
+
 ## Cómo atribuir código que viene de vorssaint
 
-Todo archivo que copie, porte o derive código de vorssaint-utils lleva este encabezado al inicio, antes de los imports (en Swift, Kotlin, TypeScript y Rust; adaptá el estilo del comentario al lenguaje):
+Todo archivo que copie, porte o derive código de vorssaint-utils conserva su encabezado original tal cual y agrega debajo la línea de adaptación. Para un archivo con el encabezado habitual de vorssaint queda así (adaptá el estilo del comentario al lenguaje):
 
 ```
-// Portions derived from vorssaint-utils (https://github.com/vorssaint/vorssaint-utils)
-// Copyright (c) <año(s)> <titular(es), tal cual figuran en el repositorio original>
-// SPDX-License-Identifier: GPL-3.0-only
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Vorssaint
+// Derived from vorssaint-utils (https://github.com/vorssaint/vorssaint-utils) at <commit corto>.
 // Adapted for R4Code: <qué se cambió, en una línea>.
 ```
 
 Reglas:
 
-1. Tomá el titular y el año del archivo original (o del `LICENSE` o `README` de vorssaint-utils si el archivo no los trae) y conservalos literalmente. Si el archivo original ya tiene un encabezado, mantenelo y agregá debajo la línea `Adapted for R4Code`.
-2. Si un archivo mezcla código de vorssaint con código propio, el encabezado va igual y aclara qué partes derivan. No hace falta partir el archivo.
+1. Conservá titular, año y SPDX del archivo original literalmente. Si el archivo trae otro encabezado, mantenelo y agregá las dos líneas de abajo.
+2. Si un archivo mezcla código de vorssaint con código propio, el encabezado va igual y aclara qué partes derivan. Las líneas propias nuevas siguen la licencia del repositorio (`GPL-3.0-only`).
 3. La GPL-3.0 (sección 5a) exige avisos de modificación visibles: la línea `Adapted for R4Code` y el historial de git cubren ese requisito.
 4. Si se copia un directorio entero (por ejemplo `native/<módulo>/`), además lleva un `UPSTREAM.md` con la URL, el commit de origen y los archivos tomados, como ya hace `apps/mobile/modules/t3-source-text/UPSTREAM.md`.
-5. Verificá la licencia exacta de vorssaint-utils en su `LICENSE` antes de copiar. Si dice `GPL-3.0-or-later`, el encabezado de ese archivo puede decirlo; si es solo GPL-3.0, el encabezado de arriba aplica tal cual. Cualquier otra licencia (GPL-2.0-only, AGPL, propietaria) es incompatible y no se incorpora sin una decisión explícita.
-6. Los assets de vorssaint (imágenes, sonidos, fuentes) se revisan por separado: la licencia del código no implica que el asset tenga la misma.
+5. Los archivos vendorizados con otra licencia (cgif, MenuWish) traen su `LICENSE` y se declaran en `third-party-licenses.config.json`.
+6. Los assets de vorssaint (imágenes, sonidos, fuentes, íconos) se revisan por separado: la licencia del código no implica que el asset tenga la misma, y la marca no se copia.
 7. Un binario que incluye código de vorssaint obliga a ofrecer el código fuente correspondiente bajo GPL-3.0. Los releases de este repositorio ya apuntan al código público; no lo muevas a un repositorio privado.
+8. Si el upstream cambia de licencia, lo ya copiado conserva la que tenía en el commit de origen; el commit citado en el encabezado lo prueba.

@@ -12,7 +12,7 @@ export const ja: Messages = {
     starsLabel: "GitHub で T3 Code にスターを付ける（{stars} スター）",
     githubStars: "GitHub スター {stars}",
     language: "言語",
-    mitLicensed: "MIT ライセンス",
+    licenseLabel: "GPL-3.0 ライセンス",
     iosApp: "iOS アプリ",
     androidApp: "Android アプリ",
     terms: "利用規約",

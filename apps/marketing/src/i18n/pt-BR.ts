@@ -12,7 +12,7 @@ export const ptBR: Messages = {
     starsLabel: "Dê uma estrela ao T3 Code no GitHub, {stars} estrelas",
     githubStars: "{stars} estrelas no GitHub",
     language: "Idioma",
-    mitLicensed: "Licença MIT",
+    licenseLabel: "Licença GPL-3.0",
     iosApp: "App para iOS",
     androidApp: "App para Android",
     terms: "Termos",

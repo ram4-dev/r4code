@@ -1,3 +1,4 @@
+import type { WebSocketRoute } from "@playwright/test";
 import { expect, test } from "./fixtures.ts";
 import type { FakeCallState } from "./realtime-control.ts";
 import {
@@ -471,7 +472,7 @@ test("a voice approval note is not repeated after hangup", async ({ e2e, project
   }
 });
 
-test("network cut ends the call cleanly with the right reason", async ({
+test("provider sideband cut ends the call cleanly with the agent's reason", async ({
   e2e,
   project,
   pairingUrl,
@@ -505,6 +506,89 @@ test("network cut ends the call cleanly with the right reason", async ({
     await voice.page.getByRole("button", { name: "Hang up" }).click();
     await expect(voice.page.locator('[data-thread-call="ended"]')).toBeVisible();
     await expect.poll(async () => (await latestFakeCall(e2e)).hangups).toBe(1);
+  } finally {
+    await voice.close();
+  }
+});
+
+test("client network cut ends the call cleanly with a network reason", async ({
+  e2e,
+  project,
+  pairingUrl,
+}) => {
+  await resetFakeRealtime(e2e);
+  const threadId = await seedIdleThread(
+    e2e.home,
+    e2e.origin,
+    project.id,
+    "Voice call client network",
+  );
+  const wav = voiceScenarioWav("voice-client-network");
+  const voice = await openVoicePage({ e2e, pairingUrl, wav });
+  try {
+    const page = voice.page;
+    await openThread(voice, e2e, threadId);
+    let blockReconnect = false;
+    let blockedReconnects = 0;
+    let analyzedConnections = 0;
+    let current: { page: WebSocketRoute; server: WebSocketRoute } | undefined;
+    await page.routeWebSocket(
+      (url) => url.pathname === "/ws",
+      (ws) => {
+        if (blockReconnect) {
+          blockedReconnects += 1;
+          void ws.close({ code: 1006, reason: "network cut" });
+          return;
+        }
+        const server = ws.connectToServer();
+        analyzedConnections += 1;
+        current = { page: ws, server };
+      },
+    );
+
+    await page.reload();
+    await expect(page.getByTestId("composer-editor")).toBeVisible({ timeout: 30_000 });
+    await expect.poll(() => analyzedConnections).toBeGreaterThanOrEqual(1);
+
+    await startCall(voice, e2e);
+    const active = current;
+    if (active === undefined) {
+      throw new Error("Expected the routed /ws connection");
+    }
+
+    blockReconnect = true;
+    current = undefined;
+    await active.page.close({ code: 1006, reason: "network cut" });
+    try {
+      await active.server.close({ code: 1006, reason: "network cut" });
+    } catch {
+      // The route already forwarded the page close to the server side.
+    }
+
+    await expect.poll(async () => (await latestFakeCall(e2e)).hangups, { timeout: 35_000 }).toBe(1);
+    expect(blockedReconnects).toBeGreaterThan(0);
+    await expect
+      .poll(async () => {
+        const latest = await latestFakeCall(e2e);
+        return latest.sidebandClosed && !latest.sidebandOpen;
+      })
+      .toBe(true);
+
+    blockReconnect = false;
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("offline"));
+      window.dispatchEvent(new Event("online"));
+    });
+    const ended = page.locator('[data-thread-call="ended"]');
+    await expect(ended).toBeVisible({ timeout: 30_000 });
+    await expect(ended).toContainText("Call ended");
+    await expect(ended).toContainText(
+      /The connection dropped\.|The call ended while you were offline\./,
+    );
+    await expect(ended).not.toContainText("The agent ended the call.");
+
+    await ended.getByRole("button", { name: "Dismiss" }).click();
+    await expect(page.locator("[data-thread-call]")).toHaveCount(0);
   } finally {
     await voice.close();
   }

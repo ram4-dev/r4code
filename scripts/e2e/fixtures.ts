@@ -6,6 +6,7 @@ import { mintMemberPairingUrl, mintOwnerPairingUrl } from "./server-api.ts";
 interface E2eFixtures {
   e2e: E2eState;
   project: E2eProject;
+  emptyProject: E2eProject;
   members: ReadonlyArray<E2eMember>;
   pairingUrl: string;
   memberPage: (role: E2eMemberRole) => Promise<Page>;
@@ -18,6 +19,9 @@ export const test = base.extend<E2eFixtures>({
   },
   project: async ({ e2e }, use) => {
     await use(e2e.project);
+  },
+  emptyProject: async ({ e2e }, use) => {
+    await use(e2e.emptyProject);
   },
   members: async ({ e2e }, use) => {
     await use(e2e.members);

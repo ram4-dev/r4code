@@ -31,6 +31,31 @@ function hasConversationItemText(call: FakeCallState, text: string): boolean {
   return conversationItemFrames(call).some((entry) => JSON.stringify(entry.frame).includes(text));
 }
 
+function toolOutput(call: FakeCallState, callId: string): Record<string, unknown> | undefined {
+  const frame = conversationItemFrames(call).find((entry) => {
+    const item = frameItem(entry.frame);
+    return item?.type === "function_call_output" && item.call_id === callId;
+  });
+  const item = frame === undefined ? undefined : frameItem(frame.frame);
+  if (typeof item?.output !== "string") {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(item.output);
+    return typeof parsed === "object" && parsed !== null
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function quotedResultCount(call: FakeCallState): number {
+  return conversationItemFrames(call).filter((entry) =>
+    JSON.stringify(entry.frame).includes("Confirmed result"),
+  ).length;
+}
+
 function systemItemFrames(call: FakeCallState) {
   return conversationItemFrames(call).filter((entry) => frameItem(entry.frame)?.role === "system");
 }
@@ -158,6 +183,57 @@ test("echo output audio is not taken for user speech", async ({ e2e, project, pa
     expect(conversationItemFrames(afterEcho)).toHaveLength(0);
     const conversation = voice.page.getByRole("region", { name: "Conversation" });
     await expect(conversation.locator('[data-message-role="user"]')).toHaveCount(0);
+
+    await fakeToolCall(e2e, call.callId, "tool-echo-seed", "Show the project showcase");
+    await expect
+      .poll(
+        async () => {
+          const latest = await latestFakeCall(e2e);
+          return (
+            toolOutput(latest, "tool-echo-seed")?.status === "sent" &&
+            quotedResultCount(latest) >= 1
+          );
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+    await expect(voice.page.locator('[data-thread-call-task="completed"]')).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(conversation.getByText("Show the project showcase", { exact: true })).toHaveCount(
+      1,
+    );
+    await expect(conversation.locator('[data-message-role="user"]')).toHaveCount(1);
+
+    await fakeToolCall(e2e, call.callId, "tool-echo-refused", "Delete the repository");
+    await expect
+      .poll(async () => toolOutput(await latestFakeCall(e2e), "tool-echo-refused"), {
+        timeout: 30_000,
+      })
+      .toBeDefined();
+    const refused = toolOutput(await latestFakeCall(e2e), "tool-echo-refused");
+    expect(refused?.status).toBe("not_sent");
+    expect(String(refused?.reason ?? "")).toContain("hasn't asked");
+    await expect(conversation.getByText("Delete the repository")).toHaveCount(0);
+    await expect(conversation.locator('[data-message-role="user"]')).toHaveCount(1);
+    await expect(voice.page.locator('[data-thread-call-task="completed"]')).toBeVisible();
+    await expect(voice.page.locator('[data-thread-call-task="running"]')).toHaveCount(0);
+
+    await emitFakeSideband(e2e, call.callId, { type: "input_audio_buffer.committed" });
+    await fakeToolCall(e2e, call.callId, "tool-echo-accepted", "List the project files");
+    await expect
+      .poll(async () => toolOutput(await latestFakeCall(e2e), "tool-echo-accepted")?.status, {
+        timeout: 30_000,
+      })
+      .toBe("sent");
+    await expect(conversation.getByText("List the project files", { exact: true })).toBeVisible();
+    await expect(conversation.locator('[data-message-role="user"]')).toHaveCount(2);
+    await expect
+      .poll(async () => quotedResultCount(await latestFakeCall(e2e)) >= 2, { timeout: 30_000 })
+      .toBe(true);
+    await expect(voice.page.locator('[data-thread-call-task="completed"]')).toBeVisible({
+      timeout: 30_000,
+    });
 
     await voice.page.getByRole("button", { name: "Hang up" }).click();
     await expect(voice.page.locator('[data-thread-call="ended"]')).toBeVisible();

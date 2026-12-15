@@ -19,12 +19,12 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import { McpSchema, McpServer } from "effect/ai";
 
 import * as ProjectMemberRpc from "../auth/ProjectMemberRpc.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as BotsHandlers from "../mcp/toolkits/bots/handlers.ts";
 import { BotToolkit } from "../mcp/toolkits/bots/tools.ts";
@@ -148,8 +148,14 @@ const mcpClient = McpSchema.McpServerClient.of({
   getClient: Effect.die("unused"),
 });
 
+interface RecordedWrite {
+  readonly tool: string;
+  readonly actor: ProjectBots.ProjectBotActor;
+  readonly input: unknown;
+}
+
 interface Calls {
-  readonly status: Array<{ actor: ProjectBots.ProjectBotActor; status: string }>;
+  readonly writes: Array<RecordedWrite>;
 }
 
 const serverLayer = (calls: Calls, botThread = false) =>
@@ -174,11 +180,19 @@ const serverLayer = (calls: Calls, botThread = false) =>
     Layer.provide(
       Layer.mock(ProjectBots.ProjectBots)({
         snapshot: (projectId) => Effect.succeed({ ...snapshot, projectId }),
-        create: (_actor, input) => Effect.succeed({ ...bot, ...input }),
-        update: () => Effect.succeed(bot),
+        create: (actor, input) =>
+          Effect.sync(() => {
+            calls.writes.push({ tool: "t3_bot_create", actor, input });
+            return { ...bot, ...input };
+          }),
+        update: (actor, input) =>
+          Effect.sync(() => {
+            calls.writes.push({ tool: "t3_bot_update", actor, input });
+            return { ...bot, ...input };
+          }),
         setStatus: (actor, input) =>
           Effect.sync(() => {
-            calls.status.push({ actor, status: input.status });
+            calls.writes.push({ tool: "t3_bot_set_status", actor, input });
             return { ...bot, status: input.status };
           }),
       }),
@@ -207,7 +221,43 @@ const callTool = (
       );
   }).pipe(Effect.provide(serverLayer(calls, botThread)));
 
-const statusArgs = { projectId, botId, status: "paused" };
+const botSettingsArgs = {
+  name: "Updated Bot",
+  instructions: "Check access.",
+  modelSelection: { instanceId, model: "gpt-5" },
+  runtimeMode: "full-access",
+  interactionMode: "default",
+  toolOverrides: { mcpServers: {} },
+  credentialRefs: [],
+  maxConcurrentRuns: 1,
+};
+
+const writeArgsByTool: Record<string, Record<string, unknown>> = {
+  t3_bot_create: { projectId, ...botSettingsArgs },
+  t3_bot_update: { projectId, botId, ...botSettingsArgs },
+  t3_bot_set_status: { projectId, botId, status: "paused" },
+};
+
+const writeArgsForTool = (tool: string): Record<string, unknown> => {
+  const args = writeArgsByTool[tool];
+  if (args === undefined) {
+    throw new Error(
+      `No test arguments are registered for bot write tool ${tool}; add them to writeArgsByTool so the access test covers it.`,
+    );
+  }
+  return args;
+};
+
+const discoveredWriteTools = Effect.gen(function* () {
+  yield* Effect.scoped(Layer.build(serverLayer({ writes: [] })));
+  const tools = McpToolAccess.toolAccessDeclarations(BotToolkit)
+    .filter((entry) => entry.kind === "write")
+    .map((entry) => entry.tool);
+  expect(tools).toEqual(
+    expect.arrayContaining(["t3_bot_create", "t3_bot_update", "t3_bot_set_status"]),
+  );
+  return tools;
+});
 
 const failureCode = (result: McpSchema.CallToolResult): string | undefined => {
   const part = result.content[0];
@@ -218,29 +268,31 @@ const failureCode = (result: McpSchema.CallToolResult): string | undefined => {
 
 it.effect("lets an owner-attributed run and an owner-approved client change a bot", () =>
   Effect.gen(function* () {
+    const tools = yield* discoveredWriteTools;
     for (const scope of [threadScope(ownerWriter), clientScope()]) {
-      const calls: Calls = { status: [] };
-      const result = yield* callTool(scope, "t3_bot_set_status", statusArgs, calls);
-      expect(result.isError).not.toBe(true);
-      expect(calls.status).toEqual([{ actor: ProjectBots.OWNER_ACTOR, status: "paused" }]);
+      for (const tool of tools) {
+        const calls: Calls = { writes: [] };
+        const result = yield* callTool(scope, tool, writeArgsForTool(tool), calls);
+        expect(result.isError).not.toBe(true);
+        expect(calls.writes).toHaveLength(1);
+        expect(calls.writes[0]).toMatchObject({ tool, actor: ProjectBots.OWNER_ACTOR });
+      }
     }
   }),
 );
 
 it.effect("lets a member run list project bots without exposing bot writes", () =>
   Effect.gen(function* () {
-    const calls: Calls = { status: [] };
+    const tools = yield* discoveredWriteTools;
+    const calls: Calls = { writes: [] };
     const result = yield* callTool(threadScope(memberWriter), "t3_bot_list", { projectId }, calls);
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toMatchObject({ projectId, bots: [{ botId }] });
-    const write = yield* callTool(
-      threadScope(memberWriter),
-      "t3_bot_set_status",
-      statusArgs,
-      calls,
-    );
-    expect(failureCode(write)).toBe("capability_denied");
-    expect(calls.status).toEqual([]);
+    for (const tool of tools) {
+      const write = yield* callTool(threadScope(memberWriter), tool, writeArgsForTool(tool), calls);
+      expect(failureCode(write)).toBe("capability_denied");
+    }
+    expect(calls.writes).toEqual([]);
   }),
 );
 
@@ -264,25 +316,31 @@ it.effect.each([
   ],
 ] as const)("refuses bot writes from %s", ([, scope]) =>
   Effect.gen(function* () {
-    const calls: Calls = { status: [] };
-    const result = yield* callTool(scope(), "t3_bot_set_status", statusArgs, calls);
-    expect(failureCode(result)).toBe("capability_denied");
-    expect(calls.status).toEqual([]);
+    const tools = yield* discoveredWriteTools;
+    const calls: Calls = { writes: [] };
+    for (const tool of tools) {
+      const result = yield* callTool(scope(), tool, writeArgsForTool(tool), calls);
+      expect(failureCode(result)).toBe("capability_denied");
+    }
+    expect(calls.writes).toEqual([]);
   }),
 );
 
 it.effect("refuses bot writes from a bot's own run", () =>
   Effect.gen(function* () {
-    const calls: Calls = { status: [] };
-    const result = yield* callTool(
-      threadScope(botWriter),
-      "t3_bot_set_status",
-      statusArgs,
-      calls,
-      true,
-    );
-    expect(failureCode(result)).toBe("capability_denied");
-    expect(calls.status).toEqual([]);
+    const tools = yield* discoveredWriteTools;
+    const calls: Calls = { writes: [] };
+    for (const tool of tools) {
+      const result = yield* callTool(
+        threadScope(botWriter),
+        tool,
+        writeArgsForTool(tool),
+        calls,
+        true,
+      );
+      expect(failureCode(result)).toBe("capability_denied");
+    }
+    expect(calls.writes).toEqual([]);
   }),
 );
 
@@ -290,13 +348,11 @@ it.effect("keeps member sessions refused on the bot write RPCs and allowed on th
   Effect.gen(function* () {
     const context: ProjectMemberRpc.MemberRpcContext = {
       member: () =>
-        Effect.succeed(
-          Option.some({
-            name: "Ana",
-            createdAt: "2026-12-15T00:00:00.000Z",
-            roles: new Map([[projectId, "editor" as const]]),
-          }),
-        ),
+        Effect.succeedSome({
+          name: "Ana",
+          createdAt: "2026-12-15T00:00:00.000Z",
+          roles: new Map([[projectId, "editor" as const]]),
+        }),
       threadProjects: () => Effect.succeed(new Map()),
     };
     for (const method of [

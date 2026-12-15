@@ -19,6 +19,7 @@ import type * as Scope from "effect/Scope";
 import { McpSchema } from "effect/ai";
 import type { Tool, Toolkit } from "effect/ai";
 
+import * as ProjectBotRegistry from "../bots/ProjectBotRegistry.ts";
 import {
   DispatchModeLimit,
   type DispatchModeRefusal,
@@ -479,6 +480,66 @@ export const writesEnvironment = <P, A, E, R>(
 };
 
 type CheckServices = Effect.Services<typeof orchestratingCaller>;
+
+const ownerOnlyRequired = (what: string) =>
+  `Only this environment's owner can ${what}: it needs a live full-access/default calling thread or a full-access client, never a linked environment or a bot's own run.`;
+
+const ownerOnlyCaller = (what: string) =>
+  orchestratingCaller.pipe(
+    Effect.tap((caller) =>
+      callerLinkOrigin(caller) === undefined
+        ? Effect.void
+        : Effect.fail(
+            new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message: `A linked environment cannot ${what}; only this environment's owner can.`,
+            }),
+          ),
+    ),
+    Effect.tap((caller) => assertFullAccess(caller, ownerOnlyRequired(what))),
+  );
+
+const ownerOnlyStamp = Effect.fn("McpToolAccess.ownerOnlyStamp")(function* (what: string) {
+  const provenance = yield* McpWriteProvenance.McpWriteProvenance;
+  const dispatch = yield* McpWriteProvenance.McpWriteDispatch;
+  if (dispatch === undefined || Option.isSome(dispatch) || Option.isSome(provenance)) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: `Only this environment's owner can ${what}; member and unattributed MCP writes cannot.`,
+    });
+  }
+});
+
+/** Owner-only administrative writes: live full access, no link, no bot run, owner dispatch stamp. */
+export const writesOwnerOnly = <P, A, E, R>(
+  what: string,
+  handle: (params: P) => Effect.Effect<A, E, R>,
+) => {
+  const check = ownerOnlyCaller(what).pipe(
+    Effect.tap((caller) =>
+      Effect.gen(function* () {
+        if (caller.scope.thread !== undefined) {
+          const bots = yield* ProjectBotRegistry.ProjectBotRegistry;
+          if (yield* bots.isBotThread(caller.scope.thread.threadId)) {
+            return yield* new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message: `This thread is a project bot's run, so it cannot ${what}.`,
+            });
+          }
+        }
+        yield* ownerOnlyStamp(what);
+      }),
+    ),
+  );
+  return rememberDeclaration(
+    declare(
+      (params: P) => check.pipe(Effect.flatMap(() => handle(params))),
+      // Linked work never reaches a link at all; that is checked as the call goes.
+      () => ownerOnlyCaller(what),
+    ),
+    { kind: "write", stampsWrites: true },
+  );
+};
 
 type Declarations<Handlers> = {
   readonly [Name in keyof Handlers]: Declaration<Handlers[Name]> & NotCallable;

@@ -10,7 +10,7 @@
     "invariant.bot_management_requires_owner_attribution": {
       "verifier_files": {
         "apps/server/src/bots/BotManagementAccess.test.ts": {
-          "content_hash": "2e0e04437a06eca58e692492aeb9353bcc75b281caa1cc301bc42b17b59e8282"
+          "content_hash": "307cbdae0ff06c20bc184af5d65e73fbc66498a422af630a16e1cccc0fe6407d"
         }
       }
     },

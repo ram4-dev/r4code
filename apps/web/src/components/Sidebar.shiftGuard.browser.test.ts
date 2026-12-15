@@ -71,6 +71,17 @@ describe("sidebar shift guard", () => {
     expect(list.pressed).toEqual(["A", "B"]);
   });
 
+  it("accepts a press on a row that just appeared", async () => {
+    await using screen = await render(null);
+    using list = mountList(screen.container, ["A", "B", "C"]);
+    using _clock = manualClock();
+
+    list.add("D");
+    list.guard.update();
+    await userEvent.click(list.button("D"));
+    expect(list.pressed).toEqual(["D"]);
+  });
+
   it("lets the user act on the row their own press moved", async () => {
     await using screen = await render(null);
     using list = mountList(screen.container, ["A", "B", "C"]);

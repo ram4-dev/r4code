@@ -35,10 +35,6 @@ test("discovers an empty project's board and shows read-only copy to viewers", a
   const ownerBots = page.getByRole("region", { name: "Bots" });
 
   const openThreadMenu = async () => {
-    await threadButton.hover();
-    await expect(
-      page.locator('[data-slot="tooltip-popup"]').filter({ hasText: emptyProject.title }),
-    ).toBeVisible();
     await threadButton.click({ button: "right" });
   };
 

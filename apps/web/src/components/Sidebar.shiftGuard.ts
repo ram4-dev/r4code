@@ -114,10 +114,14 @@ export function createSidebarShiftGuard(list: HTMLElement) {
       const ownMove = tops.size === 0 || now - lastInputAt < OWN_INPUT_WINDOW_MS;
       for (const [row, top] of next) {
         const previous = tops.get(row);
+        if (previous === undefined) {
+          movedAt.delete(row);
+          continue;
+        }
         if (previous === top) continue;
         // A nudge of under half a row, such as a header settling, still leaves the row the pointer
         // aimed at under it.
-        if (previous !== undefined && Math.abs(top - previous) * 2 < row.offsetHeight) continue;
+        if (Math.abs(top - previous) * 2 < row.offsetHeight) continue;
         // The latest move decides: one the user caused clears an earlier mark.
         if (ownMove) movedAt.delete(row);
         else movedAt.set(row, now);

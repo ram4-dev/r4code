@@ -8,15 +8,21 @@ function mountList(container: HTMLElement, names: readonly string[]) {
   list.style.cssText = "position: relative; margin: 0; padding: 0; width: 200px; list-style: none";
   const pressed: string[] = [];
   const rows = new Map<string, HTMLLIElement>();
-  const add = (name: string) => {
+  const makeRow = (name: string) => {
     const row = document.createElement("li");
     row.style.height = "40px";
     const button = document.createElement("button");
     button.textContent = name;
     button.addEventListener("click", () => pressed.push(name));
     row.append(button);
-    list.append(row);
     rows.set(name, row);
+    return row;
+  };
+  const add = (name: string) => {
+    list.append(makeRow(name));
+  };
+  const prepend = (name: string) => {
+    list.prepend(makeRow(name));
   };
   for (const name of names) add(name);
   container.append(list);
@@ -26,6 +32,7 @@ function mountList(container: HTMLElement, names: readonly string[]) {
     guard,
     button: (name: string) => rows.get(name)!.querySelector("button")!,
     add,
+    prepend,
     remove: (name: string) => rows.get(name)!.remove(),
     [Symbol.dispose]: () => guard.dispose(),
   };
@@ -80,6 +87,28 @@ describe("sidebar shift guard", () => {
     list.guard.update();
     await userEvent.click(list.button("D"));
     expect(list.pressed).toEqual(["D"]);
+  });
+
+  it("drops a press on a new row that appeared under the pointer, then accepts it after the delay", async () => {
+    await using screen = await render(null);
+    using list = mountList(screen.container, ["A", "B", "C"]);
+    using clock = manualClock();
+
+    const rect = list.button("A").getBoundingClientRect();
+    window.dispatchEvent(
+      new PointerEvent("pointermove", {
+        clientX: rect.left + rect.width / 2,
+        clientY: rect.top + rect.height / 2,
+      }),
+    );
+    list.prepend("N");
+    list.guard.update();
+    await userEvent.click(list.button("N"));
+    expect(list.pressed).toEqual([]);
+
+    clock.advance(500);
+    await userEvent.click(list.button("N"));
+    expect(list.pressed).toEqual(["N"]);
   });
 
   it("lets the user act on the row their own press moved", async () => {

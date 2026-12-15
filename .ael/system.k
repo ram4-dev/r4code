@@ -472,11 +472,11 @@ ael.Interface("t3_wire_protocol") {
 
 ael.Interface("mcp_tool_surface") {
     title = "MCP tool surface"
-    statement = "Exposes thread, board, project, and workflow tools to agent sessions and outside MCP clients under per-tool access declarations."
+    statement = "Exposes thread, board, project, bot, and workflow tools to agent sessions and outside MCP clients under per-tool access declarations."
     mechanism = "api"
-    compatibility = "Every tool declares its access level statically and tools added without a declaration are refused; a tool whose declaration writes a thread or the board also declares that it writes there, and one declared without that stamping requirement is refused just as a tool without an access declaration is. Every such call is stamped at the MCP dispatch edge with the calling run's member provenance or the unattributable marker, so a tool added later cannot bypass provenance by omitting a stamp. Outside clients reach only the runtime-mode ceiling their approval allows."
+    compatibility = "Every tool declares its access level statically and tools added without a declaration are refused; a tool whose declaration writes a thread, the board, or project bots also declares that it writes there, and one declared without that stamping requirement is refused just as a tool without an access declaration is. Every such call is stamped at the MCP dispatch edge with the calling run's member provenance or the unattributable marker, so a tool added later cannot bypass provenance by omitting a stamp. Every MCP tool that writes project bots, present or future, is owner-only and refuses member, unattributable, linked (including a call forwarded from a peer), and bot-run callers. Outside clients reach only the runtime-mode ceiling their approval allows."
     delivery = "MCP over HTTP at /mcp for OAuth clients and in-process session credentials for agent threads; arguments and results are schema-checked before dispatch."
-    description = "McpToolAccess checks each declaration and thread scope, outside clients get only the runtime-mode tools their approval allows, and shared projects and bot runs confine calls to their project and credentials. Every MCP write into a thread or the board is stamped at the dispatch edge with the calling run's member stamp (owner absence for a run the owner started, and the owner for a threadless owner-approved client), or with the reserved unattributable marker when a thread call's run cannot be read; a write tool without the stamping declaration is refused at construction (r4code#13, #24, #34, #40, #49)."
+    description = "McpToolAccess checks each declaration and thread scope, outside clients get only the runtime-mode tools their approval allows, and shared projects and bot runs confine calls to their project and credentials. Every MCP write into a thread, the board, or project bots is stamped at the dispatch edge with the calling run's member stamp (owner absence for a run the owner started, and the owner for a threadless owner-approved client), or with the reserved unattributable marker when a thread call's run cannot be read; a write tool without the stamping declaration is refused at construction (r4code#13, #24, #34, #40, #49, #83). The project-bot tools list bots and runs for project readers and create, edit, or change a bot's status only for an owner-attributed full-access caller, matching the owner-only UI RPCs."
 }
 
 ael.Interface("sqlite_persisted_schema") {
@@ -557,6 +557,21 @@ ael.Decision("bot_notes_use_versioned_writes") {
         separate_memory_service = "A separate store for notes would need its own transaction and recovery path; the bot row already carries the version and event boundary."
     }
     governs = [ref.component("server"), ref.component("contracts")]
+}
+
+ael.Decision("bot_management_is_owner_only_and_agent_first") {
+    title = "Bot management is owner-only and agent-first"
+    statement = "A project's bots are managed from its sidebar and through MCP bot tools under one fail-closed rule: owner-attributed full-access callers create, edit, pause, resume, or archive them, and project readers list bots and their runs."
+    description = "Introduced by r4code#83. Every project visible in the web sidebar lists its bots and, under each bot, its recent runs and threads; a run's thread opens through the ordinary thread route, and the board bot section and mention flow remain. The sidebar does not subscribe to every visible project's full snapshot: it subscribes only to expanded projects or projects already known to have bots, or to a bounded summary of bots and latest runs without events; full bot detail stays on the board. Create, edit, pause, resume, restore, and archive controls appear only when the session holds the bot management permission, while project members see the bots and runs read-only. Desktop renders the same web sidebar; the React Native mobile clients are out of scope for this sidebar surface in this issue and keep board mentions as their bot entry point. MCP exposes the same operations with no UI-only gap: project-bot reads list bots, runs, and events for a project the caller can read (defaulting to the calling thread's project), and owner-only writes create a bot, edit it with the existing versioned notes rule, or set its status. Bot management writes use a dedicated owner-only administrative write declaration in McpToolAccess: the caller must be live and at full access/default (the same bar as changing project settings), not linked at all (including a call forwarded from a peer), not a bot's own run, and stamped with owner provenance by the MCP dispatch edge; a member stamp, the unattributable marker, and any absent stamp are refused. The web RPCs stay owner-only (settings-write scope, no member rule) and members keep their existing read subscription. Agents already create new threads through t3_thread_launch, so thread creation needs no new gap-filling tool."
+    rationale = "Bot administration decides which harness, tools, credentials, and limits run as a project principal, so it must not become reachable by a member's agent relay, an unattributable call, a linked environment, or a bot run merely because the UI control lives in a new surface. Reading bots and their runs follows the project read membership that already lets members see the board and threads, while every write is owner-attributed on both paths; keeping the sidebar and MCP on ProjectBots' single service preserves notes versions, events, locking, and archive behavior."
+    rejected_alternatives = {
+        ui_only_bot_controls = "Leaving create, edit, pause, and archive only in the sidebar breaks agent-first parity; every UI action needs an MCP tool with the same fail-closed permission."
+        member_editors_manage_bots = "Letting a project editor manage bots would raise the existing owner-only RPC boundary and let a member change a principal that runs with declared tools and host credentials."
+        unattributable_or_absent_is_owner = "Reading an absent or unattributable provenance as the owner would let a member's agent relay or an unreadable run create, pause, or archive project bots."
+        bot_runs_manage_bots = "A bot's own run is a confined project principal and may not create or alter bots, so bot management writes are refused inside bot runs."
+        duplicate_bot_service = "A second implementation behind MCP would diverge from the RPCs on notes versions, events, locking, and archive cancellation; both paths call ProjectBots."
+    }
+    governs = [ref.component("server"), ref.component("web"), ref.component("contracts"), ref.component("client_runtime")]
 }
 
 ael.Decision("workflow_answers_name_their_asking") {
@@ -657,6 +672,14 @@ ael.Invariant("bot_answer_requires_human") {
     category = "security"
     scope = [ref.component("server")]
     description = "The answer path requires an open run and a verified member or owner session; agent threads are refused. A peer-linked environment's agent call qualifying as an owner answer is a known divergence tracked in r4code#55 and is not part of this guarantee."
+}
+
+ael.Invariant("bot_management_requires_owner_attribution") {
+    title = "Bot management requires owner attribution"
+    statement = "Only an owner-attributed full-access caller can create, edit, or change the status of a project bot through MCP or the UI RPC, and member, unattributable, linked, and bot-run callers write nothing."
+    category = "security"
+    scope = [ref.component("server"), ref.component("web")]
+    description = "Bot writes call ProjectBots through the owner-only administrative MCP declaration, which requires a live full-access/default caller, refuses any linked caller (including a call forwarded from a peer, as in r4code#55) and bot runs, and accepts only owner provenance (Option.none) from the dispatch edge so a member stamp, the unattributable marker, or an absent stamp fails closed. Member sessions keep read-only snapshots and runs; sidebar controls render only with the bot management permission while the server stays authoritative; the board bot section and mention flow are unchanged (r4code#83)."
 }
 
 ael.Invariant("workflow_answer_has_single_winner") {
@@ -782,6 +805,17 @@ ael.Operation(ref.component("server"), "invoke_bot_run") {
     writes = [ref.component("server").state("bot_store"), ref.component("server").state("bot_run_window")]
     pre = ["The bot belongs to the post's project and is not archived.", "A member mentioner still holds editor access."]
     post = ["A queued run exists once per bot and post, and at most maxConcurrentRuns runs are running for the bot."]
+}
+
+ael.Operation(ref.component("server"), "manage_project_bots") {
+    title = "Manage project bots"
+    statement = "Lists a project's bots and runs, creates and edits bots, and changes their status through the same ProjectBots service for the UI and MCP."
+    description = "ProjectBots handles snapshots, create, update, and setStatus under its write lock with versioned notes, events, and archive cancellation; the owner-only RPCs and the MCP bot tools call it. Reads are allowed for project readers, while create, update, and setStatus through MCP require the owner-only administrative declaration and owner provenance, refusing members, unattributable callers, linked environments, and bot runs (r4code#83)."
+    reads = [ref.component("server").state("bot_store")]
+    writes = [ref.component("server").state("bot_store")]
+    pre = ["Bot writes come from an owner-attributed full-access caller; reads come from a caller allowed to read the project."]
+    post = ["Bot settings, status, runs, and events follow ProjectBots' lock and event rules, and an unauthorized caller leaves the store unchanged."]
+    preserves = [ref.invariant("bot_management_requires_owner_attribution")]
 }
 
 ael.Operation(ref.component("server"), "respond_runtime_request") {
@@ -1023,6 +1057,31 @@ ael.Operation(ref.component("web"), "coordinate_notch_decisions") {
     reads = [ref.component("web").state("notch_decisions")]
     writes = [ref.component("web").state("notch_decisions")]
     preserves = [ref.invariant("notch_hides_locked_decisions")]
+}
+
+ael.Operation(ref.component("web"), "manage_bots_in_sidebar") {
+    title = "Manage bots in the sidebar"
+    statement = "Lists each project's bots and, under each bot, its runs and threads in the sidebar, opens run threads like any other thread, and exposes management controls only with the bot management permission."
+    description = "The sidebar loads bots only for expanded projects or projects with bots, using a bounded summary (bots and latest runs, no events) or the existing snapshot only where needed; it groups each bot with its recent runs and run threads under its project in both sidebar layouts, opens a run's thread through the ordinary thread route, and reuses the bot editor and status commands; create, edit, pause, resume, restore, and archive controls render only when the session may manage bots, while members read bots and runs without actions; the board section and mentions remain (r4code#83)."
+    preserves = [ref.invariant("bot_management_requires_owner_attribution")]
+}
+
+impl.Bind(ref.component("server").operation("manage_project_bots")) {
+    code = [
+        impl.symbol("ProjectBots", file = "apps/server/src/bots/ProjectBots.ts", purpose = "Lists, creates, edits, and changes status of project bots under one lock.")
+    ]
+}
+
+impl.Bind(ref.component("web").operation("manage_bots_in_sidebar")) {
+    code = [
+        impl.file("apps/web/src/components/Sidebar.tsx", purpose = "Lists each project's bots and their run threads in the sidebar and exposes management controls per permission.")
+    ]
+}
+
+impl.Bind(ref.invariant("bot_management_requires_owner_attribution")) {
+    verified_by = [
+        impl.file("apps/server/src/bots/BotManagementAccess.test.ts", purpose = "Covers the owner-only bot tools accepting owner attribution and refusing member, unattributable, absent, linked (including peer-forwarded), and bot-run callers, plus the member write RPC refusal.")
+    ]
 }
 
 impl.Bind(ref.invariant("bot_answer_requires_human")) {

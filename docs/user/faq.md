@@ -11,7 +11,7 @@ Bring your own: Claude Code, Codex, Grok Build, OpenCode, Google Antigravity, Ki
 - **Bring your own subscription**: Use Claude, Codex, and every other agent you already have installed in one place.
 - **Remote-first**: Run `t3 up` on any box and drive it from anywhere.
 - **Native mobile app**: Approve steps, review PRs, and steer threads from iOS and Android.
-- **Open source (GPL-3.0)**: Fork the source code under your own branding if you ever want something different.
+- **Open source (GPL-3.0)**: R4Code is licensed under GPL-3.0-only. It derives from T3 Code, which is MIT licensed.
 
 ## Can I use T3 Code with my Claude Code subscription?
 
@@ -23,7 +23,7 @@ Nothing. You pay your own model/agent providers. T3 Connect is free for up to 3 
 
 ## Can I fork or redistribute T3 Code?
 
-Yes, for the source code. The [GPL-3.0 license](https://github.com/ram4-dev/r4code/blob/main/LICENSE) covers source code only—not T3 Code's trademarks, name, wordmark, logos, or icons. Any public fork or build must use its own branding and clearly state that it is unofficial and not affiliated with T3 Tools, Inc. See [TRADEMARK.md](https://github.com/pingdotgg/t3code/blob/main/TRADEMARK.md).
+Yes, for the source code. R4Code is distributed under the [GPL-3.0 license](https://github.com/ram4-dev/r4code/blob/main/LICENSE); the original [MIT license](https://github.com/ram4-dev/r4code/blob/main/LICENSES/MIT-t3code.txt) of the T3 Code source it derives from is kept alongside it. The licenses cover source code only—not T3 Code's trademarks, name, wordmark, logos, or icons. Any public fork or build must use its own branding and clearly state that it is unofficial and not affiliated with T3 Tools, Inc. See [TRADEMARK.md](https://github.com/pingdotgg/t3code/blob/main/TRADEMARK.md).
 
 ## Can I connect more than 3 machines with T3 Connect?
 

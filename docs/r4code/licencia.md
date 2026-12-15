@@ -7,20 +7,20 @@ R4Code se distribuye bajo **GNU General Public License v3.0** (`GPL-3.0-only`, t
 R4Code es un fork de [pingdotgg/t3code](https://github.com/pingdotgg/t3code), publicado por T3 Tools Inc. bajo licencia MIT. La MIT permite distribuir el trabajo derivado bajo otra licencia, pero exige conservar el aviso de copyright y el permiso en todas las copias o porciones sustanciales del código original. Ese texto vive, sin cambios, en [`LICENSES/MIT-t3code.txt`](../../LICENSES/MIT-t3code.txt).
 
 - El código heredado de t3code sigue disponible bajo MIT en su origen. En este repositorio, el conjunto se distribuye bajo GPL-3.0.
-- `LICENSES/MIT-t3code.txt` está declarado en [`third-party-licenses.config.json`](../../third-party-licenses.config.json), así que viaja en los avisos de terceros de desktop, web y mobile.
+- `LICENSES/MIT-t3code.txt` está declarado en [`third-party-licenses.config.json`](../../third-party-licenses.config.json), así que viaja en los avisos de terceros de desktop, web y `apps/mobile`. La app Nitro (`apps/mobile-nitro`) tiene su lista escrita a mano en `src/features/settings/licenses.ts` y trae su propia entrada.
 - Las licencias de dependencias y assets de terceros no cambian: cada uno conserva la suya.
 - La licencia cubre solo el código. El nombre, wordmark, íconos y marca de T3 siguen las reglas de [TRADEMARK.md](../../TRADEMARK.md).
 
 ## Metadatos
 
-El identificador SPDX es `GPL-3.0-only` en `apps/server/package.json` (el único paquete publicable), en el `package.json` que genera el build de desktop y en el `metainfo.xml` de Linux de R4Code. La atribución del About de desktop (`packages/shared/src/distribution.ts`) dice `GPL-3.0 License`. Los paquetes del workspace son `private` y no declaran licencia. Los paquetes de `packaging/aur/` empaquetan t3code upstream y mantienen `MIT`.
+El identificador SPDX es `GPL-3.0-only` en `apps/server/package.json` (el único paquete publicable), en el `package.json` que genera el build de desktop y en el `metainfo.xml` de Linux de R4Code. La atribución del About de desktop (`packages/shared/src/distribution.ts`) dice `GPL-3.0 License`. Los paquetes del workspace son `private` y no declaran licencia. Los paquetes de `packaging/aur/` empaquetan t3code upstream y mantienen `MIT`. El sitio `apps/marketing` describe T3 Code upstream (no R4Code) y también sigue diciendo MIT.
 
 ## Licencia de vorssaint-utils (verificada)
 
 Verificado el 2026-12-15 sobre `vorssaint/vorssaint-utils`, commit `72f0b57494a87af5ddb699ee44ff2af1a16697eb` (rama `main`):
 
 - `LICENSE` es el texto de GNU GPL versión 3.
-- Los 749 archivos `.swift` de `Sources/` y `Tests/` y los scripts de `Tools/` y `build.sh` llevan `SPDX-License-Identifier: GPL-3.0-or-later` y `Copyright (C) 2026 Vorssaint`. Ningún archivo declara otra cosa.
+- Los 1057 archivos `.swift` de `Sources/` (749) y `Tests/` (308) y los scripts de `Tools/` y `build.sh` llevan `SPDX-License-Identifier: GPL-3.0-or-later` y `Copyright (C) 2026 Vorssaint`. Ningún archivo declara otra cosa.
 - `TRADEMARKS.md` confirma "GPL-3.0-or-later" para el código fuente y no concede el nombre, logo, ícono, identidad de bundle ni identidad de firma de Vorssaint.
 - Es compatible con R4Code: el código `GPL-3.0-or-later` se puede usar bajo GPL-3.0 y combinar con `GPL-3.0-only`. El conjunto que distribuye R4Code queda bajo GPL-3.0-only. Cada archivo copiado conserva su propio encabezado `GPL-3.0-or-later`, sin cambiarlo.
 - Excepciones dentro de ese repositorio que no son GPL y no se pueden reetiquetar: `Sources/RecorderGIFCodec/vendor/cgif` (MIT, Daniel Löbl) y `Resources/FinderNewFileTemplates/LICENSE-MenuWish.txt` (MIT, Goonwb). Si se copian, traen su aviso. `Resources/Brand/` (ícono y logo) cae bajo `TRADEMARKS.md` y no se copia.

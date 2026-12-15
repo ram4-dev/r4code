@@ -13,7 +13,7 @@ export const es: Messages = {
     starsLabel: "Dale una estrella a T3 Code en GitHub, {stars} estrellas",
     githubStars: "{stars} estrellas en GitHub",
     language: "Idioma",
-    licenseLabel: "Licencia GPL-3.0",
+    mitLicensed: "Licencia MIT",
     iosApp: "App para iOS",
     androidApp: "App para Android",
     terms: "Términos",

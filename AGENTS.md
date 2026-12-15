@@ -10,7 +10,7 @@ We have over 500,000 users who love T3 Code. It's important we maintain the thin
 
 ### 1. Open at the core
 
-T3 Code is truly open. We share our roadmap, we share how we think about things, and of course we share all our code. A large number of our users run forks (our GPL-3.0 license covers source code only, not T3 Code's trademarks or branding; see [TRADEMARK.md](TRADEMARK.md)). We work in the open, and should strive to stay that way.
+T3 Code is truly open. We share our roadmap, we share how we think about things, and of course we share all our code. A large number of our users run forks (our MIT license covers source code only, not T3 Code's trademarks or branding; see [TRADEMARK.md](TRADEMARK.md)). We work in the open, and should strive to stay that way.
 
 ### 2. Performance without compromise
 
@@ -158,6 +158,6 @@ Read the matching doc before changing code in that area; code review enforces th
 
 ## Desarrollo de R4Code con pstack
 
-Para cambios propios de R4Code, seguir el playbook de `.agents/skills/poteto-mode`. Para planes por etapas usar `playbooks/multi-phase-plan.md`. El diseño de producto y las pruebas de aceptación están en [el plan del fork](docs/r4code/plan.md).
+Para cambios propios de R4Code, seguir el playbook de `.agents/skills/poteto-mode`. Para planes por etapas usar `playbooks/multi-phase-plan.md`. El diseño de producto y las pruebas de aceptación están en [el plan del fork](docs/r4code/plan.md). R4Code es GPL-3.0-only y deriva de T3 Code (MIT); para licencias y atribución de código de terceros ver [licencia.md](docs/r4code/licencia.md).
 
 En este proyecto usar exclusivamente el proveedor Claude para todos los roles de pstack. Esta selección local tiene precedencia sobre los modelos de ejemplo de las skills y las preferencias de Cursor del usuario. Para arquitectura, revisión, rendimiento y problemas complejos usar `claude-opus-5-5`; para implementación acotada y exploración usar `claude-sonnet-5-5`. Usar razonamiento `high` para subagentes. Arena e Interrogate pueden combinar Opus y Sonnet en intentos independientes. Omitir el juez externo que Arena reserva a otro proveedor y documentarlo. Si falta un modelo, usar el otro modelo Claude disponible con el mismo esfuerzo; si falta el proveedor, informar el bloqueo. Esta regla gobierna el desarrollo del fork. Los proveedores de voz, harnesses y bots disponibles en el producto se definen en sus respectivos contratos.

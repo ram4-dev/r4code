@@ -47,7 +47,7 @@ export const softwareJsonLd = (description: string): JsonLd => ({
   downloadUrl: absoluteUrl("/download"),
   applicationCategory: "DeveloperApplication",
   operatingSystem: "macOS, Windows, Linux, iOS, Android",
-  license: "https://www.gnu.org/licenses/gpl-3.0.html",
+  license: "https://opensource.org/license/mit",
   isAccessibleForFree: true,
   offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
   publisher: { "@id": ORGANIZATION_ID },

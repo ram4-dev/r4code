@@ -2877,7 +2877,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         }),
     extraResources: [
       ...DESKTOP_EXTRA_RESOURCES,
-      // MIT requires the notice in every redistributed copy.
+      // The upstream MIT notice ships via the third-party notices.
       { from: path.join(repoRoot, "LICENSE"), to: "LICENSE" },
       ...(platform === "linux" ? LINUX_CAPTURE_EXTRA_RESOURCES : []),
       ...(platform === "linux" ? LINUX_BROWSER_SECRET_EXTRA_RESOURCES : []),

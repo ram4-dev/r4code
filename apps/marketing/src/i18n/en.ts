@@ -12,7 +12,7 @@ export const en = {
     starsLabel: "Star T3 Code on GitHub, {stars} stars",
     githubStars: "{stars} GitHub stars",
     language: "Language",
-    licenseLabel: "GPL-3.0 licensed",
+    mitLicensed: "MIT licensed",
     iosApp: "iOS app",
     androidApp: "Android app",
     terms: "Terms",

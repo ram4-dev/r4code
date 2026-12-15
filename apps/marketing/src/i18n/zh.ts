@@ -12,7 +12,7 @@ export const zh: Messages = {
     starsLabel: "在 GitHub 上为 T3 Code 加星标，已有 {stars} 个星标",
     githubStars: "{stars} GitHub 星标",
     language: "语言",
-    licenseLabel: "GPL-3.0 许可证",
+    mitLicensed: "MIT 许可证",
     iosApp: "iOS 应用",
     androidApp: "Android 应用",
     terms: "条款",

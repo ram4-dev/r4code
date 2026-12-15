@@ -236,7 +236,11 @@ function BoardFeedView(props: {
 
   return (
     <>
-      <BoardBots environmentId={props.environmentId} projectId={props.projectId} />
+      <BoardBots
+        environmentId={props.environmentId}
+        projectId={props.projectId}
+        mayPost={mayPost}
+      />
       {/* Reversed so the feed opens at the newest post and stays there as posts arrive. */}
       <div className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto overscroll-contain scrollbar-gutter-both">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 p-5" aria-live="polite">
@@ -262,10 +266,14 @@ function BoardFeedView(props: {
             </p>
           ) : posts.length === 0 && pending.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              <T>
-                Nothing here yet. Post to the people on this project, and mention an agent with @ to
-                wake it.
-              </T>
+              {mayPost ? (
+                <T>
+                  Nothing here yet. Post to the people on this project, and mention an agent with @
+                  to wake it.
+                </T>
+              ) : (
+                <T>Nothing here yet. You can read this board but not post on it.</T>
+              )}
             </p>
           ) : null}
           {posts.map((item) => (

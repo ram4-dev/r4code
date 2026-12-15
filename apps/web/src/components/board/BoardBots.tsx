@@ -64,6 +64,7 @@ const isProjectBotError = Schema.is(ProjectBotError);
 export function BoardBots(props: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
+  readonly mayPost: boolean;
 }) {
   const gt = useGT();
   const target = { environmentId: props.environmentId, input: { projectId: props.projectId } };
@@ -133,10 +134,15 @@ export function BoardBots(props: {
                 No bots yet. Choose New bot to create one with a name, instructions and a harness.
                 Then mention it on the board with @name and it runs for you.
               </T>
-            ) : (
+            ) : props.mayPost ? (
               <T>
                 No bots yet. The project's owner creates bots here with New bot. Once one exists,
                 mention it on the board with @name and it runs for you.
+              </T>
+            ) : (
+              <T>
+                No bots yet. The project's owner creates bots here with New bot. Once one exists, an
+                editor can mention it on the board with @name to run it.
               </T>
             )}
           </p>

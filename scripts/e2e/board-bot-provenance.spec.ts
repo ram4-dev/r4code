@@ -93,4 +93,8 @@ test("an editor's bot mention is attributed to the editor and a viewer cannot wa
   await expect(viewerBotRow.getByText(new RegExp(`started a run for ${viewer.name}`))).toHaveCount(
     0,
   );
+
+  const ownerBotRow = bots.getByRole("listitem").filter({ hasText: botName });
+  await ownerBotRow.getByRole("button", { name: "Archive" }).click();
+  await expect(ownerBotRow).toHaveCount(0, { timeout: 15_000 });
 });

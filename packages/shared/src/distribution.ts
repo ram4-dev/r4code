@@ -45,7 +45,7 @@ export const Distribution: DistributionIdentity = {
   // Builds are ad hoc signed; Squirrel.Mac refuses to install them.
   macInstallsUpdates: false,
   attribution:
-    "Unofficial fork of T3 Code by T3 Tools Inc. Not affiliated with or endorsed by T3 Tools. MIT License.",
+    "Unofficial fork of T3 Code by T3 Tools Inc. Not affiliated with or endorsed by T3 Tools. GPL-3.0 License.",
 };
 
 export const distributionReleasesUrl = `https://github.com/${Distribution.releaseRepository}/releases`;

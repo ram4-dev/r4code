@@ -2877,7 +2877,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         }),
     extraResources: [
       ...DESKTOP_EXTRA_RESOURCES,
-      // MIT requires the notice in every redistributed copy.
+      // The upstream MIT notice ships via the third-party notices.
       { from: path.join(repoRoot, "LICENSE"), to: "LICENSE" },
       ...(platform === "linux" ? LINUX_CAPTURE_EXTRA_RESOURCES : []),
       ...(platform === "linux" ? LINUX_BROWSER_SECRET_EXTRA_RESOURCES : []),
@@ -4105,7 +4105,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     private: true,
     packageManager: rootPackageJson.packageManager,
     description: DESKTOP_STAGE_PACKAGE_IDENTITY.description,
-    license: "MIT",
+    license: "GPL-3.0-only",
     homepage: DESKTOP_STAGE_PACKAGE_IDENTITY.homepage,
     author: DESKTOP_STAGE_PACKAGE_IDENTITY.author,
     main: "apps/desktop/dist-electron/boot.cjs",

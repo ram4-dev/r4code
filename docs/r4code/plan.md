@@ -66,7 +66,7 @@ En cada entrega marcar cinco casillas: dependencia verificada, alcance de archiv
 
 Identidad, rutas, instalación y decisiones: [distribucion.md](distribucion.md).
 
-- [ ] Revisar branding, identificadores, canal de releases, rutas de datos/secretos y migraciones en desktop, servidor, packaging y CLI. Conservar MIT y avisos de terceros. Decidir por separado dominio, relay, firma y distribución móvil.
+- [ ] Revisar branding, identificadores, canal de releases, rutas de datos/secretos y migraciones en desktop, servidor, packaging y CLI. Conservar el aviso MIT original de t3code (`LICENSES/MIT-t3code.txt`) y los avisos de terceros; el fork se distribuye bajo GPL-3.0 ([licencia](licencia.md)). Decidir por separado dominio, relay, firma y distribución móvil.
 - [ ] Instalar ambas variantes en un usuario de prueba. Crear un proyecto con cada una y comprobar destino de datos, actualización y desinstalación. Medir arranque en frío de cada variante.
 
 ### V1 · Viabilidad de llamada nativa

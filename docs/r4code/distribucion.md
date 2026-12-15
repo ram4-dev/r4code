@@ -118,7 +118,7 @@ Estas colisiones con T3 quedan aceptadas en F1. Ninguna toca datos, actualizador
 
 ## Decisiones
 
-R4Code es un fork del código MIT de T3 Tools Inc. `LICENSE` se conserva sin cambios y viaja en cada artefacto (escritorio, `.deb` y archivo de la CLI), igual que los avisos de terceros. La licencia MIT cubre el código, no la marca: por eso [TRADEMARK.md](../../TRADEMARK.md) pide un nombre, un ícono y un wordmark propios, con la atribución que muestra el About.
+R4Code es un fork del código MIT de T3 Tools Inc. y desde 2026-12-15 se distribuye bajo GPL-3.0 (ver [licencia.md](licencia.md)). `LICENSE` (GPL-3.0) viaja en cada artefacto (escritorio, `.deb` y archivo de la CLI) y el aviso MIT original de t3code (`LICENSES/MIT-t3code.txt`) viaja en los avisos de terceros, igual que ellos. La licencia cubre el código, no la marca: por eso [TRADEMARK.md](../../TRADEMARK.md) pide un nombre, un ícono y un wordmark propios, con la atribución que muestra el About.
 
 ### Q1 · Marca
 

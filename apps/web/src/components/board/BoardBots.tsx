@@ -67,14 +67,15 @@ export function BoardBots(props: {
 }) {
   const gt = useGT();
   const target = { environmentId: props.environmentId, input: { projectId: props.projectId } };
-  const snapshot = useEnvironmentQuery(projectBotsEnvironment.snapshot(target)).data;
+  const botsQuery = useEnvironmentQuery(projectBotsEnvironment.snapshot(target));
+  const snapshot = botsQuery.data;
   const mayManage = useAtomValue(projectBotsEnvironment.create.permissionAtom(props.environmentId));
   const setStatus = useAtomCommand(projectBotsEnvironment.setStatus, { label: "bot status" });
   const [editing, setEditing] = useState<ProjectBot | "new" | null>(null);
   const [showArchived, setShowArchived] = useState(false);
-  if (snapshot === null) return null;
-  const archived = snapshot.bots.filter((bot) => bot.status === "archived");
-  const shown = snapshot.bots.filter((bot) => showArchived || bot.status !== "archived");
+  const bots = snapshot?.bots ?? [];
+  const archived = bots.filter((bot) => bot.status === "archived");
+  const shown = bots.filter((bot) => showArchived || bot.status !== "archived");
 
   const changeStatus = (bot: ProjectBot, status: ProjectBotStatus) =>
     void setStatus({
@@ -97,7 +98,7 @@ export function BoardBots(props: {
               {showArchived ? gt`Hide archived` : gt`Show archived (${archived.length})`}
             </Button>
           )}
-          {mayManage ? (
+          {mayManage && snapshot !== null ? (
             <Button
               variant="outline"
               size="sm"
@@ -108,12 +109,36 @@ export function BoardBots(props: {
             </Button>
           ) : null}
         </div>
-        {snapshot.bots.length === 0 ? (
+        {snapshot === null ? (
+          botsQuery.error !== null ? (
+            <div className="flex items-center gap-2">
+              <p className="text-xs text-destructive">
+                <T>
+                  Couldn't load the bots: <Var>{botsQuery.error}</Var>
+                </T>
+              </p>
+              <Button variant="ghost" size="xs" onClick={() => botsQuery.refresh()}>
+                <T>Retry</T>
+              </Button>
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              <T>Loading the bots…</T>
+            </p>
+          )
+        ) : bots.length === 0 ? (
           <p className="text-xs text-muted-foreground">
-            <T>
-              No bots yet. A bot is a named agent of this project: mention it here and it runs with
-              its own instructions, notes and tools, for whoever mentioned it.
-            </T>
+            {mayManage ? (
+              <T>
+                No bots yet. Choose New bot to create one with a name, instructions and a harness.
+                Then mention it on the board with @name and it runs for you.
+              </T>
+            ) : (
+              <T>
+                No bots yet. The project's owner creates bots here with New bot. Once one exists,
+                mention it on the board with @name and it runs for you.
+              </T>
+            )}
           </p>
         ) : (
           <ul className="flex flex-col gap-2">

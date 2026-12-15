@@ -1,12 +1,14 @@
 import type { ReactNode } from "react";
 
-/** Settings shows only on the highlighted row; the pin keeps the far-right column. */
+/** Settings shows only on the highlighted row; the board button and pin keep their columns. */
 export function ProjectRowActions(props: {
+  readonly board?: ReactNode;
   readonly settings?: ReactNode;
   readonly pin?: ReactNode;
 }) {
   return (
     <span className="ml-auto flex shrink-0 items-center pointer-coarse:gap-1">
+      {props.board}
       {props.settings ? (
         <span className="flex pointer-fine:invisible pointer-fine:in-data-highlighted:visible">
           {props.settings}

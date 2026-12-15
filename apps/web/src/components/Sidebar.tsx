@@ -80,6 +80,7 @@ import {
   ChevronDownIcon,
   FolderIcon,
   FolderPlusIcon,
+  MessageSquareIcon,
   PlusIcon,
   SettingsIcon,
 } from "lucide-react";
@@ -2803,6 +2804,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         if (clicked._tag === "Failure") return;
         switch (clicked.value) {
+          case "project-board":
+            if (isMobile) setOpenMobile(false);
+            void router.navigate({
+              to: "/board",
+              search: { env: session.environmentId, project: session.projectId },
+            });
+            return;
           case "project-settings":
             if (projectGroup)
               openProjectSettings(projectGroup, {
@@ -2956,6 +2964,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   : [threadProjectGroup.projectKey],
               );
             }
+            return;
+          case "project-board":
+            if (isMobile) setOpenMobile(false);
+            void router.navigate({
+              to: "/board",
+              search: { env: threadRef.environmentId, project: thread.projectId },
+            });
             return;
           case "project-settings":
             if (threadProjectGroup)
@@ -3479,6 +3494,33 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             ) : null}
                             {project ? (
                               <ProjectRowActions
+                                board={
+                                  <Button
+                                    size="icon-xs"
+                                    variant="ghost-muted"
+                                    aria-label={gt`Open board for ${{ project: project.displayName }}`}
+                                    title={gt`Open board for ${{ project: project.displayName }}`}
+                                    onPointerDown={(event) => event.stopPropagation()}
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      suppressNextScopeChangeRef.current = true;
+                                      dispatchProjectScopeMenu({
+                                        type: "open-changed",
+                                        open: false,
+                                      });
+                                      if (isMobile) setOpenMobile(false);
+                                      void router.navigate({
+                                        to: "/board",
+                                        search: {
+                                          env: project.environmentId,
+                                          project: project.id,
+                                        },
+                                      });
+                                    }}
+                                  >
+                                    <MessageSquareIcon className="size-3.5" />
+                                  </Button>
+                                }
                                 pin={
                                   canPinProject(project) ? (
                                     <ProjectPinButton

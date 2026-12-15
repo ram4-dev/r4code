@@ -66,6 +66,14 @@ describe("buildThreadActionMenuItems", () => {
     },
   );
 
+  it("places Open board immediately before Project settings even without operate permission", () => {
+    const items = buildThreadActionMenuItems({ ...baseState, canOperate: false });
+    const boardIndex = items.findIndex((item) => item.id === "project-board");
+    expect(boardIndex).toBeGreaterThanOrEqual(0);
+    expect(items[boardIndex + 1]?.id).toBe("project-settings");
+    expect(items[boardIndex]?.disabled).toBeUndefined();
+  });
+
   it("disables archive, moving and turning into a project while the thread is running", () => {
     const items = buildThreadActionMenuItems({
       ...baseState,

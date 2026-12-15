@@ -17,6 +17,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, Var } from "gt-react";
+import { useNavigate } from "@tanstack/react-router";
 import { ChevronDownIcon } from "lucide-react";
 import {
   memo,
@@ -100,6 +101,7 @@ export const ChatHeader = memo(function ChatHeader({
   callAgentName = "",
 }: ChatHeaderProps) {
   const gt = useGT();
+  const navigate = useNavigate();
   const projects = useProjects();
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const activeProjectName = activeProject
@@ -246,19 +248,31 @@ export const ChatHeader = memo(function ChatHeader({
   };
   const handleHeaderContextMenu = (event: ReactMouseEvent) => {
     if (renamingTitle !== null) return;
-    if (!isServerThread && onOpenProjectSettings === undefined) return;
+    if (!isServerThread && activeProject === null && onOpenProjectSettings === undefined) return;
     event.preventDefault();
     if (!isServerThread) {
       const api = readLocalApi();
       if (!api) return;
       void api.contextMenu
         .show(
-          [{ id: "project-settings", label: gt`Project settings`, icon: "settings" }],
+          [
+            ...(activeProject === null
+              ? []
+              : [{ id: "project-board", label: gt`Open board`, icon: "message-square" }]),
+            ...(onOpenProjectSettings === undefined
+              ? []
+              : [{ id: "project-settings", label: gt`Project settings`, icon: "settings" }]),
+          ],
           { x: event.clientX, y: event.clientY },
           contextMenuSourceOf(event),
         )
         .then((action) => {
-          if (action === "project-settings") onOpenProjectSettings?.();
+          if (action === "project-board" && activeProject !== null) {
+            void navigate({
+              to: "/board",
+              search: { env: activeThreadEnvironmentId, project: activeProject.id },
+            });
+          } else if (action === "project-settings") onOpenProjectSettings?.();
         });
       return;
     }

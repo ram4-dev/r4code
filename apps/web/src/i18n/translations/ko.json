@@ -7420,6 +7420,7 @@
   "2a75a0477e58f02c": ["프로젝트: ", ["projects"]],
   "985e9f1dac7c604e": "프로젝트 검색",
   "c5411f9b4e5753a8": "프로젝트 검색...",
+  "b25ea84392ab01e9": ["Open board for ", ["project"]],
   "a39800db88f2d5c6": [["project"], " 프로젝트 설정"],
   "67869bdb794465ef": "스레드 검색 결과",
   "234faf7d865dd9e7": "스레드 메시지를 검색할 수 없습니다",
@@ -8781,7 +8782,17 @@
   "ab72d114d0d156a9": "저장",
   "b6363a52eb8619d8": "봇",
   "15803be23a4fc975": "새 봇",
-  "34b669619a28ea03": "아직 봇이 없습니다. 봇은 이 프로젝트의 이름 있는 에이전트입니다. 여기서 멘션하면 멘션한 사람을 위해 자체 지침, 노트, 도구로 실행됩니다.",
+  "fbefc672b876c04b": [
+    "Couldn't load the bots: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "9bbecec926c3b695": "다시 시도",
+  "eb102c433172592c": "Loading the bots…",
+  "59edbc0b867fd4be": "No bots yet. Choose New bot to create one with a name, instructions and a harness. Then mention it on the board with @name and it runs for you.",
+  "f30b05316d247bbf": "No bots yet. The project's owner creates bots here with New bot. Once one exists, mention it on the board with @name and it runs for you.",
   "f5b66c481aa3e4df": "편집",
   "6848686ec40ee487": "일시 중지",
   "3d9761e81798fcd8": "재개",
@@ -9529,7 +9540,6 @@
       "v": "v"
     }
   ],
-  "9bbecec926c3b695": "다시 시도",
   "de5331276861cb54": "메시지 복사",
   "4e61e6a74e395adc": [
     [

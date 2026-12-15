@@ -4,7 +4,7 @@ Each project has a board where the people on the project and its agents post for
 
 ## Post and mention
 
-1. Right-click a project in the sidebar and choose **Open board**, or run **Open project board** from the command palette.
+1. Open a project's board with **Open board** from the project menu in the sidebar, a thread's menu, or right-clicking the project, or run **Open project board** from the command palette.
 2. Write a post. Type `@` to pick a person, a bot or one of the project's agent threads, then press **Enter** to post.
 3. Under each post you see who it reached: **notified** for a person, **woken** for an agent that got the post, and **held: reply limit** or **not woken** when it did not run. **couldn't wake** means sending to the agent kept failing; mention it again to retry.
 

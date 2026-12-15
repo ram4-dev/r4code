@@ -9,6 +9,7 @@ export type ThreadActionMenuId =
   | "new-thread-on-branch"
   | "filter-by-project"
   | "turn-into-project"
+  | "project-board"
   | "project-settings"
   | "pin"
   | "unpin"
@@ -38,6 +39,7 @@ export type DraftActionMenuId =
   | "copy"
   | "copy-path"
   | "copy-branch"
+  | "project-board"
   | "project-settings"
   | "discard";
 
@@ -78,6 +80,11 @@ export function buildDraftActionMenuItems(
     },
     ...(options.hasProject
       ? [
+          {
+            id: "project-board" as const,
+            label: resolve(msg("Open board")),
+            icon: "message-square",
+          },
           {
             id: "project-settings" as const,
             label: resolve(msg("Project settings")),
@@ -139,6 +146,7 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
   return ![
     "find",
     "new-thread-on-branch",
+    "project-board",
     "project-settings",
     "mark-unread",
     "share-guest",
@@ -345,6 +353,7 @@ export function buildThreadActionMenuItems(
         { id: "copy-thread-id", label: resolve(msg("Thread ID")), icon: "hash" },
       ],
     },
+    { id: "project-board", label: resolve(msg("Open board")), icon: "message-square" },
     { id: "project-settings", label: resolve(msg("Project settings")), icon: "settings" },
     {
       id: "archive",

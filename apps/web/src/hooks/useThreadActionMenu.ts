@@ -208,6 +208,12 @@ export function useThreadActionMenu(input: {
         case "find":
           onFind?.(threadRef);
           return;
+        case "project-board":
+          void router.navigate({
+            to: "/board",
+            search: { env: threadRef.environmentId, project: thread.projectId },
+          });
+          return;
         case "project-settings": {
           const project = projects.find(
             (candidate) =>

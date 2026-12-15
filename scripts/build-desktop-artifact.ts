@@ -4105,7 +4105,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     private: true,
     packageManager: rootPackageJson.packageManager,
     description: DESKTOP_STAGE_PACKAGE_IDENTITY.description,
-    license: "MIT",
+    license: "GPL-3.0-only",
     homepage: DESKTOP_STAGE_PACKAGE_IDENTITY.homepage,
     author: DESKTOP_STAGE_PACKAGE_IDENTITY.author,
     main: "apps/desktop/dist-electron/boot.cjs",

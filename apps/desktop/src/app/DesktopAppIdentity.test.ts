@@ -201,7 +201,7 @@ describe("DesktopAppIdentity", () => {
 
         assert.equal(
           calls.setAboutPanelOptions[0]?.copyright,
-          "Unofficial fork of T3 Code by T3 Tools Inc. Not affiliated with or endorsed by T3 Tools. MIT License.",
+          "Unofficial fork of T3 Code by T3 Tools Inc. Not affiliated with or endorsed by T3 Tools. GPL-3.0 License.",
         );
       }),
       { calls },

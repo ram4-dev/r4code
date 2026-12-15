@@ -1,6 +1,13 @@
 {
   "customNotices": [
     {
+      "bundles": ["desktop", "mobile", "web"],
+      "license": "MIT",
+      "name": "T3 Code (upstream of R4Code)",
+      "noticeFile": "LICENSES/MIT-t3code.txt",
+      "sourceUrl": "https://github.com/pingdotgg/t3code"
+    },
+    {
       "bundles": ["desktop", "mobile"],
       "license": "MIT",
       "name": "Apple Speech engine (adapted from @react-native-ai/apple)",

@@ -33,7 +33,7 @@ export const inheritedWorkflowRunProvenance = (
 
 export const WorkflowRunInsertProvenance = Context.Reference<WorkflowRunProvenanceValue>(
   "t3/workflows/WorkflowRunInsertProvenance",
-  { defaultValue: () => ownerSealedWorkflowRun },
+  { defaultValue: () => unattributableWorkflowRun },
 );
 
 export const WorkflowRunOrigin = Context.Reference<string | undefined>(

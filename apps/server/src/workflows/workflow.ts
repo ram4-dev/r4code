@@ -1127,14 +1127,21 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
       const forge = Option.getOrElse(yield* Effect.serviceOption(WorkflowForge), () => unavailable);
       yield* Activity.make({
         name: "run/begin",
-        execute: store.runStarted({
-          runId,
-          workflow: definition.name,
-          version: definition.version,
-          engineTag: engineTag(definition),
-          idempotencyKey: payload.idempotencyKey,
-          input: payload.input,
-        }),
+        execute: store
+          .runStarted({
+            runId,
+            workflow: definition.name,
+            version: definition.version,
+            engineTag: engineTag(definition),
+            idempotencyKey: payload.idempotencyKey,
+            input: payload.input,
+          })
+          .pipe(
+            Effect.provideService(
+              WorkflowRunProvenance.WorkflowRunInsertProvenance,
+              WorkflowRunProvenance.unattributableWorkflowRun,
+            ),
+          ),
       });
       const input = (yield* Effect.orDie(decodePayload(payload.input))) as never;
       const body = definition.body(input, { id: runId });

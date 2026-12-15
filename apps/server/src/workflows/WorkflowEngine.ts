@@ -851,7 +851,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   });
   const resume: Workflows["Service"]["resume"] = Effect.fn("Workflows.resume")(function* (runId) {
     const dispatched = yield* McpWriteProvenance.McpWriteDispatch;
-    if ((dispatched === undefined || Option.isNone(dispatched)) && Option.isSome(sql)) {
+    if (dispatched !== undefined && Option.isNone(dispatched) && Option.isSome(sql)) {
       yield* WorkflowRunProvenance.sealWorkflowRunOwner(sql.value, runId);
     }
     return yield* resumeRun(runId);

@@ -11195,6 +11195,11 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent replies", (it) => 
         branch: null,
         worktreePath: null,
       });
+      const sql = yield* SqlClient.SqlClient;
+      const at = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`INSERT INTO workflow_runs
+        (run_id, workflow, version, engine_tag, idempotency_key, title, status, started_at, updated_at, requested_by_member_id, owner_sealed)
+        VALUES ('run', 'triage', 1, 'triage@1', 'run', 'Triage', 'running', ${at}, ${at}, NULL, 1)`;
       const reading = yield* Deferred.make<void>();
       const gaveUp = yield* Deferred.make<void>();
       const hungTracker = Layer.succeed(WorkflowForge, {
@@ -11482,6 +11487,37 @@ it.layer(layerWorkflowAgentProvenance)("workflow agent provenance", (it) => {
         });
       }).pipe(Effect.provide(layerWorkflowAgentThreads), Effect.flip);
       assert.equal(refused._tag, "WorkflowAgentError");
+    }),
+  );
+
+  it.effect("refuses an agent step when the workflow run row is missing", () =>
+    Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      const projectId = ProjectId.make("workflow-missing-project");
+      yield* projects.create({
+        commandId: CommandId.make(`${projectId}:create`),
+        projectId,
+        title: "Workflow missing",
+        workspaceRoot: "/tmp/workflow-missing",
+      });
+      const refused = yield* Effect.gen(function* () {
+        const agents = yield* WorkflowAgents;
+        return yield* agents.start({
+          key: "run:workflow-missing/0",
+          origin: { runId: "run:workflow-missing", workflow: "triage", step: "fix" },
+          title: "triage: fix",
+          prompt: "Fix it.",
+          outputSchema: undefined,
+          model: undefined,
+          project: projectId,
+          environment: undefined,
+          thread: undefined,
+        });
+      }).pipe(Effect.provide(layerWorkflowAgentThreads), Effect.flip);
+      assert.equal(refused._tag, "WorkflowAgentError");
+      if (refused._tag === "WorkflowAgentError") {
+        assert.include(refused.reason, "provenance could not be read");
+      }
     }),
   );
 });

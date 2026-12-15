@@ -211,7 +211,11 @@ const make = Effect.gen(function* () {
     provenance: WorkflowRunProvenance.WorkflowRunProvenanceValue | null,
     projectId: ProjectId | null,
   ) {
-    if (provenance === null) return;
+    if (provenance === null) {
+      return yield* new WorkflowAgentError({
+        reason: "This workflow run's provenance could not be read, so its step cannot run.",
+      });
+    }
     if (provenance.requestedByMemberId !== null) {
       yield* assertMemberMayRun(provenance.requestedByMemberId, projectId);
       return;

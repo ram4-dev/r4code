@@ -8,7 +8,6 @@ import {
   type OrchestrationV2Command,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
@@ -300,7 +299,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               requestId,
               answers,
             },
-            scope.thread === undefined && scope.client !== undefined
+            scope.thread === undefined && scope.client !== undefined && scope.client.linked !== true
               ? { ownerAnswer: true }
               : undefined,
           )
@@ -397,9 +396,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
                   : dispatchFailure(error),
               ),
             );
-            const result = yield* threads
-              .dispatch(command, Option.isNone(provenance) ? { ownerAnswer: true } : undefined)
-              .pipe(Effect.mapError(dispatchFailure));
+            const result = yield* threads.dispatch(command).pipe(Effect.mapError(dispatchFailure));
             return { sequence: result.sequence };
           }
           case "reorder": {

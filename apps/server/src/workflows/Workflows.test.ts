@@ -4562,16 +4562,17 @@ it.effect("a held legacy workflow run stays paused until the owner resumes and s
         assert.equal(Number(memberResumedRow?.held), 1);
         assert.equal(memberResumedRow?.owner_sealed, 0);
 
+        // A resume with no dispatch at all is not the owner's, so it does not seal the run.
         yield* workflows.resume(first.runId);
-        assert.equal((yield* readRow(first.runId))?.owner_sealed, 1);
         yield* workflows.waitFor(
           first.runId,
           (run) => run.status === "waiting" && run.detail === "agent write",
         );
+        assert.equal((yield* readRow(first.runId))?.owner_sealed, 0);
         yield* agents.started(first.runId, "write/0");
         yield* agents.end(first.runId, "write/0", { reply: "done" });
         yield* workflows.waitFor(first.runId, status("completed"));
-        assert.equal((yield* readRow(first.runId))?.owner_sealed, 1);
+        assert.equal((yield* readRow(first.runId))?.owner_sealed, 0);
 
         const second = yield* workflows.start("legacyHeld", {}, { idempotencyKey: "held-owner" });
         yield* workflows.waitFor(
@@ -4586,7 +4587,9 @@ it.effect("a held legacy workflow run stays paused until the owner resumes and s
         assert.equal(Number(ownerPausedRow?.held), 1);
         assert.equal(ownerPausedRow?.owner_sealed, 0);
 
-        yield* workflows.resume(second.runId);
+        yield* workflows
+          .resume(second.runId)
+          .pipe(Effect.provideService(McpWriteProvenance.McpWriteDispatch, Option.none<string>()));
         assert.equal((yield* readRow(second.runId))?.owner_sealed, 1);
         yield* workflows.waitFor(
           second.runId,

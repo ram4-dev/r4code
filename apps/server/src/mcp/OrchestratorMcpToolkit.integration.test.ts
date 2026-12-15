@@ -1305,6 +1305,27 @@ describe("orchestrator MCP toolkit", () => {
           Effect.provideService(McpInvocationContext.McpInvocationContext, scope(callingThreadId)),
           Effect.provideService(McpSchema.McpServerClient, client),
         );
+    const clientScope = (
+      caller: McpInvocationContext.McpClientCaller,
+    ): McpInvocationContext.McpInvocationScope => ({
+      environmentId: EnvironmentId.make("environment:mcp-orchestrator"),
+      requestNamespace: "mcp-bot-question-client",
+      thread: undefined,
+      client: caller,
+      capabilities: new Set(["orchestration"]),
+      issuedAt: 1,
+    });
+    const invokeAsClient = (
+      name: string,
+      args: Record<string, unknown>,
+      caller: McpInvocationContext.McpClientCaller,
+    ) =>
+      server
+        .callTool({ name, arguments: args })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope(caller)),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
     const respond = (callingThreadId: ThreadId) =>
       invokeAs(
         "t3_pending_request",
@@ -1325,6 +1346,7 @@ describe("orchestrator MCP toolkit", () => {
       setRun,
       markRunning,
       invokeAs,
+      invokeAsClient,
       respond,
       requestStatus,
     };
@@ -1496,6 +1518,112 @@ describe("orchestrator MCP toolkit", () => {
       yield* harness.setRun(queueThreadId, current.id, "completed");
       yield* harness.setRun(queueThreadId, queued.id, "running");
       const call = yield* harness.respond(queueThreadId);
+      expect(call.isError).toBe(true);
+      expect(call.content).toEqual([
+        {
+          type: "text",
+          text: expect.stringContaining(ProjectBotRegistry.BOT_ANSWER_OTHER_MEMBER),
+        },
+      ]);
+      expect(yield* harness.requestStatus).toBe("pending");
+    }).pipe(Effect.provide(botAnswerLayer(botThreadId)));
+  });
+
+  it.effect("queue edits by an owner-turn agent or a linked client keep the member's stamp", () => {
+    const botThreadId = ThreadId.make("thread:queue-edit-stamp-run");
+    const requestId = RuntimeRequestId.make("request:queue-edit-stamp");
+    return Effect.gen(function* () {
+      const harness = yield* botQuestionHarness(botThreadId, requestId);
+      const queueThreadId = ThreadId.make("thread:queue-edit-stamp-target");
+      const ownerThreadId = ThreadId.make("thread:queue-edit-stamp-owner");
+      yield* harness.createThread(botThreadId, "Bot run");
+      yield* harness.createThread(queueThreadId, "Beto queue");
+      yield* harness.createThread(ownerThreadId, "Owner agent");
+      yield* harness.sendMessage(ownerThreadId, "owner", "Owner's turn.", "defer_start");
+      yield* harness.markRunning(ownerThreadId);
+      yield* harness.sendMessage(
+        queueThreadId,
+        "active",
+        "Current work.",
+        "defer_start",
+        "member:beto",
+      );
+      yield* harness.markRunning(queueThreadId);
+      yield* harness.sendMessage(
+        queueThreadId,
+        "queued",
+        "Later work.",
+        "queue_after_active",
+        "member:beto",
+      );
+      const queued = (yield* harness.orchestrator.getThreadProjection(queueThreadId)).runs.find(
+        (run) => run.status === "queued",
+      )!;
+      const expectMemberStamp = Effect.gen(function* () {
+        const projection = yield* harness.orchestrator.getThreadProjection(queueThreadId);
+        const run = projection.runs.find((candidate) => candidate.id === queued.id)!;
+        expect(run.requestedByMemberId).toBe("member:beto");
+        expect(
+          projection.messages.find((message) => message.id === run.userMessageId)
+            ?.requestedByMemberId,
+        ).toBe("member:beto");
+      });
+
+      const ownerEdit = yield* harness.invokeAs(
+        "t3_queue",
+        {
+          action: "edit",
+          threadId: queueThreadId,
+          queuedRunId: queued.id,
+          text: "Owner agent rewrite.",
+        },
+        ownerThreadId,
+      );
+      expect(ownerEdit.isError).not.toBe(true);
+      yield* expectMemberStamp;
+
+      const linkedEdit = yield* harness.invokeAsClient(
+        "t3_queue",
+        {
+          action: "edit",
+          threadId: queueThreadId,
+          queuedRunId: queued.id,
+          text: "Linked client rewrite.",
+        },
+        {
+          sessionId: "client:linked",
+          label: "Linked environment",
+          access: "full-access",
+          linked: true,
+        },
+      );
+      expect(linkedEdit.isError).not.toBe(true);
+      yield* expectMemberStamp;
+    }).pipe(Effect.provide(botAnswerLayer(botThreadId)));
+  });
+
+  it.effect("a linked client does not answer a bot's run as the owner", () => {
+    const botThreadId = ThreadId.make("thread:linked-answer-run");
+    const requestId = RuntimeRequestId.make("request:linked-answer");
+    return Effect.gen(function* () {
+      const harness = yield* botQuestionHarness(botThreadId, requestId);
+      yield* harness.createThread(botThreadId, "Bot run");
+      yield* seedBotQuestion(botThreadId, requestId);
+      const call = yield* harness.invokeAsClient(
+        "t3_pending_request",
+        {
+          action: "respond",
+          threadId: botThreadId,
+          requestId,
+          answers: { color: "Blue", sizes: [], note: "" },
+        },
+        {
+          sessionId: "client:linked",
+          label: "Linked environment",
+          access: "full-access",
+          linked: true,
+        },
+      );
       expect(call.isError).toBe(true);
       expect(call.content).toEqual([
         {

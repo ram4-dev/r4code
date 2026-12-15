@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -31,6 +31,15 @@ export interface E2eState {
   readonly members: ReadonlyArray<E2eMember>;
 }
 
-export function readE2eState(): E2eState {
+export async function readE2eState(): Promise<E2eState> {
+  const deadline = Date.now() + 30_000;
+  while (!NodeFS.existsSync(STATE_PATH)) {
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out waiting for E2E state at ${STATE_PATH}`);
+    }
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 100);
+    });
+  }
   return JSON.parse(NodeFS.readFileSync(STATE_PATH, "utf8")) as E2eState;
 }

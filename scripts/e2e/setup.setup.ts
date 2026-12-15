@@ -3,7 +3,7 @@ import { OWNER_STORAGE_PATH, readE2eState } from "./state.ts";
 import { mintOwnerPairingUrl } from "./server-api.ts";
 
 test("pairs the owner browser", async ({ browser }) => {
-  const e2e = readE2eState();
+  const e2e = await readE2eState();
   const pairingUrl = await mintOwnerPairingUrl(e2e.home, e2e.origin);
   const context = await browser.newContext({ baseURL: e2e.origin });
   try {

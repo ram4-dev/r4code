@@ -11,6 +11,7 @@ const TEST_EXCLUDE = [
   "**/node_modules/**",
   "**/dist/**",
   "**/dist-electron/**",
+  "**/e2e/**/*.spec.ts",
   "**/.{idea,git,cache,output,temp}/**",
 ];
 

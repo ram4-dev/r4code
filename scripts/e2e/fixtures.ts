@@ -14,7 +14,7 @@ interface E2eFixtures {
 export const test = base.extend<E2eFixtures>({
   e2e: async ({ browser }, use) => {
     void browser;
-    await use(readE2eState());
+    await use(await readE2eState());
   },
   project: async ({ e2e }, use) => {
     await use(e2e.project);

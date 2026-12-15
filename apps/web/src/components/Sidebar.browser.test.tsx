@@ -157,6 +157,44 @@ describe("sidebar header new thread", () => {
   });
 });
 
+describe("sidebar project board entry", () => {
+  it("opens a project's board from the project selector without Labs", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      boringSidebarEnabled: false,
+    });
+    vi.mocked(useProjects).mockReturnValue([project("active"), project("idle")]);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: null,
+      defaultProjectFallbackReady: true,
+      redirectToDefaultEnvironment: (projectRef) => projectRef,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    await userEvent.click(screen.getByRole("combobox", { name: "Projects" }));
+    const activeBoard = page.getByRole("button", { name: "Open board for active" });
+    const idleBoard = page.getByRole("button", { name: "Open board for idle" });
+    await expect.element(activeBoard).toBeVisible();
+    await expect.element(idleBoard).toBeVisible();
+
+    await userEvent.click(activeBoard);
+    await vi.waitFor(() => expect(screen.router!.state.location.pathname).toBe("/board"));
+    expect(screen.router!.state.location.search).toEqual({ env: "local", project: "active" });
+  });
+});
+
 // regression: #38623 unsent drafts are listed above threads but mod+1..9 skipped them
 describe("sidebar numbered jumps", () => {
   it("numbers the unsent draft at the top before the threads below it", async () => {

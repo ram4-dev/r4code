@@ -183,7 +183,7 @@ async function mintWebSocketTicket(home: string, origin: string): Promise<string
 export async function seedMembers(
   home: string,
   origin: string,
-  projectId: string,
+  projectIds: ReadonlyArray<string>,
 ): Promise<ReadonlyArray<E2eMember>> {
   const ticket = await mintWebSocketTicket(home, origin);
   const protocolLayer = makeProtocolLayer(origin, ticket);
@@ -194,7 +194,10 @@ export async function seedMembers(
 
     const editorResult: unknown = yield* client[WS_METHODS.projectMembersUpsert]({
       name: "E2E Editor",
-      grants: [{ projectId: ProjectId.make(projectId), role: "editor" }],
+      grants: projectIds.map((projectId) => ({
+        projectId: ProjectId.make(projectId),
+        role: "editor" as const,
+      })),
     });
     const editor = findMember(editorResult, "E2E Editor");
     if (!editor) {
@@ -203,7 +206,10 @@ export async function seedMembers(
 
     const viewerResult: unknown = yield* client[WS_METHODS.projectMembersUpsert]({
       name: "E2E Viewer",
-      grants: [{ projectId: ProjectId.make(projectId), role: "viewer" }],
+      grants: projectIds.map((projectId) => ({
+        projectId: ProjectId.make(projectId),
+        role: "viewer" as const,
+      })),
     });
     const viewer = findMember(viewerResult, "E2E Viewer");
     if (!viewer) {

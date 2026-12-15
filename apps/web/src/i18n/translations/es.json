@@ -7906,6 +7906,7 @@
   "2a75a0477e58f02c": ["Proyectos: ", ["projects"]],
   "985e9f1dac7c604e": "Buscar proyectos",
   "c5411f9b4e5753a8": "Buscar proyectos...",
+  "b25ea84392ab01e9": ["Abrir el tablero de ", ["project"]],
   "a39800db88f2d5c6": ["Ajustes del proyecto ", ["project"]],
   "67869bdb794465ef": "Resultados de búsqueda de hilos",
   "234faf7d865dd9e7": "No se pudo buscar en los mensajes de los hilos",
@@ -9368,7 +9369,18 @@
   "ab72d114d0d156a9": "Guardar",
   "b6363a52eb8619d8": "Bots",
   "15803be23a4fc975": "Nuevo bot",
-  "34b669619a28ea03": "Todavía no hay bots. Un bot es un agente con nombre de este proyecto: menciónalo aquí y se ejecuta con sus propias instrucciones, notas y herramientas, para quien lo mencionó.",
+  "fbefc672b876c04b": [
+    "No se pudieron cargar los bots: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "9bbecec926c3b695": "Reintentar",
+  "eb102c433172592c": "Cargando los bots…",
+  "59edbc0b867fd4be": "Todavía no hay bots. Elige Nuevo bot para crear uno con un nombre, instrucciones y un harness. Después, menciónalo en el tablero con @name y se ejecutará para ti.",
+  "f30b05316d247bbf": "Todavía no hay bots. El propietario del proyecto crea bots aquí con Nuevo bot. Cuando exista uno, menciónalo en el tablero con @name y se ejecutará para ti.",
+  "7325c04799f191a7": "Todavía no hay bots. El propietario del proyecto crea bots aquí con Nuevo bot. Cuando exista uno, un editor puede mencionarlo en el tablero con @name para ejecutarlo.",
   "f5b66c481aa3e4df": "Editar",
   "6848686ec40ee487": "Pausar",
   "3d9761e81798fcd8": "Reanudar",
@@ -9422,6 +9434,7 @@
   ],
   "15fb4484d85d3a74": "Cargando el tablero…",
   "496d5a19d085e98c": "Todavía no hay nada. Publica para las personas de este proyecto y menciona a un agente con @ para despertarlo.",
+  "edff63749f9cc3a8": "Todavía no hay nada. Puedes leer este tablero pero no publicar en él.",
   "d049fcf710cf969a": "Sin conexión. Las publicaciones nuevas aparecen cuando vuelva la conexión.",
   "c1a31d9f3300b458": "Publicar",
   "4ece402ab42212cd": [["seconds"], " s"],
@@ -10133,7 +10146,6 @@
       "v": "v"
     }
   ],
-  "9bbecec926c3b695": "Reintentar",
   "de5331276861cb54": "Copiar mensaje",
   "4e61e6a74e395adc": [
     [

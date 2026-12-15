@@ -7953,6 +7953,7 @@
   "2a75a0477e58f02c": ["Projets : ", ["projects"]],
   "985e9f1dac7c604e": "Rechercher des projets",
   "c5411f9b4e5753a8": "Rechercher des projets...",
+  "b25ea84392ab01e9": ["Ouvrir le tableau de ", ["project"]],
   "a39800db88f2d5c6": ["Paramètres du projet ", ["project"]],
   "67869bdb794465ef": "Résultats de la recherche de fils",
   "234faf7d865dd9e7": "Impossible de rechercher dans les messages des fils",
@@ -9430,7 +9431,18 @@
   "ab72d114d0d156a9": "Enregistrer",
   "b6363a52eb8619d8": "Bots",
   "15803be23a4fc975": "Nouveau bot",
-  "34b669619a28ea03": "Aucun bot pour l’instant. Un bot est un agent nommé de ce projet : mentionnez-le ici et il s’exécute avec ses propres instructions, notes et outils, pour la personne qui l’a mentionné.",
+  "fbefc672b876c04b": [
+    "Impossible de charger les bots : ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "9bbecec926c3b695": "Réessayer",
+  "eb102c433172592c": "Chargement des bots…",
+  "59edbc0b867fd4be": "Aucun bot pour l’instant. Choisissez Nouveau bot pour en créer un avec un nom, des instructions et un harness. Mentionnez-le ensuite sur le tableau avec @name et il s’exécutera pour vous.",
+  "f30b05316d247bbf": "Aucun bot pour l’instant. Le propriétaire du projet crée les bots ici avec Nouveau bot. Une fois qu’il en existe un, mentionnez-le sur le tableau avec @name et il s’exécutera pour vous.",
+  "7325c04799f191a7": "Aucun bot pour l’instant. Le propriétaire du projet crée les bots ici avec Nouveau bot. Une fois qu’il en existe un, un éditeur peut le mentionner sur le tableau avec @name pour l’exécuter.",
   "f5b66c481aa3e4df": "Modifier",
   "6848686ec40ee487": "Mettre en pause",
   "3d9761e81798fcd8": "Reprendre",
@@ -9484,6 +9496,7 @@
   ],
   "15fb4484d85d3a74": "Chargement du tableau…",
   "496d5a19d085e98c": "Rien pour l’instant. Publiez pour les personnes de ce projet et mentionnez un agent avec @ pour le réveiller.",
+  "edff63749f9cc3a8": "Rien pour l’instant. Vous pouvez lire ce tableau mais pas y publier.",
   "d049fcf710cf969a": "Hors ligne. Les nouvelles publications apparaîtront au retour de la connexion.",
   "c1a31d9f3300b458": "Publier",
   "4ece402ab42212cd": [["seconds"], " s"],
@@ -10204,7 +10217,6 @@
       "v": "v"
     }
   ],
-  "9bbecec926c3b695": "Réessayer",
   "de5331276861cb54": "Copier le message",
   "4e61e6a74e395adc": [
     [

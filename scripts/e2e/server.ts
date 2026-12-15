@@ -152,34 +152,39 @@ async function main(): Promise<void> {
   const home = NodePath.join(E2E_DIR, "home");
   const userHome = NodePath.join(E2E_DIR, "user-home");
   const workspace = NodePath.join(E2E_DIR, "workspace", "e2e-project");
+  const emptyWorkspace = NodePath.join(E2E_DIR, "workspace", "e2e-empty-project");
   NodeFS.mkdirSync(NodePath.join(home, "userdata"), { recursive: true });
   NodeFS.mkdirSync(NodePath.join(home, "bin"), { recursive: true });
   NodeFS.mkdirSync(userHome, { recursive: true });
   NodeFS.mkdirSync(workspace, { recursive: true });
+  NodeFS.mkdirSync(emptyWorkspace, { recursive: true });
 
   NodeFS.writeFileSync(NodePath.join(workspace, "README.md"), "# E2E Project\n");
+  NodeFS.writeFileSync(NodePath.join(emptyWorkspace, "README.md"), "# E2E Empty Project\n");
   const env = cliEnv(home);
-  runGit(workspace, env, [
-    "-c",
-    "user.name=E2E",
-    "-c",
-    "user.email=e2e@example.invalid",
-    "init",
-    "-q",
-    "-b",
-    "main",
-  ]);
-  runGit(workspace, env, ["add", "-A"]);
-  runGit(workspace, env, [
-    "-c",
-    "user.name=E2E",
-    "-c",
-    "user.email=e2e@example.invalid",
-    "commit",
-    "-q",
-    "-m",
-    "Initial commit",
-  ]);
+  for (const directory of [workspace, emptyWorkspace]) {
+    runGit(directory, env, [
+      "-c",
+      "user.name=E2E",
+      "-c",
+      "user.email=e2e@example.invalid",
+      "init",
+      "-q",
+      "-b",
+      "main",
+    ]);
+    runGit(directory, env, ["add", "-A"]);
+    runGit(directory, env, [
+      "-c",
+      "user.name=E2E",
+      "-c",
+      "user.email=e2e@example.invalid",
+      "commit",
+      "-q",
+      "-m",
+      "Initial commit",
+    ]);
+  }
 
   const noModelPath = NodePath.join(home, "bin", "no-model");
   NodeFS.writeFileSync(noModelPath, "#!/bin/sh\nexit 1\n");
@@ -210,6 +215,23 @@ async function main(): Promise<void> {
     NodePath.join(home, "userdata", "settings.json"),
     JSON.stringify(settings, null, 2),
   );
+
+  const emptyProjectOutput = runServerCli(home, [
+    "project",
+    "add",
+    emptyWorkspace,
+    "--base-dir",
+    home,
+    "--title",
+    "E2E Empty Project",
+  ]);
+  const emptyProjectMatch = /Added project (\S+)/.exec(emptyProjectOutput);
+  const emptyProjectId = emptyProjectMatch?.[1];
+  if (!emptyProjectId) {
+    throw new Error(
+      `Could not determine empty project id from project add output:\n${emptyProjectOutput}`,
+    );
+  }
 
   const projectOutput = runServerCli(home, [
     "project",
@@ -256,12 +278,26 @@ async function main(): Promise<void> {
   });
 
   await waitForServer();
-  const members = await seedMembers(home, origin, projectId);
+  const members = await seedMembers(home, origin, [projectId, emptyProjectId]);
+  const environmentIdPath = NodePath.join(home, "userdata", "environment-id");
+  if (!NodeFS.existsSync(environmentIdPath)) {
+    throw new Error(`Missing environment id file at ${environmentIdPath}`);
+  }
+  const environmentId = NodeFS.readFileSync(environmentIdPath, "utf8").trim();
+  if (!environmentId) {
+    throw new Error(`Empty environment id at ${environmentIdPath}`);
+  }
 
   const state: E2eState = {
     origin,
     home,
+    environmentId,
     project: { id: projectId, title: "E2E Project", workspaceRoot: workspace },
+    emptyProject: {
+      id: emptyProjectId,
+      title: "E2E Empty Project",
+      workspaceRoot: emptyWorkspace,
+    },
     members,
   };
   const tmpStatePath = `${STATE_PATH}.tmp`;

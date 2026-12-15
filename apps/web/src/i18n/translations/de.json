@@ -7968,6 +7968,7 @@
   "2a75a0477e58f02c": ["Projekte: ", ["projects"]],
   "985e9f1dac7c604e": "Projekte durchsuchen",
   "c5411f9b4e5753a8": "Projekte durchsuchen...",
+  "b25ea84392ab01e9": ["Board öffnen für ", ["project"]],
   "a39800db88f2d5c6": ["Projekteinstellungen für ", ["project"]],
   "67869bdb794465ef": "Suchergebnisse für Threads",
   "234faf7d865dd9e7": "Thread-Nachrichten konnten nicht durchsucht werden",
@@ -9470,7 +9471,18 @@
   "ab72d114d0d156a9": "Speichern",
   "b6363a52eb8619d8": "Bots",
   "15803be23a4fc975": "Neuer Bot",
-  "34b669619a28ea03": "Noch keine Bots. Ein Bot ist ein benannter Agent dieses Projekts: Erwähne ihn hier, und er läuft mit eigenen Anweisungen, Notizen und Tools, für die Person, die ihn erwähnt hat.",
+  "fbefc672b876c04b": [
+    "Die Bots konnten nicht geladen werden: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "9bbecec926c3b695": "Wiederholen",
+  "eb102c433172592c": "Bots werden geladen…",
+  "59edbc0b867fd4be": "Noch keine Bots. Wähle „Neuer Bot“, um einen mit Namen, Anweisungen und Harness zu erstellen. Erwähne den Bot dann auf dem Board mit @name, und er läuft für dich.",
+  "f30b05316d247bbf": "Noch keine Bots. Der Besitzer des Projekts erstellt hier Bots über „Neuer Bot“. Sobald einer vorhanden ist, erwähne den Bot auf dem Board mit @name, und er läuft für dich.",
+  "7325c04799f191a7": "Noch keine Bots. Der Besitzer des Projekts erstellt hier Bots über „Neuer Bot“. Sobald einer vorhanden ist, kann ein Bearbeiter den Bot auf dem Board mit @name erwähnen, um ihn auszuführen.",
   "f5b66c481aa3e4df": "Bearbeiten",
   "6848686ec40ee487": "Pausieren",
   "3d9761e81798fcd8": "Fortsetzen",
@@ -9524,6 +9536,7 @@
   ],
   "15fb4484d85d3a74": "Board wird geladen…",
   "496d5a19d085e98c": "Noch nichts hier. Poste für die Personen in diesem Projekt und erwähne einen Agenten mit @, um ihn zu wecken.",
+  "edff63749f9cc3a8": "Noch nichts hier. Du kannst dieses Board lesen, aber nicht darauf posten.",
   "d049fcf710cf969a": "Offline. Neue Posts erscheinen, sobald die Verbindung zurück ist.",
   "c1a31d9f3300b458": "Posten",
   "4ece402ab42212cd": [["seconds"], " s"],
@@ -10242,7 +10255,6 @@
       "v": "v"
     }
   ],
-  "9bbecec926c3b695": "Wiederholen",
   "de5331276861cb54": "Nachricht kopieren",
   "4e61e6a74e395adc": [
     [

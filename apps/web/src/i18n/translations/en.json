@@ -7767,6 +7767,7 @@
   "2a75a0477e58f02c": ["Projects: ", ["projects"]],
   "985e9f1dac7c604e": "Search projects",
   "c5411f9b4e5753a8": "Search projects...",
+  "b25ea84392ab01e9": ["Open board for ", ["project"]],
   "a39800db88f2d5c6": ["Project settings for ", ["project"]],
   "67869bdb794465ef": "Thread search results",
   "234faf7d865dd9e7": "Couldn't search thread messages",
@@ -9225,7 +9226,18 @@
   "ab72d114d0d156a9": "Save",
   "b6363a52eb8619d8": "Bots",
   "15803be23a4fc975": "New bot",
-  "34b669619a28ea03": "No bots yet. A bot is a named agent of this project: mention it here and it runs with its own instructions, notes and tools, for whoever mentioned it.",
+  "fbefc672b876c04b": [
+    "Couldn't load the bots: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "9bbecec926c3b695": "Retry",
+  "eb102c433172592c": "Loading the bots…",
+  "59edbc0b867fd4be": "No bots yet. Choose New bot to create one with a name, instructions and a harness. Then mention it on the board with @name and it runs for you.",
+  "f30b05316d247bbf": "No bots yet. The project's owner creates bots here with New bot. Once one exists, mention it on the board with @name and it runs for you.",
+  "7325c04799f191a7": "No bots yet. The project's owner creates bots here with New bot. Once one exists, an editor can mention it on the board with @name to run it.",
   "f5b66c481aa3e4df": "Edit",
   "6848686ec40ee487": "Pause",
   "3d9761e81798fcd8": "Resume",
@@ -9279,6 +9291,7 @@
   ],
   "15fb4484d85d3a74": "Loading the board…",
   "496d5a19d085e98c": "Nothing here yet. Post to the people on this project, and mention an agent with @ to wake it.",
+  "edff63749f9cc3a8": "Nothing here yet. You can read this board but not post on it.",
   "d049fcf710cf969a": "Offline. New posts appear when the connection returns.",
   "c1a31d9f3300b458": "Post",
   "4ece402ab42212cd": [["seconds"], "s"],
@@ -9980,7 +9993,6 @@
       "v": "v"
     }
   ],
-  "9bbecec926c3b695": "Retry",
   "de5331276861cb54": "Copy message",
   "4e61e6a74e395adc": [
     [

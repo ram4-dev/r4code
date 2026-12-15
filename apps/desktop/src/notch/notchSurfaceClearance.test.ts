@@ -15,7 +15,7 @@ const geometry = (
   accessibility: NotchAccessibilityState,
   freeSideSpace?: number,
   display: NotchPanelDisplay = macBookWithNotch,
-  hardwareCutout = cutout,
+  hardwareCutout: typeof cutout | null = cutout,
 ) =>
   notchSurfaceGeometry({
     display,

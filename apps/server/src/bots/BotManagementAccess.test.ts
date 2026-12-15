@@ -188,7 +188,7 @@ const serverLayer = (calls: Calls, botThread = false) =>
         update: (actor, input) =>
           Effect.sync(() => {
             calls.writes.push({ tool: "t3_bot_update", actor, input });
-            return { ...bot, ...input };
+            return bot;
           }),
         setStatus: (actor, input) =>
           Effect.sync(() => {

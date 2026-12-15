@@ -50,6 +50,8 @@ Rules for writing tests, and for asking for them in review.
 
 Product-level specs live in `scripts/e2e/*.spec.ts` and use the config at `scripts/playwright.config.ts`. They drive the real built server and web client on an isolated home with the free `Replay (dev)` provider and real pairing performed in the setup project. Build first, then run the suite with `vp run --filter t3 build && vp run test:e2e`; see [docs/operations/07_e2e.md](../operations/07_e2e.md) for the harness, fixtures and writing rules.
 
+The voice-call specs (`scripts/e2e/voice-call.spec.ts`, `scripts/e2e/voice-latency.spec.ts`) use the controllable fake OpenAI Realtime provider with Chromium's fake microphone. CI publishes the fake-provider latency artifact as `voice-latency`; real-provider latency is a manual `workflow_dispatch` job (`.github/workflows/voice-realtime.yml`) that requires the `OPENAI_REALTIME_API_KEY` secret.
+
 These are distinct from [Scenarios](#scenarios) (`scripts/scenarios/*.e2e.ts`, an optional Replay-based proof for a specific bug) and browser tests (`*.browser.test.*`, component-level tests that render in Chromium without the real server).
 
 ## Scenarios

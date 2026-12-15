@@ -2,13 +2,17 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeWS from "@effect/platform-node/NodeWS";
 import {
+  CommandId,
   ORCHESTRATION_PROTOCOL_VERSION,
+  ORCHESTRATION_V2_WS_METHODS,
   ProjectId,
   ProjectMemberId,
+  ProviderInstanceId,
   WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -240,6 +244,39 @@ export async function mintMemberPairingUrl(
       memberId: ProjectMemberId.make(memberId),
     });
     return buildPairingUrl(origin, result.credential);
+  }).pipe(Effect.scoped, Effect.orDie);
+
+  return Effect.runPromise(program.pipe(Effect.provide(NodeServices.layer)));
+}
+
+export async function seedIdleThread(
+  home: string,
+  origin: string,
+  projectId: string,
+  title: string,
+  model?: string,
+  runtimeMode: "approval-required" | "full-access" = "full-access",
+): Promise<string> {
+  const ticket = await mintWebSocketTicket(home, origin);
+  const protocolLayer = makeProtocolLayer(origin, ticket);
+
+  const program = Effect.gen(function* () {
+    const protocol = yield* Layer.build(protocolLayer);
+    const client = yield* RpcClient.make(WsRpcGroup).pipe(Effect.provideContext(protocol));
+    const result = yield* client[ORCHESTRATION_V2_WS_METHODS.launchThread]({
+      commandId: CommandId.make(`e2e-${NodeCrypto.randomUUID()}`),
+      creationSource: "web",
+      projectId: ProjectId.make(projectId),
+      title,
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("devReplay"),
+        model: model ?? "showcase",
+      },
+      runtimeMode,
+      interactionMode: "default",
+      workspaceStrategy: { type: "root" },
+    });
+    return String(result.threadId);
   }).pipe(Effect.scoped, Effect.orDie);
 
   return Effect.runPromise(program.pipe(Effect.provide(NodeServices.layer)));

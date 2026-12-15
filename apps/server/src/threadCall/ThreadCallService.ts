@@ -276,7 +276,13 @@ const make = Effect.gen(function* () {
           const current = waited.run;
           if (current === null) return yield* Effect.fail("run-missing" as const);
           if (!ThreadManagement.isTerminalRunStatus(current.status)) {
-            return { type: "active" as const, status: current.status };
+            const pending = yield* threads.getThreadRecords(entry.threadId, ["runtimeRequests"], {
+              runtimeRequestStatuses: ["pending"],
+            });
+            const waiting =
+              current.status === "waiting" ||
+              pending.runtimeRequests.some((request) => request.status === "pending");
+            return { type: "active" as const, status: waiting ? "waiting" : current.status };
           }
           if (current.status !== "completed") {
             return {

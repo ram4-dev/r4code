@@ -841,6 +841,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("notch expiry timeout minutes")],
   },
   {
+    id: "notch-accessibility",
+    title: msg("Accessibility"),
+    to: "/settings/general",
+    searchTerms: [msg("notch accessibility permission menu bar system settings")],
+  },
+  {
     id: "in-app-notifications",
     title: msg("In-app notifications"),
     to: "/settings/general",

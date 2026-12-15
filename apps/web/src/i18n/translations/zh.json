@@ -16615,6 +16615,13 @@
       "c": "了解详情"
     }
   ],
+  "e781c5098776df95": "Granted",
+  "a7074e485249126d": "未授予",
+  "ec796c80943edb77": "Not requested",
+  "0cea071d5fda52e6": "The notch can read menu bar items to stay clear of them.",
+  "0cbe6cc2ff2737e7": "The notch works without it. Allow Accessibility to keep menu bar items clear.",
+  "bc3359de0670fc1b": "The notch works without it. Request access to keep menu bar items clear.",
+  "bd0f2c003f6d64ae": "The permission could not be read; the notch uses its conservative layout.",
   "dc6158cf9fe0382e": "刘海屏面板",
   "a61dd7d9cea9c104": "系统通知",
   "b4949a7024aeaef2": "两者",
@@ -16630,6 +16637,8 @@
   "e2a118676c9dd424": "在你打开之前保持面板折叠，并且从不播放声音。",
   "7410c38db7330eac": "保持决定安静",
   "04a8620022c6d2d4": "多久后隐藏",
+  "ec91454d1362a028": "Request access",
+  "3d5a5aa2b4771c21": "Open System Settings",
   "b98758fde5f1896b": "会话完成、失败或需要输入或批准时发送系统提醒。仅在此设备上打开 T3 Code 时生效。",
   "8f3543ce0f2efc8f": "通知功能需要通过 HTTPS 访问的受支持浏览器，或使用桌面应用。仍可选择“仅声音”。",
   "ef17f1556922239b": "此浏览器不支持通知。仍可选择“仅声音”。",
@@ -17757,7 +17766,6 @@
     " 读取，将被取消设置。凭据本身不受影响。"
   ],
   "1c683ad0ce1116f0": "已允许",
-  "a7074e485249126d": "未授予",
   "32659cddbd37d220": "这些权限适用于当前使用的线路。其他线路的权限可能不同。",
   "26fa470bd81ee396": "这些权限适用于此客户端的当前连接。",
   "1782dacf498be3dc": "仓库规范",
@@ -19907,6 +19915,7 @@
   "9ef71689ed3e29bf": "刘海 通知 界面",
   "a7415fb1cc62b8db": "刘海 静音 安静 折叠",
   "d9565a9fe995efd3": "刘海 过期 超时 分钟",
+  "8f2ead2058853c08": "notch accessibility permission menu bar system settings",
   "e53926e46882fb86": "通知 提示 弹窗 完成 输入 批准 失败",
   "5ac8ffe5a0115823": "语言 区域 翻译 english deutsch german español spanish français french português portuguese brasil brazilian chinese 中文 简体中文 japanese 日本語 korean 한국어 russian русский 瑞典语 swedish svenska sprache idioma langue 语言 言語 언어 язык",
   "c07429ef849c64c3": "时间格式 时钟 区域 系统 浏览器 操作系统 12 小时 24 小时",

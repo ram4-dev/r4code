@@ -17946,6 +17946,13 @@
       "c": "Mehr Infos"
     }
   ],
+  "e781c5098776df95": "Granted",
+  "a7074e485249126d": "Nicht gewährt",
+  "ec796c80943edb77": "Not requested",
+  "0cea071d5fda52e6": "The notch can read menu bar items to stay clear of them.",
+  "0cbe6cc2ff2737e7": "The notch works without it. Allow Accessibility to keep menu bar items clear.",
+  "bc3359de0670fc1b": "The notch works without it. Request access to keep menu bar items clear.",
+  "bd0f2c003f6d64ae": "The permission could not be read; the notch uses its conservative layout.",
   "dc6158cf9fe0382e": "Notch-Panel",
   "a61dd7d9cea9c104": "Systembenachrichtigungen",
   "b4949a7024aeaef2": "Beide",
@@ -17961,6 +17968,8 @@
   "e2a118676c9dd424": "Lässt das Panel eingeklappt, bis du es öffnest, und spielt nie einen Ton.",
   "7410c38db7330eac": "Entscheidungen ruhig halten",
   "04a8620022c6d2d4": "Ausblenden nach",
+  "ec91454d1362a028": "Request access",
+  "3d5a5aa2b4771c21": "Open System Settings",
   "b98758fde5f1896b": "Systembenachrichtigungen, wenn ein Thread fertig ist, fehlschlägt oder auf Eingabe oder Genehmigung wartet. Gilt für dieses Gerät, solange T3 Code geöffnet ist.",
   "8f3543ce0f2efc8f": "Benachrichtigungen erfordern einen unterstützten Browser über HTTPS oder die Desktop-App. Nur Ton ist weiterhin verfügbar.",
   "ef17f1556922239b": "Benachrichtigungen sind in diesem Browser nicht verfügbar. Nur Ton ist weiterhin verfügbar.",
@@ -19129,7 +19138,6 @@
     " und werden geleert. Die Geheimnisse selbst bleiben unberührt."
   ],
   "1c683ad0ce1116f0": "Erlaubt",
-  "a7074e485249126d": "Nicht gewährt",
   "32659cddbd37d220": "Diese Berechtigungen gelten für deine aktive Route. Andere Routen können andere Berechtigungen haben.",
   "26fa470bd81ee396": "Diese Berechtigungen gelten für die aktuelle Verbindung dieses Clients.",
   "1782dacf498be3dc": "Repository-Konventionen",
@@ -21366,6 +21374,7 @@
   "9ef71689ed3e29bf": "notch benachrichtigung oberfläche",
   "a7415fb1cc62b8db": "notch stille still eingeklappt",
   "d9565a9fe995efd3": "notch ablauf zeit minuten",
+  "8f2ead2058853c08": "notch accessibility permission menu bar system settings",
   "e53926e46882fb86": "benachrichtigung toast popup abschluss eingabe genehmigung fehler",
   "5ac8ffe5a0115823": "locale translation english deutsch german español spanish français french português portuguese brasil brazilian chinese 中文 japanese 日本語 korean 한국어 russian русский schwedisch swedish svenska sprache idioma langue 语言 言語 언어 язык",
   "c07429ef849c64c3": "zeitstempel uhr gebietsschema system browser betriebssystem 12 stunden 24 stunden",

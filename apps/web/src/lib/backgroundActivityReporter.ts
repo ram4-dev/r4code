@@ -7,7 +7,10 @@ import {
 import {
   type BackgroundScope,
   type ClientActivityReportInput,
+  type DesktopBridge,
   type EnvironmentId,
+  type NotchAccessibilityState,
+  type NotchLayout,
   WS_METHODS,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
@@ -37,6 +40,46 @@ interface RetainedScope {
 
 const retainedScopes = new Map<string, RetainedScope>();
 const retainedScopeListeners = new Set<() => void>();
+let notchAccessibilityState: NotchAccessibilityState | null = null;
+
+function startNotchAccessibilityReporting(
+  bridge: DesktopBridge | undefined,
+  onStateChange: () => void,
+): () => void {
+  if (
+    bridge === undefined ||
+    typeof bridge.getNotchLayout !== "function" ||
+    bridge.getClientPlatform?.() !== "darwin"
+  ) {
+    return () => {};
+  }
+  let live = true;
+  notchAccessibilityState = "unknown";
+  const setState = (next: NotchAccessibilityState) => {
+    if (!live || notchAccessibilityState === next) return;
+    notchAccessibilityState = next;
+    onStateChange();
+  };
+  const apply = (layout: NotchLayout | null) => setState(layout?.accessibility ?? "unknown");
+  const refresh = () => {
+    void bridge
+      .getNotchLayout()
+      .then(apply)
+      .catch(() => setState("unknown"));
+  };
+  refresh();
+  const stop = bridge.onNotchAccessibilityChange?.((layout) => {
+    if (layout === null) refresh();
+    else apply(layout);
+  });
+  window.addEventListener("focus", refresh);
+  return () => {
+    live = false;
+    notchAccessibilityState = null;
+    stop?.();
+    window.removeEventListener("focus", refresh);
+  };
+}
 
 function notifyRetainedScopesChanged(): void {
   for (const listener of retainedScopeListeners) {
@@ -106,6 +149,9 @@ function createActivityReport(
     scopes,
     ttlMs: LEASE_TTL_MS,
     observedAt: DateTime.makeUnsafe(observedAtMs),
+    ...(notchAccessibilityState === null
+      ? {}
+      : { notchAccessibility: { state: notchAccessibilityState } }),
   };
 }
 
@@ -182,6 +228,10 @@ export const layer = Layer.effectDiscard(
     const clock = yield* Clock.Clock;
     const reportRequests = yield* Queue.sliding<void>(1);
     const requestReport = () => Queue.offerUnsafe(reportRequests, undefined);
+    yield* Effect.acquireRelease(
+      Effect.sync(() => startNotchAccessibilityReporting(window.desktopBridge, requestReport)),
+      (stop) => Effect.sync(stop),
+    );
     let lastInteractionAtMs = clock.currentTimeMillisUnsafe();
     const recordInteraction = () => {
       const observedAtMs = clock.currentTimeMillisUnsafe();

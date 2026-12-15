@@ -32,6 +32,7 @@ export function NotchPanel() {
   const root = useRef<HTMLDivElement | null>(null);
   const firstChoice = useRef<HTMLButtonElement | null>(null);
   const shownKey = useRef<string | null>(null);
+  const lastPointer = useRef<{ readonly x: number; readonly y: number } | null>(null);
 
   const decisionKey = view?.decision?.key ?? null;
   if (shownKey.current !== decisionKey) {
@@ -65,6 +66,43 @@ export function NotchPanel() {
     if (!bridge) return;
     return bridge.onNotchLockChange(setHostLocked);
   }, [bridge]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the desktop host needs the pointer position to toggle click-through on undrawn areas
+  useEffect(() => {
+    if (token === null) return;
+    let frame: number | null = null;
+    let pending: { readonly x: number; readonly y: number } | null = null;
+    const flush = () => {
+      frame = null;
+      if (pending === null) return;
+      lastPointer.current = pending;
+      channel.current?.postMessage({
+        type: "pointer",
+        pointer: pending,
+      } satisfies NotchChannelMessage);
+      pending = null;
+    };
+    const onPointerMove = (event: PointerEvent) => {
+      const next = { x: Math.round(event.clientX), y: Math.round(event.clientY) };
+      const previous = lastPointer.current;
+      if (previous !== null && previous.x === next.x && previous.y === next.y) return;
+      pending = next;
+      if (frame === null) frame = requestAnimationFrame(flush);
+    };
+    const onPointerLeave = () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = null;
+      pending = { x: -1, y: -1 };
+      flush();
+    };
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    document.documentElement.addEventListener("pointerleave", onPointerLeave);
+    return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      window.removeEventListener("pointermove", onPointerMove);
+      document.documentElement.removeEventListener("pointerleave", onPointerLeave);
+    };
+  }, [token]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports the drawn height to the desktop host, which sizes the notch window to it
   useEffect(() => {
@@ -110,133 +148,156 @@ export function NotchPanel() {
         post({ type: "collapse" });
       }}
     >
-      {view.menuBarHeight === null ? null : (
+      {view.topBand === undefined ? (
+        view.menuBarHeight === null ? null : (
+          <div
+            aria-hidden
+            className="w-[220px] rounded-b-xl bg-black"
+            style={{ height: view.menuBarHeight }}
+          />
+        )
+      ) : (
         <div
           aria-hidden
-          className="w-[220px] rounded-b-xl bg-black"
-          style={{ height: view.menuBarHeight }}
+          data-notch-drawn
+          className="pointer-events-none absolute rounded-b-xl bg-black"
+          style={{
+            left: view.topBand.x,
+            top: view.topBand.y,
+            width: view.topBand.width,
+            height: view.topBand.height,
+          }}
         />
       )}
-      {locked ? (
-        <div
-          role="status"
-          className="flex items-center gap-1.5 rounded-full bg-black px-3 py-1 text-xs font-medium text-white shadow-lg"
-        >
-          <LockIcon aria-hidden className="size-3.5" />
-          <span aria-hidden>{view.count}</span>
-          <span className="sr-only">
-            <T>Decisions hidden: screen locked</T>
-          </span>
-        </div>
-      ) : expanded && decision !== null ? (
-        <div className="w-[460px] max-w-[calc(100vw-24px)] rounded-2xl border border-white/10 bg-black/95 px-3 py-2 text-white shadow-2xl">
-          <div className="flex items-baseline gap-2">
-            <h2
-              aria-live="polite"
-              title={decision.title ?? undefined}
-              className="min-w-0 flex-1 truncate text-sm font-medium"
-            >
-              {decision.title}
-            </h2>
-            <span className="shrink-0 text-2xs text-white/50">
-              <T>
-                <Var>{decision.position}</Var> of <Var>{decision.total}</Var>
-              </T>
+      <div
+        className="flex flex-col items-center"
+        style={
+          view.topBand !== undefined && view.menuBarHeight !== null
+            ? { paddingTop: view.menuBarHeight }
+            : undefined
+        }
+      >
+        {locked ? (
+          <div
+            role="status"
+            className="flex items-center gap-1.5 rounded-full bg-black px-3 py-1 text-xs font-medium text-white shadow-lg"
+          >
+            <LockIcon aria-hidden className="size-3.5" />
+            <span aria-hidden>{view.count}</span>
+            <span className="sr-only">
+              <T>Decisions hidden: screen locked</T>
             </span>
           </div>
-          {decision.choices.length === 0 ? null : (
-            <div className="mt-2 flex flex-col gap-1">
-              {decision.choices.map((choice, index) => (
-                <button
-                  key={choice.value}
-                  ref={index === 0 ? firstChoice : undefined}
-                  type="button"
-                  disabled={view.pending !== null}
-                  onClick={() => {
-                    const trimmed = reason.trim();
-                    if (choice.requireReason && trimmed === "") {
-                      setMissingReason(true);
-                      return;
-                    }
-                    setMissingReason(false);
-                    post({
-                      type: "answer",
-                      key: decision.key,
-                      choice: choice.value,
-                      reason: trimmed,
-                    });
-                  }}
-                  className="cursor-pointer rounded-lg border border-white/10 px-2.5 py-1.5 text-left transition-colors hover:border-white/25 hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-inset focus-visible:outline-none disabled:cursor-default disabled:opacity-60"
-                >
-                  <span className="block truncate text-sm font-medium">{choice.value}</span>
-                  {choice.description === null ? null : (
-                    <span className="block line-clamp-2 text-xs text-white/60">
-                      {choice.description}
-                    </span>
-                  )}
-                </button>
-              ))}
+        ) : expanded && decision !== null ? (
+          <div className="w-[460px] max-w-[calc(100vw-24px)] rounded-2xl border border-white/10 bg-black/95 px-3 py-2 text-white shadow-2xl">
+            <div className="flex items-baseline gap-2">
+              <h2
+                aria-live="polite"
+                title={decision.title ?? undefined}
+                className="min-w-0 flex-1 truncate text-sm font-medium"
+              >
+                {decision.title}
+              </h2>
+              <span className="shrink-0 text-2xs text-white/50">
+                <T>
+                  <Var>{decision.position}</Var> of <Var>{decision.total}</Var>
+                </T>
+              </span>
             </div>
-          )}
-          {asksReason ? (
-            <Textarea
-              size="sm"
-              rows={2}
-              value={reason}
-              onChange={(event) => {
-                setReason(event.target.value);
-                setMissingReason(false);
-              }}
-              aria-label={gt`Reason`}
-              aria-invalid={missingReason}
-              placeholder={gt`Why`}
-              className="mt-2"
-            />
-          ) : null}
-          {missingReason ? (
-            <p className="mt-1 text-xs text-warning">
-              <T>This option needs a reason.</T>
-            </p>
-          ) : null}
-          <div className="mt-2 flex items-center gap-2">
-            {view.problem === null ? null : (
-              <p role="alert" className="min-w-0 flex-1 line-clamp-2 text-xs text-error">
-                {view.problem}
-              </p>
+            {decision.choices.length === 0 ? null : (
+              <div className="mt-2 flex flex-col gap-1">
+                {decision.choices.map((choice, index) => (
+                  <button
+                    key={choice.value}
+                    ref={index === 0 ? firstChoice : undefined}
+                    type="button"
+                    disabled={view.pending !== null}
+                    onClick={() => {
+                      const trimmed = reason.trim();
+                      if (choice.requireReason && trimmed === "") {
+                        setMissingReason(true);
+                        return;
+                      }
+                      setMissingReason(false);
+                      post({
+                        type: "answer",
+                        key: decision.key,
+                        choice: choice.value,
+                        reason: trimmed,
+                      });
+                    }}
+                    className="cursor-pointer rounded-lg border border-white/10 px-2.5 py-1.5 text-left transition-colors hover:border-white/25 hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-inset focus-visible:outline-none disabled:cursor-default disabled:opacity-60"
+                  >
+                    <span className="block truncate text-sm font-medium">{choice.value}</span>
+                    {choice.description === null ? null : (
+                      <span className="block line-clamp-2 text-xs text-white/60">
+                        {choice.description}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
             )}
-            <div className="ml-auto flex shrink-0 items-center gap-2">
-              {decision.canNext ? (
-                <button
-                  type="button"
-                  onClick={() => post({ type: "next" })}
-                  className="cursor-pointer text-xs font-medium text-white/70 transition-colors hover:text-white focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-inset focus-visible:outline-none"
-                >
-                  <T>Next</T>
-                </button>
-              ) : null}
-              {decision.canOpenThread ? (
-                <button
-                  type="button"
-                  onClick={() => post({ type: "open-thread", key: decision.key })}
-                  className="shrink-0 cursor-pointer text-xs font-medium text-white/70 transition-colors hover:text-white focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-inset focus-visible:outline-none"
-                >
-                  <T>Open thread</T>
-                </button>
-              ) : null}
+            {asksReason ? (
+              <Textarea
+                size="sm"
+                rows={2}
+                value={reason}
+                onChange={(event) => {
+                  setReason(event.target.value);
+                  setMissingReason(false);
+                }}
+                aria-label={gt`Reason`}
+                aria-invalid={missingReason}
+                placeholder={gt`Why`}
+                className="mt-2"
+              />
+            ) : null}
+            {missingReason ? (
+              <p className="mt-1 text-xs text-warning">
+                <T>This option needs a reason.</T>
+              </p>
+            ) : null}
+            <div className="mt-2 flex items-center gap-2">
+              {view.problem === null ? null : (
+                <p role="alert" className="min-w-0 flex-1 line-clamp-2 text-xs text-error">
+                  {view.problem}
+                </p>
+              )}
+              <div className="ml-auto flex shrink-0 items-center gap-2">
+                {decision.canNext ? (
+                  <button
+                    type="button"
+                    onClick={() => post({ type: "next" })}
+                    className="cursor-pointer text-xs font-medium text-white/70 transition-colors hover:text-white focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-inset focus-visible:outline-none"
+                  >
+                    <T>Next</T>
+                  </button>
+                ) : null}
+                {decision.canOpenThread ? (
+                  <button
+                    type="button"
+                    onClick={() => post({ type: "open-thread", key: decision.key })}
+                    className="shrink-0 cursor-pointer text-xs font-medium text-white/70 transition-colors hover:text-white focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-inset focus-visible:outline-none"
+                  >
+                    <T>Open thread</T>
+                  </button>
+                ) : null}
+              </div>
             </div>
           </div>
-        </div>
-      ) : (
-        <button
-          type="button"
-          onClick={() => post({ type: "expand" })}
-          aria-label={gt`Show decisions`}
-          className="flex cursor-pointer items-center gap-1.5 rounded-full bg-black px-3 py-1 text-xs font-medium text-white shadow-lg focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-inset focus-visible:outline-none"
-        >
-          <MessageCircleQuestionIcon aria-hidden className="size-3.5" />
-          <span aria-hidden>{view.count}</span>
-        </button>
-      )}
+        ) : (
+          <button
+            type="button"
+            onClick={() => post({ type: "expand" })}
+            aria-label={gt`Show decisions`}
+            className="flex cursor-pointer items-center gap-1.5 rounded-full bg-black px-3 py-1 text-xs font-medium text-white shadow-lg focus-visible:ring-2 focus-visible:ring-white/40 focus-visible:ring-inset focus-visible:outline-none"
+          >
+            <MessageCircleQuestionIcon aria-hidden className="size-3.5" />
+            <span aria-hidden>{view.count}</span>
+          </button>
+        )}
+      </div>
     </div>
   );
 }

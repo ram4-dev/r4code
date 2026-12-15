@@ -7,6 +7,7 @@ import type {
   DesktopPreviewRecordingInputEvent,
   DesktopPreviewTabState,
   DesktopSnapShotEvent,
+  NotchLayout,
 } from "@t3tools/contracts";
 import { exposeClerkBridge } from "@clerk/electron/preload";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
@@ -139,6 +140,20 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ipcRenderer.on(IpcChannels.NOTCH_LOCK_CHANGED_CHANNEL, wrappedListener);
     return () => {
       ipcRenderer.removeListener(IpcChannels.NOTCH_LOCK_CHANGED_CHANNEL, wrappedListener);
+    };
+  },
+  requestNotchAccessibility: () =>
+    ipcRenderer.invoke(IpcChannels.REQUEST_NOTCH_ACCESSIBILITY_CHANNEL, undefined),
+  onNotchAccessibilityChange: (listener: (layout: NotchLayout | null) => void) => {
+    const wrappedListener = (_event: Electron.IpcRendererEvent, layout: unknown) => {
+      if (layout === null || (typeof layout === "object" && layout !== null)) {
+        listener(layout as NotchLayout | null);
+      }
+    };
+
+    ipcRenderer.on(IpcChannels.NOTCH_ACCESSIBILITY_CHANGED_CHANNEL, wrappedListener);
+    return () => {
+      ipcRenderer.removeListener(IpcChannels.NOTCH_ACCESSIBILITY_CHANGED_CHANNEL, wrappedListener);
     };
   },
   onTrackpadScrollBegin: (listener) => {

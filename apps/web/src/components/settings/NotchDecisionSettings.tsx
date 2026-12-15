@@ -1,8 +1,14 @@
-import type { NotchDecisionSurface } from "@t3tools/contracts";
+import type {
+  NotchAccessibilityState,
+  NotchDecisionSurface,
+  NotchLayout,
+} from "@t3tools/contracts";
 import { useGT } from "gt-react";
+import { useEffect, useState } from "react";
 
 import { isElectron } from "../../env";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
+import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { SettingsRow } from "./settingsLayout";
@@ -22,6 +28,59 @@ export function NotchDecisionSettings() {
   }));
   // The notch is a macOS desktop surface; every other client shows the row turned off.
   const supported = isElectron && window.desktopBridge?.getClientPlatform() === "darwin";
+  const [accessibility, setAccessibility] = useState<NotchAccessibilityState>("unknown");
+  const [requestingAccess, setRequestingAccess] = useState(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads the desktop host's Accessibility permission, which the renderer cannot read itself
+  useEffect(() => {
+    if (!supported) return;
+    const bridge = window.desktopBridge;
+    if (!bridge) return;
+    let live = true;
+    const apply = (layout: NotchLayout | null) => {
+      if (live) setAccessibility(layout?.accessibility ?? "unknown");
+    };
+    const refresh = () => {
+      void bridge
+        .getNotchLayout()
+        .then(apply)
+        .catch(() => undefined);
+    };
+    refresh();
+    const stop = bridge.onNotchAccessibilityChange?.((layout) => {
+      if (layout === null) refresh();
+      else apply(layout);
+    });
+    window.addEventListener("focus", refresh);
+    return () => {
+      live = false;
+      stop?.();
+      window.removeEventListener("focus", refresh);
+    };
+  }, [supported]);
+
+  const requestAccessibility = async () => {
+    const bridge = window.desktopBridge;
+    if (!bridge || requestingAccess) return;
+    setRequestingAccess(true);
+    await bridge.requestNotchAccessibility?.().catch(() => undefined);
+    const layout = await bridge.getNotchLayout().catch(() => null);
+    setAccessibility(layout?.accessibility ?? "unknown");
+    setRequestingAccess(false);
+  };
+
+  const accessibilityLabels: Record<NotchAccessibilityState, string> = {
+    granted: gt`Granted`,
+    "not-granted": gt`Not granted`,
+    "not-requested": gt`Not requested`,
+    unknown: gt`Unavailable`,
+  };
+  const accessibilityDescriptions: Record<NotchAccessibilityState, string> = {
+    granted: gt`The notch can read menu bar items to stay clear of them.`,
+    "not-granted": gt`The notch works without it. Allow Accessibility to keep menu bar items clear.`,
+    "not-requested": gt`The notch works without it. Request access to keep menu bar items clear.`,
+    unknown: gt`The permission could not be read; the notch uses its conservative layout.`,
+  };
   const surfaceLabels: Record<NotchDecisionSurface, string> = {
     notch: gt`Notch panel`,
     notifications: gt`System notifications`,
@@ -120,6 +179,36 @@ export function NotchDecisionSettings() {
                   ))}
                 </SelectPopup>
               </Select>
+            }
+          />
+          <SettingsRow
+            {...setting("notch-accessibility")}
+            description={accessibilityDescriptions[accessibility]}
+            control={
+              <div className="flex flex-col items-end gap-2 sm:flex-row sm:items-center">
+                <span className="text-sm text-muted-foreground">
+                  {accessibilityLabels[accessibility]}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={accessibility === "granted" || requestingAccess}
+                  onClick={() => void requestAccessibility()}
+                >
+                  {gt`Request access`}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    void window.desktopBridge
+                      ?.openSystemSettings("accessibility")
+                      .catch(() => false);
+                  }}
+                >
+                  {gt`Open System Settings`}
+                </Button>
+              </div>
             }
           />
         </>

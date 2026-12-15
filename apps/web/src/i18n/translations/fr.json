@@ -17947,6 +17947,13 @@
       "c": "En savoir plus"
     }
   ],
+  "e781c5098776df95": "Granted",
+  "a7074e485249126d": "Non accordé",
+  "ec796c80943edb77": "Not requested",
+  "0cea071d5fda52e6": "The notch can read menu bar items to stay clear of them.",
+  "0cbe6cc2ff2737e7": "The notch works without it. Allow Accessibility to keep menu bar items clear.",
+  "bc3359de0670fc1b": "The notch works without it. Request access to keep menu bar items clear.",
+  "bd0f2c003f6d64ae": "The permission could not be read; the notch uses its conservative layout.",
   "dc6158cf9fe0382e": "Panneau de l'encoche",
   "a61dd7d9cea9c104": "Notifications système",
   "b4949a7024aeaef2": "Les deux",
@@ -17962,6 +17969,8 @@
   "e2a118676c9dd424": "Garde le panneau replié jusqu'à ce que vous l'ouvriez, et ne joue jamais de son.",
   "7410c38db7330eac": "Garder les décisions silencieuses",
   "04a8620022c6d2d4": "Masquer après",
+  "ec91454d1362a028": "Request access",
+  "3d5a5aa2b4771c21": "Open System Settings",
   "b98758fde5f1896b": "Alertes système quand un fil se termine, échoue ou attend une réponse ou une approbation. S’applique à cet appareil tant que T3 Code est ouvert.",
   "8f3543ce0f2efc8f": "Les notifications nécessitent un navigateur compatible via HTTPS, ou l’app de bureau. Le son seul reste disponible.",
   "ef17f1556922239b": "Les notifications ne sont pas disponibles dans ce navigateur. Le son seul reste disponible.",
@@ -19158,7 +19167,6 @@
     " et seront retirées. Les secrets eux-mêmes ne sont pas touchés."
   ],
   "1c683ad0ce1116f0": "Autorisé",
-  "a7074e485249126d": "Non accordé",
   "32659cddbd37d220": "Ces autorisations s’appliquent à votre route active. D’autres routes peuvent avoir des autorisations différentes.",
   "26fa470bd81ee396": "Ces autorisations s’appliquent à la connexion actuelle de ce client.",
   "1782dacf498be3dc": "Conventions du dépôt",
@@ -21402,6 +21410,7 @@
   "9ef71689ed3e29bf": "encoche notification surface",
   "a7415fb1cc62b8db": "encoche silence silencieux replié",
   "d9565a9fe995efd3": "encoche expiration délai minutes",
+  "8f2ead2058853c08": "notch accessibility permission menu bar system settings",
   "e53926e46882fb86": "notification toast popup fin saisie approbation échec",
   "5ac8ffe5a0115823": "langue traduction locale english anglais deutsch allemand español espagnol français french português portugais brasil brésilien chinois 中文 japonais 日本語 coréen 한국어 russe русский suédois swedish svenska sprache idioma langue 语言 言語 언어 язык",
   "c07429ef849c64c3": "horodatage horloge locale système navigateur os 12 heures 24 heures",

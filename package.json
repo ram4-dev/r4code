@@ -46,6 +46,7 @@
     "scenarios": "vp run --filter @t3tools/scripts scenarios",
     "scenarios:prove": "node scripts/prove-scenario.ts",
     "test": "vp run -r test",
+    "test:e2e": "vp run --filter @t3tools/scripts test:e2e",
     "test:cached": "node scripts/test-cached.ts",
     "test:resource-monitor": "cargo test --locked --manifest-path native/resource-monitor/Cargo.toml",
     "fmt": "vp fmt",

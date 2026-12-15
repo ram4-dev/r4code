@@ -65,6 +65,7 @@ Restart `vp run dev --share` and open its printed pairing URL once per browser p
 - `vp run check:changed` — CI's fast checks for your branch (format, lint, knip, i18n catalogs, affected typechecks, nearby tests, and React Compiler coverage).
 - Focused iteration: `vp test run <files>`, `vp lint <files>`, `vp run --filter <pkg> typecheck`, `vp run knip:check`, `vp run lint:mobile`.
 - `apps/web` uses real Chromium (`*.browser.test.{ts,tsx}`) for DOM/React tests (no jsdom) and Node for `*.test.ts`.
+- Playwright E2E: build once with `vp run --filter t3 build`, then `vp run test:e2e` (Chromium shell install and harness details in [07_e2e.md](./07_e2e.md)). Every feature or user-visible change ships with its e2e test; docs, CI and spec-only changes are exempt.
 - Typechecking uses `effect-tsgo tsrs --noEmit` (`@effect/tsgo`), not `typescript` (except `apps/marketing` for Astro). On Windows, open the workspace through WSL for VS Code's `.vscode/tsdk/tsgo`.
 
 ## Desktop artifacts

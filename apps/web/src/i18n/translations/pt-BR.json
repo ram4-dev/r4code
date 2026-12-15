@@ -7906,7 +7906,7 @@
   "2a75a0477e58f02c": ["Projetos: ", ["projects"]],
   "985e9f1dac7c604e": "Pesquisar projetos",
   "c5411f9b4e5753a8": "Pesquisar projetos...",
-  "b25ea84392ab01e9": ["Open board for ", ["project"]],
+  "b25ea84392ab01e9": ["Abrir o quadro de ", ["project"]],
   "a39800db88f2d5c6": ["Configurações do projeto ", ["project"]],
   "67869bdb794465ef": "Resultados da pesquisa de threads",
   "234faf7d865dd9e7": "Não foi possível pesquisar nas mensagens das threads",
@@ -9410,16 +9410,16 @@
   "b6363a52eb8619d8": "Bots",
   "15803be23a4fc975": "Novo bot",
   "fbefc672b876c04b": [
-    "Couldn't load the bots: ",
+    "Não foi possível carregar os bots: ",
     {
       "i": 1,
       "v": "v"
     }
   ],
   "9bbecec926c3b695": "Tentar novamente",
-  "eb102c433172592c": "Loading the bots…",
-  "59edbc0b867fd4be": "No bots yet. Choose New bot to create one with a name, instructions and a harness. Then mention it on the board with @name and it runs for you.",
-  "f30b05316d247bbf": "No bots yet. The project's owner creates bots here with New bot. Once one exists, mention it on the board with @name and it runs for you.",
+  "eb102c433172592c": "Carregando os bots…",
+  "59edbc0b867fd4be": "Ainda não há bots. Escolha Novo bot para criar um com nome, instruções e um harness. Depois, mencione o bot no quadro com @name e ele será executado para você.",
+  "f30b05316d247bbf": "Ainda não há bots. O proprietário do projeto cria bots aqui com Novo bot. Quando um existir, mencione o bot no quadro com @name e ele será executado para você.",
   "f5b66c481aa3e4df": "Editar",
   "6848686ec40ee487": "Pausar",
   "3d9761e81798fcd8": "Retomar",

@@ -8678,7 +8678,7 @@
   "2a75a0477e58f02c": ["Projekty: ", ["projects"]],
   "985e9f1dac7c604e": "Szukaj projektów",
   "c5411f9b4e5753a8": "Szukaj projektów...",
-  "b25ea84392ab01e9": ["Open board for ", ["project"]],
+  "b25ea84392ab01e9": ["Otwórz tablicę dla ", ["project"]],
   "a39800db88f2d5c6": ["Ustawienia projektu dla ", ["project"]],
   "67869bdb794465ef": "Wyniki wyszukiwania wątków",
   "234faf7d865dd9e7": "Nie udało się przeszukać wiadomości wątków",
@@ -10327,16 +10327,16 @@
   "b6363a52eb8619d8": "Boty",
   "15803be23a4fc975": "Nowy bot",
   "fbefc672b876c04b": [
-    "Couldn't load the bots: ",
+    "Nie udało się wczytać botów: ",
     {
       "i": 1,
       "v": "v"
     }
   ],
   "9bbecec926c3b695": "Ponów",
-  "eb102c433172592c": "Loading the bots…",
-  "59edbc0b867fd4be": "No bots yet. Choose New bot to create one with a name, instructions and a harness. Then mention it on the board with @name and it runs for you.",
-  "f30b05316d247bbf": "No bots yet. The project's owner creates bots here with New bot. Once one exists, mention it on the board with @name and it runs for you.",
+  "eb102c433172592c": "Wczytywanie botów…",
+  "59edbc0b867fd4be": "Nie ma jeszcze botów. Wybierz Nowy bot, aby utworzyć bota z nazwą, instrukcjami i harnessem. Następnie wspomnij bota na tablicy z @name, a będzie działał dla ciebie.",
+  "f30b05316d247bbf": "Nie ma jeszcze botów. Właściciel projektu tworzy tutaj boty, wybierając Nowy bot. Gdy jeden już istnieje, wspomnij bota na tablicy z @name, a będzie działał dla ciebie.",
   "f5b66c481aa3e4df": "Edytuj",
   "6848686ec40ee487": "Wstrzymaj",
   "3d9761e81798fcd8": "Wznów",

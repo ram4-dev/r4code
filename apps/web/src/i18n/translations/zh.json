@@ -7241,7 +7241,7 @@
   "2a75a0477e58f02c": ["项目：", ["projects"]],
   "985e9f1dac7c604e": "搜索项目",
   "c5411f9b4e5753a8": "搜索项目…",
-  "b25ea84392ab01e9": ["Open board for ", ["project"]],
+  "b25ea84392ab01e9": ["打开看板： ", ["project"]],
   "a39800db88f2d5c6": [["project"], " 的项目设置"],
   "67869bdb794465ef": "会话搜索结果",
   "234faf7d865dd9e7": "无法搜索会话消息",
@@ -8571,16 +8571,16 @@
   "b6363a52eb8619d8": "机器人",
   "15803be23a4fc975": "新建机器人",
   "fbefc672b876c04b": [
-    "Couldn't load the bots: ",
+    "无法加载机器人： ",
     {
       "i": 1,
       "v": "v"
     }
   ],
   "9bbecec926c3b695": "重试",
-  "eb102c433172592c": "Loading the bots…",
-  "59edbc0b867fd4be": "No bots yet. Choose New bot to create one with a name, instructions and a harness. Then mention it on the board with @name and it runs for you.",
-  "f30b05316d247bbf": "No bots yet. The project's owner creates bots here with New bot. Once one exists, mention it on the board with @name and it runs for you.",
+  "eb102c433172592c": "正在加载机器人…",
+  "59edbc0b867fd4be": "还没有机器人。选择“新建机器人”，创建一个包含名称、指令和运行环境的机器人。然后在看板上用 @name 提及它，它就会为你运行。",
+  "f30b05316d247bbf": "还没有机器人。项目所有者在这里通过“新建机器人”创建机器人。一旦有机器人，在看板上用 @name 提及它，它就会为你运行。",
   "f5b66c481aa3e4df": "编辑",
   "6848686ec40ee487": "暂停",
   "3d9761e81798fcd8": "继续",

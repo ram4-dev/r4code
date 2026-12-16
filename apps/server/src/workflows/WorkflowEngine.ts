@@ -1282,6 +1282,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     memberId: string | undefined,
     reason: string,
   ) {
+    const stored = yield* store.mailSender(signalId);
+    if (stored === undefined || stored.requestedByMemberId !== memberId) return;
     yield* Effect.logWarning("Discarded a buffered workflow signal whose sender cannot act", {
       signalId,
       runId,

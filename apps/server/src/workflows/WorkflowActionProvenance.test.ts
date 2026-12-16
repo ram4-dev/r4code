@@ -19,7 +19,7 @@ import { WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import * as Workflows from "./Workflows.ts";
-import { step, wait, waitAs, workflow, type WorkflowDefinition } from "./workflow.ts";
+import { step, wait, waitAs, within, workflow, type WorkflowDefinition } from "./workflow.ts";
 
 const status = (wanted: WorkflowStore.WorkflowRunStatus) => (run: WorkflowStore.WorkflowRun) =>
   run.status === wanted;
@@ -208,6 +208,13 @@ const rowOf = (runId: string) =>
       }>`SELECT requested_by_member_id, owner_sealed, resumed_by_member_id
       FROM workflow_runs WHERE run_id = ${runId}`,
   ).pipe(Effect.map((rows) => rows[0]!));
+
+const mailRows = Effect.flatMap(
+  SqlClient.SqlClient,
+  (sql) =>
+    sql<{ signal_id: string; value_json: string; sender_json: string | null }>`
+    SELECT signal_id, value_json, sender_json FROM workflow_mail ORDER BY rowid`,
+);
 
 const legacied = (runId: string) =>
   Effect.flatMap(
@@ -707,6 +714,11 @@ it.effect("a member cannot reuse a buffered owner signal id to wake a destinatio
           .pipe(Effect.flip);
         assert.equal(refused._tag, "WorkflowInputError");
         assert.equal((yield* workflows.get(run.runId)).run.status, "waiting");
+        const kept = yield* mailRows;
+        assert.equal(kept.length, 1);
+        assert.equal(kept[0]!.signal_id, "dup");
+        assert.equal(kept[0]!.value_json, "123");
+        assert.notInclude(kept[0]!.sender_json ?? "", "member:bea");
         assert.equal(
           yield* workflows.signal(address, "owner-value", {
             id: "dup",
@@ -756,6 +768,208 @@ it.effect("a resume on a run that does not resume leaves the last resumer alone"
         assert.equal((yield* rowOf(paused.runId)).resumed_by_member_id, "member:bea");
         yield* workflows.resume(paused.runId, { caller: { kind: "owner" } });
         assert.equal((yield* rowOf(paused.runId)).resumed_by_member_id, "member:bea");
+      }),
+    );
+  }),
+);
+
+it.effect(
+  "a mailPut race keeps the first sender's buffered signal and refuses the other sender",
+  () =>
+    Effect.gen(function* () {
+      const grants = makeGrants({ "member:bea": [["p2", "editor"]] });
+      const ownerSender = { answeredAt: "2026-01-01T00:00:00.000Z" };
+      const address = { workflow: "channelGate", channel: "shared" };
+      const store = makeStore((inner) => ({
+        mailPut: (mail) =>
+          mail.signalId === "race" && mail.sender.requestedByMemberId === "member:bea"
+            ? inner
+                .mailPut({
+                  ...mail,
+                  valueJson: JSON.stringify("owner-early"),
+                  sender: ownerSender,
+                })
+                .pipe(Effect.andThen(inner.mailPut(mail)))
+            : inner.mailPut(mail),
+      }));
+      yield* runWorkflows(
+        [channelGate],
+        grants,
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const refused = yield* workflows
+            .signal(address, "bea-value", {
+              id: "race",
+              caller: { kind: "member", memberId: "member:bea" },
+            })
+            .pipe(Effect.flip);
+          assert.equal(refused._tag, "WorkflowInputError");
+          const mail = yield* mailRows;
+          assert.equal(mail.length, 1);
+          assert.equal(mail[0]!.value_json, JSON.stringify("owner-early"));
+          assert.notInclude(mail[0]!.sender_json ?? "", "member:bea");
+          const run = yield* workflows.start(
+            "channelGate",
+            {},
+            { idempotencyKey: "mail-put-race", subject: subjectOn("p1") },
+          );
+          const done = yield* workflows.waitFor(run.runId, status("completed"));
+          assert.equal(done.result, "owner-early");
+        }),
+        { store },
+      );
+    }),
+);
+
+it.effect("a refused member signal keeps another sender's mail that arrived during the check", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({ "member:bea": [["p2", "editor"]] });
+    const ownerSender = { answeredAt: "2026-01-01T00:00:00.000Z" };
+    const address = { workflow: "channelGate", channel: "shared" };
+    let armed = false;
+    const store = makeStore((inner) => ({
+      mailSender: (signalId) =>
+        inner.mailSender(signalId).pipe(
+          Effect.tap(() =>
+            armed && signalId === "race2"
+              ? Effect.suspend(() => {
+                  armed = false;
+                  return inner.mailPut({
+                    signalId,
+                    address,
+                    valueJson: "123",
+                    expiresAt: "9999-12-31T23:59:59.999Z",
+                    sender: ownerSender,
+                  });
+                })
+              : Effect.void,
+          ),
+        ),
+    }));
+    yield* runWorkflows(
+      [channelGate],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const run = yield* workflows.start(
+          "channelGate",
+          {},
+          { idempotencyKey: "race-before-loop", subject: subjectOn("p1") },
+        );
+        yield* workflows.waitFor(
+          run.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        armed = true;
+        const refused = yield* workflows
+          .signal(address, "bea-value", {
+            id: "race2",
+            caller: { kind: "member", memberId: "member:bea" },
+          })
+          .pipe(Effect.flip);
+        assert.equal(refused._tag, "WorkflowInputError");
+        assert.equal((yield* workflows.get(run.runId)).run.status, "waiting");
+        const mail = yield* mailRows;
+        assert.equal(mail.length, 1);
+        assert.equal(mail[0]!.value_json, "123");
+        assert.notInclude(mail[0]!.sender_json ?? "", "member:bea");
+      }),
+      { store },
+    );
+  }),
+);
+
+it.effect("a member with access to the destination cannot reuse an owner signal id", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+    const address = { workflow: "channelGate", channel: "shared" };
+    yield* runWorkflows(
+      [channelGate],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        assert.equal(
+          yield* workflows.signal(address, 123, { id: "dup", caller: { kind: "owner" } }),
+          "buffered",
+        );
+        const run = yield* workflows.start(
+          "channelGate",
+          {},
+          { idempotencyKey: "dup-access", subject: subjectOn("p1") },
+        );
+        yield* workflows.waitFor(
+          run.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        const refused = yield* workflows
+          .signal(address, "bea-value", {
+            id: "dup",
+            caller: { kind: "member", memberId: "member:bea" },
+          })
+          .pipe(Effect.flip);
+        assert.equal(refused._tag, "WorkflowInputError");
+        assert.equal((yield* workflows.get(run.runId)).run.status, "waiting");
+        const kept = yield* mailRows;
+        assert.equal(kept.length, 1);
+        assert.equal(kept[0]!.value_json, "123");
+        assert.notInclude(kept[0]!.sender_json ?? "", "member:bea");
+        assert.equal(
+          yield* workflows.signal(address, "bea-own", {
+            id: "bea-own",
+            caller: { kind: "member", memberId: "member:bea" },
+          }),
+          "delivered",
+        );
+        const done = yield* workflows.waitFor(run.runId, status("completed"));
+        assert.equal(done.result, "bea-own");
+      }),
+    );
+  }),
+);
+
+it.effect("a member resume that queues for its place records the resumer", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+    let failures = 1;
+    const definition = workflow(
+      "pooledFlaky",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        within(
+          "resume-pool",
+          { limit: 1 },
+          Effect.gen(function* () {
+            yield* step(
+              "try",
+              { returns: Schema.Void },
+              Effect.suspend(() => {
+                if (failures > 0) {
+                  failures--;
+                  return Effect.fail("boom");
+                }
+                return Effect.void;
+              }),
+            );
+            const value = yield* wait("go", { returns: Schema.String });
+            return Option.getOrElse(value, () => "none");
+          }),
+        ),
+    );
+    yield* runWorkflows(
+      [definition],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const run = yield* workflows.start("pooledFlaky", {}, { idempotencyKey: "pooled-resume" });
+        yield* workflows.waitFor(run.runId, status("paused"));
+        yield* workflows.resume(run.runId, {
+          caller: { kind: "member", memberId: "member:bea" },
+        });
+        assert.equal((yield* rowOf(run.runId)).resumed_by_member_id, "member:bea");
+        yield* workflows.waitFor(
+          run.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
       }),
     );
   }),

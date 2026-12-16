@@ -208,9 +208,9 @@
     },
     "operation.server::deliver_board_post": {
       "signatures": {
-        "apps::server::src::board::ProjectBoard::make": {
+        "apps::server::src::board::ProjectBoard::deliverBoardPost": {
           "file": "apps/server/src/board/ProjectBoard.ts",
-          "signature_hash": "321108301a38f7549666dd4d7d9046fba225f7fe0c401a375f8ee4afd4eab8fe"
+          "signature_hash": "4d4b71f45d21f2bf12c7adf2bb093dad972a23c698396789904a906f152729f3"
         }
       }
     },

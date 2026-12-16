@@ -39,7 +39,7 @@ const makeGrants = (
   );
   const service = ProjectMemberGrants.ProjectMemberGrants.of({
     member: (memberId) => Effect.sync(() => Option.fromNullishOr(state.get(memberId))),
-    members: () => Effect.sync(() => state),
+    members: () => Effect.succeed(state),
     isSharedProject: (projectId) =>
       Effect.sync(() => [...state.values()].some((entry) => entry.roles.has(projectId))),
     awaitChange: () => Effect.never,
@@ -69,6 +69,12 @@ const makeStore = (
         wrapped === undefined ? inner : { ...inner, ...wrapped },
       );
     }),
+  );
+
+const awaitDiscard = (deleted: Deferred.Deferred<string>) =>
+  Deferred.await(deleted).pipe(
+    Effect.timeoutOption("5 seconds"),
+    Effect.map(Option.getOrUndefined),
   );
 
 const runWorkflows = <A, E>(
@@ -344,7 +350,7 @@ it.effect(
             })
             .pipe(Effect.flip);
           assert.equal(refused._tag, "WorkflowInputError");
-          assert.equal(yield* Deferred.await(deleted), "late-signal");
+          assert.equal(yield* awaitDiscard(deleted), "late-signal");
           assert.equal((yield* workflows.get(run.runId)).run.status, "waiting");
           assert.isTrue(
             logs.some((entry) => entry.includes("late-signal") && entry.includes("revoked")),
@@ -427,7 +433,7 @@ it.effect("a buffered signal revalidated when the wait opens is discarded withou
         );
         yield* grants.remove("member:bea");
         yield* Deferred.succeed(release, undefined);
-        assert.equal(yield* Deferred.await(deleted), "early-signal");
+        assert.equal(yield* awaitDiscard(deleted), "early-signal");
         assert.equal((yield* workflows.get(run.runId)).run.status, "waiting");
         assert.isTrue(
           logs.some((entry) => entry.includes("early-signal") && entry.includes("revoked")),
@@ -517,7 +523,7 @@ it.effect("channel signals and buffered delivery check the destination run's pro
           "buffered",
         );
         yield* Deferred.succeed(release, undefined);
-        assert.equal(yield* Deferred.await(deleted), "channel-buffered");
+        assert.equal(yield* awaitDiscard(deleted), "channel-buffered");
         assert.equal((yield* workflows.get(run.runId)).run.status, "waiting");
         assert.isTrue(
           logs.some(

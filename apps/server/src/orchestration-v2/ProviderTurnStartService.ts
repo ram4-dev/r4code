@@ -2646,6 +2646,17 @@ export const layer: Layer.Layer<
         });
         return true;
       });
+      // A start refused after the run settled cannot reach the provider; fail it so
+      // RunExecutionService interrupts the provider event fiber it already started.
+      const abandonTurnStart = () =>
+        Effect.fail(
+          new ProviderAdapter.ProviderAdapterTurnStartError({
+            driver: session.driver,
+            threadId: projection.thread.id,
+            providerThreadId: providerThread.id,
+            runId: run.id,
+          }),
+        );
       // Delegated (app_owned) children run their own runs; routing them here ingests their items twice.
       const routableSubagents = projection.subagents.filter(
         (subagent) =>
@@ -2688,7 +2699,7 @@ export const layer: Layer.Layer<
           const retryHandoffIds = new Set(retryHandoff.handoffs.map((handoff) => handoff.id));
           const deliveredHandoffs = [...effectiveHandoffs, ...retryHandoff.handoffs];
           // Before any history goes out: an injecting provider receives it ahead of the prompt.
-          if (yield* refusedMember()) return;
+          if (yield* refusedMember()) return yield* abandonTurnStart();
           const delivery = yield* deliverContextHandoffs({
             handoffs: deliveredHandoffs,
             deferInline: compact || slashCommand,
@@ -2707,7 +2718,8 @@ export const layer: Layer.Layer<
                 }),
             persist: persistHandoff,
           });
-          if (!(yield* isCurrentAttemptInStatus("running")) || (yield* refusedMember())) return;
+          if (!(yield* isCurrentAttemptInStatus("running")) || (yield* refusedMember()))
+            return yield* abandonTurnStart();
           const start = compact ? session.compactThread! : session.startTurn;
           // Like history, the side chat context waits for a turn that sends a prompt.
           const sideChatContext =
@@ -2956,7 +2968,7 @@ export const layer: Layer.Layer<
                   cause,
                 }),
             ),
-            Effect.flatMap((refused) => (refused ? Effect.void : startTurn(input))),
+            Effect.flatMap((refused) => (refused ? abandonTurnStart() : startTurn(input))),
           );
       const deliverySession = carriesPendingContext
         ? makeDeliverySession(session, startWithHandoffs)

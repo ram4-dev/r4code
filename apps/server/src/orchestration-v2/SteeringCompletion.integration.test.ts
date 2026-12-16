@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, it, vi } from "@effect/vitest";
 import * as TestClock from "effect/testing/TestClock";
 import {
   ChatAttachmentId,
@@ -58,6 +58,8 @@ import {
   ProjectBotRegistry,
 } from "../bots/ProjectBotRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
@@ -539,6 +541,7 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
   ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error> = () => Effect.void,
   extraAdapters: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]> = [],
   needsOwnTurn?: ProviderAdapter.ProviderAdapterV2["Service"]["needsOwnTurn"],
+  providerSessionIdleTimeoutMs?: number,
 ) {
   const driver = ProviderDriverKind.make(nativeGoals === undefined ? "codex" : "opencode");
   const cwd = yield* checkpointWorkspace(name);
@@ -697,7 +700,10 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
   const layer = ProviderReplayHarness.layerWithRegistry(
     { name },
     ProviderAdapterRegistry.layerFromAdapters([adapter, ...extraAdapters]),
-    { runEffectWorker: false },
+    {
+      runEffectWorker: false,
+      ...(providerSessionIdleTimeoutMs === undefined ? {} : { providerSessionIdleTimeoutMs }),
+    },
   );
   const startFirstTurn = Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -2652,6 +2658,95 @@ const settleLatestTurn = Effect.fn(function* (
     ],
   });
 });
+
+it.effect(
+  "ends the provider event fiber and MCP refresh when a member is refused during prompt construction",
+  () =>
+    Effect.gen(function* () {
+      const name = "member-refused-start-fiber";
+      const { events, started, layer } = yield* nextTurnSelectionHarness(
+        name,
+        false,
+        true,
+        Effect.void,
+        true,
+        undefined,
+        undefined,
+        [],
+        undefined,
+        4 * 60 * 60 * 1000,
+      );
+      const grants = revocableEditor(ProjectId.make(`project:${name}`));
+      let touches = 0;
+      const touch = vi.spyOn(McpSessionRegistry, "touchActiveMcpThread").mockImplementation(() =>
+        Effect.sync(() => {
+          touches += 1;
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const activity = yield* PreviewAgentActivity.PreviewAgentActivity;
+        const threadId = yield* startTurn(name, "Ana's unsent words", "ana");
+        const beforeResume = yield* orchestrator.getThreadProjection(threadId);
+        const run = beforeResume.runs[0]!;
+        const turn = beforeResume.providerTurns[0]!;
+        const settled = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.id === run.id &&
+              event.payload.status === "interrupted",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        const now = yield* DateTime.now;
+        yield* Queue.offer(events, {
+          type: "provider_turn.updated",
+          driver,
+          providerTurn: { ...turn, status: "interrupted", completedAt: now, promptDropped: true },
+        });
+        yield* Queue.offer(events, {
+          type: "turn.terminal",
+          driver,
+          providerThreadId: turn.providerThreadId,
+          providerTurnId: turn.id,
+          runOrdinal: run.ordinal,
+          status: "interrupted",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        yield* Fiber.join(settled);
+
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("resume"),
+          threadId,
+          messageId: MessageId.make("message:resume"),
+          text: "Continue",
+          attachments: [],
+          modelSelection: runSelection,
+          dispatchMode: { type: "start_immediately" },
+          manualContinuationOfRunId: run.id,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* grants.revokeAfterNextRead;
+        yield* worker.drain();
+
+        assert.lengthOf(started, 1);
+        assert.isFalse(yield* activity.active(threadId));
+        assert.equal(touches, 2);
+        yield* TestClock.adjust("1 hour");
+        assert.equal(touches, 2);
+      }).pipe(
+        Effect.provide(layer.pipe(Layer.provide(grants.layer))),
+        Effect.ensuring(Effect.sync(() => touch.mockRestore())),
+      );
+    }),
+);
 
 it.effect("renders a carried side chat digest without a removed member's unsent words", () =>
   Effect.gen(function* () {

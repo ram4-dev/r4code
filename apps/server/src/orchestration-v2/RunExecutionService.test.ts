@@ -1381,6 +1381,111 @@ it.effect.each(["failure", "interruption", "stale-attempt", "start-guard"] as co
     }),
 );
 
+it.effect("interrupts the provider event fiber when startup is interrupted before startTurn", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:run-execution-abandoned-startup");
+    const runId = RunId.make("run:run-execution-abandoned-startup");
+    const attemptId = RunAttemptId.make("attempt:run-execution-abandoned-startup");
+    const providerInstanceId = ProviderInstanceId.make("codex");
+    const providerThreadId = ProviderThreadId.make(
+      "provider-thread:run-execution-abandoned-startup",
+    );
+    const rootNodeId = NodeId.make("node:run-execution-abandoned-startup");
+    const contextReadStarted = yield* Deferred.make<void>();
+    const ingestionEnded = yield* Deferred.make<void>();
+    const providerStarts = yield* Ref.make(0);
+    const layerTest = RunExecutionService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(McpAppModelContext.McpAppModelContext)({
+            forThread: () =>
+              Deferred.succeed(contextReadStarted, undefined).pipe(
+                Effect.andThen(Effect.never),
+                Effect.as([]),
+              ),
+          }),
+          PreviewAgentActivity.layer,
+          Layer.mock(CheckpointService.CheckpointServiceV2)({ captureBaseline: () => Effect.void }),
+          layerTurnItemPositionsTest,
+          Layer.mock(EventSink.EventSinkV2)({
+            consumeProviderEvents: () =>
+              Effect.never.pipe(Effect.ensuring(Deferred.succeed(ingestionEnded, undefined))),
+          }),
+          IdAllocator.layer,
+          ThreadCommandExecutor.layer,
+          Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({
+            ingestNormalized: () => Effect.succeed([]),
+          }),
+          ServerSettings.layerTest(),
+          Layer.succeed(RunFinalizationService.RunFinalizationObserver, {
+            refresh: () => Effect.void,
+            refreshRepositories: () => Effect.void,
+            refreshAfterTurn: () => Effect.void,
+          }),
+        ),
+      ),
+    );
+
+    yield* Effect.gen(function* () {
+      const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
+      const started = yield* runExecution
+        .startRootRun({
+          commandId: CommandId.make("command:run-execution-abandoned-startup"),
+          appThread: rootAppThread(threadId),
+          providerSessionId: ProviderSessionId.make("session:run-execution-abandoned-startup"),
+          session: {
+            events: Stream.never,
+            startTurn: () => Ref.update(providerStarts, (count) => count + 1),
+          } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+          run: {
+            id: runId,
+            threadId,
+            ordinal: 1,
+            providerInstanceId,
+          } as OrchestrationV2Run,
+          rootNode: { id: rootNodeId } as OrchestrationV2ExecutionNode,
+          checkpointScope: {
+            id: CheckpointScopeId.make("checkpoint-scope:run-execution-abandoned-startup"),
+          } as OrchestrationV2CheckpointScope,
+          providerThread: {
+            id: providerThreadId,
+            driver,
+          } as OrchestrationV2ProviderThread,
+          attempt: {
+            id: attemptId,
+            providerTurnId: null,
+          } as OrchestrationV2RunAttempt,
+          attemptId,
+          providerTurnOrdinal: 1,
+          message: {
+            messageId: MessageId.make("message:run-execution-abandoned-startup"),
+            text: "Abandon startup.",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+          modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
+          runtimePolicy: {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            cwd: process.cwd(),
+            approvalPolicy: "never",
+            sandboxPolicy: {
+              type: "readOnly",
+              access: { type: "fullAccess" },
+              networkAccess: false,
+            },
+          },
+        })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(contextReadStarted);
+      yield* Fiber.interrupt(started);
+      assert.isTrue(yield* Deferred.isDone(ingestionEnded));
+      assert.equal(yield* Ref.get(providerStarts), 0);
+    }).pipe(Effect.provide(layerTest));
+  }),
+);
+
 it.effect("ingests new member threads of an owned child after the root turn terminalizes", () =>
   Effect.gen(function* () {
     const threadId = ThreadId.make("thread:run-execution-late-child");

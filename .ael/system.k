@@ -68,6 +68,7 @@ ael.Component("desktop") {
 ael.Component("mobile") {
     title = "Mobile app"
     statement = "React Native client for iOS and Android that connects to any T3 Code server to drive work remotely."
+    description = "Imports and runtime bundling of mobile_nitro are forbidden; the build-time and native inputs enumerated in shared_mobile_build_inputs are the only accepted exceptions."
     uses = [
         ael.Use(ref.component("contracts")) { purpose = "types its own protocol messages" }
         ael.Use(ref.component("client_runtime")) { purpose = "connection, state, and protocol glue shared with the other surfaces" }
@@ -79,13 +80,14 @@ ael.Component("mobile") {
         ael.Forbid(ref.component("server")) { per = [ref.decision("client_logic_in_client_runtime")], reason = "The mobile app is a client over the t3 protocol; shared behaviour belongs in packages/client-runtime." }
         ael.Forbid(ref.component("web")) { reason = "Surfaces share code through packages/client-runtime, never by importing another surface." }
         ael.Forbid(ref.component("desktop")) { reason = "Surfaces share code through packages/client-runtime, never by importing another surface." }
-        ael.Forbid(ref.component("mobile_nitro")) { reason = "Surfaces share code through packages/client-runtime, never by importing another surface." }
+        ael.Forbid(ref.component("mobile_nitro")) { reason = "Surfaces share code through packages/client-runtime, never by importing or bundling another surface; only the enumerated build and native inputs in shared_mobile_build_inputs are accepted." }
     ]
 }
 
 ael.Component("mobile_nitro") {
     title = "Mobile app (Nitro)"
     statement = "Second React Native mobile client built on the Nitro UI stack, kept behaviour-compatible with the main mobile app."
+    description = "Imports and runtime bundling of mobile are forbidden; the build-time and native inputs enumerated in shared_mobile_build_inputs are the only accepted exceptions."
     uses = [
         ael.Use(ref.component("contracts")) { purpose = "types its own protocol messages" }
         ael.Use(ref.component("client_runtime")) { purpose = "connection, state, and protocol glue shared with the other surfaces" }
@@ -96,7 +98,7 @@ ael.Component("mobile_nitro") {
         ael.Forbid(ref.component("server")) { per = [ref.decision("client_logic_in_client_runtime")], reason = "The mobile app is a client over the t3 protocol; shared behaviour belongs in packages/client-runtime." }
         ael.Forbid(ref.component("web")) { reason = "Surfaces share code through packages/client-runtime, never by importing another surface." }
         ael.Forbid(ref.component("desktop")) { reason = "Surfaces share code through packages/client-runtime, never by importing another surface." }
-        ael.Forbid(ref.component("mobile")) { reason = "Surfaces share code through packages/client-runtime, never by importing another surface." }
+        ael.Forbid(ref.component("mobile")) { reason = "Surfaces share code through packages/client-runtime, never by importing or bundling another surface; only the enumerated build and native inputs in shared_mobile_build_inputs are accepted." }
     ]
 }
 
@@ -271,6 +273,18 @@ ael.Decision("client_logic_in_client_runtime") {
         per_surface_implementations = "A copy per surface silently diverges: the surface that was not touched keeps the old behaviour and the bug is only found by a user."
     }
     governs = [ref.component("client_runtime"), ref.component("web"), ref.component("desktop"), ref.component("mobile"), ref.component("mobile_nitro")]
+}
+
+ael.Decision("shared_mobile_build_inputs") {
+    title = "Shared mobile build, generator, and native inputs are enumerated exceptions"
+    statement = "The mutual mobile forbids cover imports and runtime bundling of code and assets; the only cross-surface inputs accepted are the enumerated build-time generators, tooling config, and shared native sources until a follow-up issue moves them to a shared location."
+    description = "Accepted inputs from apps/mobile and apps/web: `apps/mobile/deps/react-native-enriched-markdown-1.2.0-t3.20-f770272a.tgz`, `apps/mobile/assets/link-icons/**`, and `apps/mobile/assets/file-icons/**`, unpacked or copied by `apps/mobile-nitro/Modules/T3Markdown/scripts/vendor.sh` for the native markdown renderer (reason: native iOS/Android build data; rejected alternative: duplicate the tarball and icon sets inside mobile_nitro, which would drift); `apps/mobile/modules/t3-highlights/**`, `apps/mobile/modules/t3-terminal/**`, and `apps/mobile/modules/t3-preview-tunnel/ios/T3SocksListener.swift`, linked through symlinks under `apps/mobile-nitro/Modules/` or configured in `apps/mobile-nitro/android/app/build.gradle.kts` and `apps/mobile-nitro/Modules/T3Terminal/android/nitro-ui.cmake` (reason: native C, Swift, and jniLibs compiled or linked into the app; rejected alternative: copy and fork the native code and binaries); `apps/mobile-nitro/scripts/app-icons.ts` reads `apps/mobile/scripts/sync-pierre-file-icons.mjs`, `apps/mobile/src/components/ui/AppSymbol.android.tsx`, `apps/web/src/pierre-icons.ts`, and resolves icon packages from `apps/mobile/node_modules` (reason: build-time SVG generation for Nitro's no-runtime-SVG icon set; rejected alternative: duplicate or port the icon sources and runtime SVG into mobile_nitro, which would drift); and `scripts/gt.config.json` scans both mobile apps' source with cwd `apps/mobile` to generate the shared i18n catalogs (reason: build-time GT tooling, and the GT CLI detects `gt-react-native` from the working directory's package.json; rejected alternative: per-app configs duplicating catalog keys or running GT from `packages/client-runtime`, which detects `gt-i18n` and drops JSX keys). Browser preview/device stream sources and the antigravity bitmap live in `packages/client-runtime`; no other cross-surface consumption is accepted."
+    rationale = "A static forbid only sees TypeScript imports, so scripts, bundlers, config globs, and native symlinks can keep mobile_nitro dependent on apps/mobile while the spec claims the surfaces are independent. Moving runtime code and light assets to packages/client-runtime fixes those paths now; the remaining native and build-time inputs are expensive or unsafe to move in this change, so they are listed explicitly with a follow-up instead of being hidden behind an overbroad forbid."
+    rejected_alternatives = {
+        ignore_indirect_dependencies = "A static forbid that ignores scripts, bundlers, configs, and native symlinks lets mobile_nitro keep consuming apps/mobile while the spec claims the surfaces are independent."
+        duplicate_native_and_generator_inputs = "Copying every tarball, C/Swift source, jniLibs slice, and icon source into mobile_nitro would fork native code, binaries, and icon sources that the two apps must keep identical."
+    }
+    governs = [ref.component("mobile"), ref.component("mobile_nitro"), ref.component("web"), ref.component("tooling")]
 }
 
 ael.Decision("adapters_behind_provider_core") {

@@ -17,6 +17,7 @@ env:
   # A title or body edit leaves the diff alone: the job confirms the head already has a review instead of
   # repeating it. It still runs and reports, so the newest run of the caller always publishes a real `review` check.
   EDIT_ONLY: ${{ github.event.action == 'edited' && !github.event.changes.base }}
+  PAYLOAD_DRAFT: ${{ github.event.pull_request.draft }}
 jobs:
   review:
     name: review
@@ -28,23 +29,25 @@ jobs:
     permissions: { contents: read, pull-requests: write }
     steps:
       # Drafts are not reviewed, but the run cannot be skipped: a skipped run that is the newest leaves the
-      # required check without a state. Decide from the live PR, not from the payload: after ready_for_review, an
-      # old edited event still carries draft=true and must run EDIT_ONLY, not exit as a draft.
+      # required check without a state. Take the PR as a draft only if both the payload and the live PR say draft:
+      # an old edited event carries draft=true and must run EDIT_ONLY, while ready_for_review must review even if
+      # the live read is stale.
       - name: Read the live draft state
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          draft=$(gh api "repos/$GH_REPO/pulls/$PR" --jq .draft)
-          case "$draft" in true|false) ;; *) echo "::error::Could not read the PR draft state."; exit 1;; esac
+          live=$(gh api "repos/$GH_REPO/pulls/$PR" --jq .draft)
+          case "$live" in true|false) ;; *) echo "::error::Could not read the PR draft state."; exit 1;; esac
+          if [ "$live" = true ] && [ "$PAYLOAD_DRAFT" = true ]; then draft=true; else draft=false; fi
           echo "DRAFT=$draft" >> "$GITHUB_ENV"
       - name: Refuse fork PRs
-        if: env.DRAFT != 'true' && github.event.pull_request.head.repo.full_name != github.repository
+        if: env.DRAFT == 'false' && github.event.pull_request.head.repo.full_name != github.repository
         run: |
           echo "::error::Las PRs desde forks no reciben review de agentes. Un admin puede mergearla con bypass."
           exit 1
       - name: Confirm the head was already reviewed
-        if: env.DRAFT != 'true' && env.EDIT_ONLY == 'true' && github.event.pull_request.head.repo.full_name == github.repository
+        if: env.DRAFT == 'false' && env.EDIT_ONLY == 'true' && github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -71,7 +74,7 @@ jobs:
       # actions/checkout fails on this repo with the runner's git: it runs `git submodule foreach`, and .repos/ has
       # submodule entries without .gitmodules. The repo is public, so a plain fetch needs no credentials.
       - name: Check out the PR head
-        if: env.DRAFT != 'true' && env.EDIT_ONLY != 'true'
+        if: env.DRAFT == 'false' && env.EDIT_ONLY != 'true'
         run: |
           # The workspace persists between runs; a failure here must not show the previous run's agent log.
           rm -rf .review
@@ -85,7 +88,7 @@ jobs:
           git checkout -q --force --detach "$HEAD_SHA"
           git clean -qffdx
       - name: Prepare the review
-        if: env.DRAFT != 'true' && env.EDIT_ONLY != 'true'
+        if: env.DRAFT == 'false' && env.EDIT_ONLY != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -162,7 +165,7 @@ jobs:
           sys.exit(1 if windows & text_windows else 0)
           CHECK_EOF
       - name: Review with Claude Code
-        if: env.DRAFT != 'true' && env.EDIT_ONLY != 'true' && inputs.reviewer == 'claude'
+        if: env.DRAFT == 'false' && env.EDIT_ONLY != 'true' && inputs.reviewer == 'claude'
         env:
           MODEL: ${{ vars.CLAUDE_REVIEW_MODEL || 'opus' }}
         run: |
@@ -186,7 +189,7 @@ jobs:
             < /dev/null) > .review/out.md 2> .review/agent.log
           [ -s .review/out.md ] || { echo "::error::Claude Code returned no output."; exit 1; }
       - name: Review with Gemini (Antigravity CLI)
-        if: env.DRAFT != 'true' && env.EDIT_ONLY != 'true' && inputs.reviewer == 'gemini'
+        if: env.DRAFT == 'false' && env.EDIT_ONLY != 'true' && inputs.reviewer == 'gemini'
         env:
           MODEL: ${{ vars.GEMINI_REVIEW_MODEL || 'gemini-4-neon-high' }}
         run: |
@@ -209,13 +212,13 @@ jobs:
             --print="$prompt" < /dev/null) > .review/out.md 2> .review/agent.log
           [ -s .review/out.md ] || { echo "::error::agy returned no output."; exit 1; }
       - name: Show the agent log
-        if: failure() && env.DRAFT != 'true' && env.EDIT_ONLY != 'true'
+        if: failure() && env.DRAFT == 'false' && env.EDIT_ONLY != 'true'
         run: |
           [ -f .review/agent.log ] || exit 0
           if python3 .review/check-secrets.py .review/agent.log; then tail -n 40 .review/agent.log
           else echo "::error::The agent log quotes a credential stored on the runner; it is not shown."; fi
       - name: Post the review
-        if: env.DRAFT != 'true' && env.EDIT_ONLY != 'true'
+        if: env.DRAFT == 'false' && env.EDIT_ONLY != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

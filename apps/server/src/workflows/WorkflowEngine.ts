@@ -1628,10 +1628,13 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // The answer that won, sent again after its reply was lost, is not a rival answer.
       if (yield* answeredAlready(runId, name, value, answeredBy?.sessionId, askedAt)) return;
       const claimed = (yield* store.waitsClaimed(runId)).find((it) => it.name === name);
-      // An expired or withdrawn wake is not somebody else's answer.
+      // An expired or withdrawn wake is not somebody else's answer, nor is a closed wait whose
+      // accepted answer left a receipt for this asking.
       const expired =
-        claimed?.woke_json == null ||
-        (WorkflowStore.jsonValue(claimed.woke_json) as { readonly expired: boolean }).expired;
+        claimed === undefined
+          ? (yield* store.answerReceipt(runId, name, askedAt)) === undefined
+          : claimed.woke_json == null ||
+            (WorkflowStore.jsonValue(claimed.woke_json) as { readonly expired: boolean }).expired;
       return yield* new WorkflowInputError({
         problem: expired
           ? "This question is no longer open: it was answered, withdrawn or timed out."

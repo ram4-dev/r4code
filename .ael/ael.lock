@@ -54,6 +54,13 @@
         }
       }
     },
+    "invariant.workflow_answer_has_single_winner": {
+      "verifier_files": {
+        "apps/server/src/workflows/WorkflowAnswerSingleWinner.test.ts": {
+          "content_hash": "6355c89b368daeffbc95c3aab4e23498dc1ec83c2f08dff7b951484722d4f178"
+        }
+      }
+    },
     "invariant.workflow_hook_tokens_rotate": {
       "verifier_files": {
         "apps/server/src/workflows/WorkflowHookAccess.test.ts": {

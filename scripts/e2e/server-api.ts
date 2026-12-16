@@ -352,3 +352,25 @@ export async function seedIdleThread(
 
   return Effect.runPromise(program.pipe(Effect.provide(NodeServices.layer)));
 }
+
+export async function answerWorkflowQuestion(
+  home: string,
+  origin: string,
+  input: {
+    readonly runId: string;
+    readonly name: string;
+    readonly askedAt: string;
+    readonly choice: string;
+  },
+): Promise<void> {
+  const ticket = await mintWebSocketTicket(home, origin);
+  const protocolLayer = makeProtocolLayer(origin, ticket);
+
+  const program = Effect.gen(function* () {
+    const protocol = yield* Layer.build(protocolLayer);
+    const client = yield* RpcClient.make(WsRpcGroup).pipe(Effect.provideContext(protocol));
+    yield* client[WS_METHODS.workflowsAnswer](input);
+  }).pipe(Effect.scoped, Effect.orDie);
+
+  await Effect.runPromise(program.pipe(Effect.provide(NodeServices.layer)));
+}

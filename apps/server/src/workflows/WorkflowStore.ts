@@ -1192,18 +1192,20 @@ export const make = Effect.gen(function* () {
         runId,
         sql.withTransaction(
           Effect.andThen(
-            sql`
-              UPDATE workflow_waits SET token = ${token}, signalled_at = NULL, woke_json = NULL,
-                sender_json = NULL
-              WHERE run_id = ${runId} AND name = ${name}
-            `,
-            // The answer that woke it was not for this asking, so its receipt must not outlive it.
+            // Replaying this reopen after a crash under the same token changes nothing: only the
+            // reopen that moves the wait off its old token clears the receipt and the claim.
             sql`
               DELETE FROM workflow_answer_receipts
               WHERE run_id = ${runId} AND name = ${name}
                 AND asked_at = (
-                  SELECT opened_at FROM workflow_waits WHERE run_id = ${runId} AND name = ${name}
+                  SELECT opened_at FROM workflow_waits
+                  WHERE run_id = ${runId} AND name = ${name} AND token != ${token}
                 )
+            `,
+            sql`
+              UPDATE workflow_waits SET token = ${token}, signalled_at = NULL, woke_json = NULL,
+                sender_json = NULL
+              WHERE run_id = ${runId} AND name = ${name} AND token != ${token}
             `,
           ),
         ),

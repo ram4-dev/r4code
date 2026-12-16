@@ -27,6 +27,7 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: 0,
   reporter: "list",
+  globalTeardown: "./e2e/global-teardown.ts",
   use: {
     baseURL: origin,
     trace: "retain-on-failure",

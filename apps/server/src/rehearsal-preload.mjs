@@ -99,10 +99,12 @@ const patchFsModule = (module) => {
     "unlinkSync",
     "truncateSync",
     "chmodSync",
+    "lchmodSync",
     "chownSync",
     "lchownSync",
     "utimesSync",
     "lutimesSync",
+    "mkdtempDisposableSync",
   ]) {
     if (typeof module[name] === "function") module[name] = pathFirstSync(name)(module[name]);
   }
@@ -116,10 +118,12 @@ const patchFsModule = (module) => {
     "unlink",
     "truncate",
     "chmod",
+    "lchmod",
     "chown",
     "lchown",
     "utimes",
     "lutimes",
+    "mkdtempDisposable",
   ]) {
     if (typeof module[name] === "function") module[name] = pathFirstCallback(name)(module[name]);
   }
@@ -134,9 +138,10 @@ const patchFsModule = (module) => {
   if (typeof module.openSync === "function") {
     module.openSync = function (target, flags, ...rest) {
       const writes = isWriteFlags(flags);
-      if (writes || toPath(target) === undefined) assertWritable("openSync", target);
+      const targetPath = toPath(target);
+      if (writes || targetPath === undefined) assertWritable("openSync", target);
       const fd = originalOpenSync.call(this, target, flags, ...rest);
-      if (writes) trackedFds.add(fd);
+      if (writes || (targetPath !== undefined && isInsideHome(targetPath))) trackedFds.add(fd);
       return fd;
     };
   }
@@ -147,10 +152,12 @@ const patchFsModule = (module) => {
       const callback =
         typeof rest[rest.length - 1] === "function" ? rest[rest.length - 1] : undefined;
       const writes = isWriteFlags(flags);
-      if (writes || toPath(target) === undefined) assertWritable("open", target);
+      const targetPath = toPath(target);
+      if (writes || targetPath === undefined) assertWritable("open", target);
+      const track = () => writes || (targetPath !== undefined && isInsideHome(targetPath));
       if (callback !== undefined) {
         return originalOpen.call(this, target, flags, ...rest.slice(0, -1), function (error, fd) {
-          if (!error && fd !== undefined && writes) trackedFds.add(fd);
+          if (!error && fd !== undefined && track()) trackedFds.add(fd);
           return callback.call(this, error, fd);
         });
       }
@@ -230,6 +237,26 @@ const patchFsModule = (module) => {
     };
   }
 
+  for (const name of [
+    "fchmodSync",
+    "fchownSync",
+    "ftruncateSync",
+    "futimesSync",
+    "fchmod",
+    "fchown",
+    "ftruncate",
+    "futimes",
+  ]) {
+    const original = module[name];
+    if (typeof original !== "function") continue;
+    module[name] = function (fd, ...rest) {
+      if (typeof fd === "number" && fd > 2 && !trackedFds.has(fd)) {
+        throw boundaryError(name, fd);
+      }
+      return original.call(this, fd, ...rest);
+    };
+  }
+
   if (typeof module.closeSync === "function") {
     const originalCloseSync = module.closeSync;
     module.closeSync = function (fd) {
@@ -267,10 +294,12 @@ const patchFsPromises = (promises) => {
     "unlink",
     "truncate",
     "chmod",
+    "lchmod",
     "chown",
     "lchown",
     "utimes",
     "lutimes",
+    "mkdtempDisposable",
   ]) {
     if (typeof promises[name] === "function") promises[name] = wrapPathFirst(name)(promises[name]);
   }
@@ -304,24 +333,52 @@ if (preloadFsPromises !== preloadFs.promises) patchFsPromises(preloadFsPromises)
 const sqlite = require("node:sqlite");
 const sqliteConstants = sqlite.constants ?? {};
 const assertSqliteLocation = (location) => {
-  if (typeof location !== "string") return;
-  if (location === ":memory:" || location === "" || location.startsWith("file::memory:")) return;
-  if (location.startsWith("file:")) {
-    const raw = location.slice("file:".length).split("?")[0];
-    assertWritable("sqlite open", raw.length === 0 ? location : raw);
-    return;
+  if (location === ":memory:" || location === "" || location === "file::memory:") return;
+  let target;
+  if (location instanceof URL) {
+    if (location.protocol !== "file:") throw boundaryError("sqlite open", location.href);
+    try {
+      target = NodeURL.fileURLToPath(location);
+    } catch {
+      throw boundaryError("sqlite open", location.href);
+    }
+  } else if (typeof location === "string") {
+    if (location.startsWith("file:")) throw boundaryError("sqlite open", location);
+    target = location;
+  } else {
+    throw boundaryError("sqlite open", location === undefined ? "undefined" : String(location));
   }
-  assertWritable("sqlite open", location);
+  assertWritable("sqlite open", target);
 };
 
 const wrapDatabaseClass = (Original) => {
   if (typeof Original !== "function") return Original;
+  const nativeSetAuthorizer = Original.prototype.setAuthorizer;
+  const nativeOpen = Original.prototype.open;
+  if (typeof nativeSetAuthorizer === "function") {
+    Original.prototype.setAuthorizer = function () {
+      throw boundaryError("sqlite authorizer change", "setAuthorizer");
+    };
+  }
+  if (typeof nativeOpen === "function") {
+    Original.prototype.open = function (location) {
+      assertSqliteLocation(location);
+      return nativeOpen.call(this, location);
+    };
+  }
+  for (const name of ["enableLoadExtension", "loadExtension"]) {
+    if (typeof Original.prototype[name] === "function") {
+      Original.prototype[name] = function () {
+        throw boundaryError("sqlite extension loading", "load_extension");
+      };
+    }
+  }
   return class RehearsalDatabaseSync extends Original {
     constructor(location, options) {
       assertSqliteLocation(location);
       super(location, { ...options, allowExtension: false });
-      if (typeof this.setAuthorizer === "function") {
-        this.setAuthorizer((action, first, _second) => {
+      if (typeof nativeSetAuthorizer === "function") {
+        nativeSetAuthorizer.call(this, (action, first, _second) => {
           if (
             action === sqliteConstants.SQLITE_ATTACH ||
             action === sqliteConstants.SQLITE_DETACH
@@ -341,7 +398,9 @@ const wrapDatabaseClass = (Original) => {
 
     open(location) {
       assertSqliteLocation(location);
-      return super.open(location);
+      return typeof nativeOpen === "function"
+        ? nativeOpen.call(this, location)
+        : super.open(location);
     }
 
     enableLoadExtension() {
@@ -363,7 +422,7 @@ if (typeof sqlite.Database === "function") {
 if (typeof sqlite.backup === "function") {
   const originalBackup = sqlite.backup;
   sqlite.backup = function (source, destination, ...rest) {
-    assertWritable("sqlite backup", destination);
+    assertSqliteLocation(destination);
     return originalBackup.call(this, source, destination, ...rest);
   };
 }
@@ -414,10 +473,7 @@ nodeNet.Server.prototype.listen = function (...args) {
   const portMatches = Number.isFinite(ownPort) && parsed.port === ownPort;
   const host = parsed.host === undefined ? undefined : normalizedHost(parsed.host);
   const expectedHost = normalizedHost(ownHost);
-  const hostMatches =
-    host !== undefined
-      ? host === expectedHost
-      : isWildcardHost(expectedHost) || isWildcardHost(host ?? "");
+  const hostMatches = host !== undefined ? host === expectedHost : isWildcardHost(expectedHost);
   if (!portMatches || !hostMatches) {
     throw boundaryError("net.Server.listen", `${parsed.host ?? ""}:${parsed.port ?? ""}`);
   }

@@ -67,12 +67,16 @@ const runServerCommand = Effect.fnUntraced(function* (
           .realPath(config.baseDir)
           .pipe(Effect.orElseSucceed(() => path.resolve(config.baseDir)))
       : path.resolve(config.baseDir);
+    const portArgs = Option.isNone(flags.port ?? Option.none())
+      ? ["--port", String(config.port)]
+      : [];
     const exitCode = yield* Effect.promise(() =>
       runRehearsalSupervisorProcess({
         homeDir,
         host: config.host ?? "127.0.0.1",
         port: config.port,
         cwd: process.cwd(),
+        argv: [...process.argv.slice(1), ...portArgs],
       }),
     );
     if (exitCode !== 0) process.exitCode = exitCode;

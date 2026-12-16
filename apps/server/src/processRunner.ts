@@ -437,7 +437,7 @@ export const make = Effect.fn("ProcessRunner.make")(function* () {
                 cause,
               }),
           });
-          if (result.error !== undefined && result.exitCode !== 0 && result.stdout === "") {
+          if (result.error !== undefined) {
             const message = result.error;
             if (
               /rehearsal/i.test(message) ||
@@ -449,6 +449,53 @@ export const make = Effect.fn("ProcessRunner.make")(function* () {
                 cwd: input.cwd,
                 spawnCwd: input.spawnCwd,
                 cause: new Error(message),
+              });
+            }
+            if (message === "Git helper timed out") {
+              if ((input.timeoutBehavior ?? "error") === "timedOutResult") {
+                return {
+                  stdout: "",
+                  stderr: "",
+                  code: null,
+                  timedOut: true,
+                  stdoutTruncated: false,
+                  stderrTruncated: false,
+                  stdoutInvalidUtf8: false,
+                  stderrInvalidUtf8: false,
+                } satisfies ProcessRunOutput;
+              }
+              return yield* new ProcessTimeoutError({
+                command: input.command,
+                argumentCount: input.args.length,
+                cwd: input.cwd,
+                spawnCwd: input.spawnCwd,
+                timeoutMs: Duration.toMillis(
+                  Duration.fromInputUnsafe(input.timeout ?? DEFAULT_TIMEOUT),
+                ),
+              });
+            }
+            if (message === "Git output exceeded the size limit") {
+              if ((input.outputMode ?? "error") === "truncate") {
+                return {
+                  stdout: result.stdout,
+                  stderr: result.stderr,
+                  code: result.exitCode as ChildProcessSpawner.ExitCode,
+                  timedOut: false,
+                  stdoutTruncated: true,
+                  stderrTruncated: false,
+                  stdoutInvalidUtf8: false,
+                  stderrInvalidUtf8: false,
+                } satisfies ProcessRunOutput;
+              }
+              const maxBytes = input.maxOutputBytes ?? 1_000_000;
+              return yield* new ProcessOutputLimitError({
+                command: input.command,
+                argumentCount: input.args.length,
+                cwd: input.cwd,
+                spawnCwd: input.spawnCwd,
+                stream: "stdout",
+                maxBytes,
+                observedBytes: maxBytes + 1,
               });
             }
           }

@@ -2,6 +2,8 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
@@ -22,6 +24,7 @@ import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 
 import * as ProcessLauncher from "./process/ProcessLauncher.ts";
 import * as ProcessRunner from "./processRunner.ts";
+import * as RehearsalPolicy from "./rehearsal/RehearsalPolicy.ts";
 
 type ChildProcessCommand = {
   readonly command: string;
@@ -171,6 +174,88 @@ describe("runProcess", () => {
       expect(result.stdout.length).toBeLessThanOrEqual(128);
       expect(result.stdoutTruncated).toBe(true);
       expect(result.stderrTruncated).toBe(false);
+    }),
+  );
+
+  it.effect("maps rehearsal git timeouts and truncation to distinct process outcomes", () =>
+    Effect.gen(function* () {
+      const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-process-runner-"));
+      const repo = NodePath.join(root, "repo");
+      try {
+        NodeFS.mkdirSync(repo, { recursive: true });
+        const git = (args: ReadonlyArray<string>) => {
+          const result = NodeChildProcess.spawnSync("git", args, {
+            cwd: repo,
+            env: {
+              ...process.env,
+              GIT_AUTHOR_NAME: "Rehearsal Test",
+              GIT_AUTHOR_EMAIL: "rehearsal@example.invalid",
+              GIT_COMMITTER_NAME: "Rehearsal Test",
+              GIT_COMMITTER_EMAIL: "rehearsal@example.invalid",
+            },
+            encoding: "utf8",
+          });
+          if (result.status !== 0) {
+            throw new Error(`git ${args.join(" ")} failed: ${result.stderr ?? ""}`);
+          }
+        };
+        git(["init", "-q", "-b", "main"]);
+        NodeFS.writeFileSync(NodePath.join(repo, "big.txt"), "x".repeat(4096));
+        git(["add", "-A"]);
+        git(["commit", "-q", "-m", "initial"]);
+
+        const policy = RehearsalPolicy.makeRehearsalPolicy({ active: true, homeDir: root });
+        const spawner = makeSpawner(() =>
+          Effect.die("rehearsal must not spawn external processes"),
+        );
+        const runnerLayer = ProcessRunner.layer.pipe(
+          Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+          Layer.provide(RehearsalPolicy.layer(policy)),
+        );
+        const runRehearsal = (input: ProcessRunner.ProcessRunInput) =>
+          Effect.service(ProcessRunner.ProcessRunner).pipe(
+            Effect.flatMap((runner) => runner.run(input)),
+            Effect.provide(runnerLayer),
+          );
+
+        const timeoutError = yield* runRehearsal({
+          command: "git",
+          args: ["status", "--porcelain=v2"],
+          cwd: repo,
+          timeout: "1 millis",
+        }).pipe(Effect.flip);
+        expect(timeoutError._tag).toBe("ProcessTimeoutError");
+
+        const timedOut = yield* runRehearsal({
+          command: "git",
+          args: ["status", "--porcelain=v2"],
+          cwd: repo,
+          timeout: "1 millis",
+          timeoutBehavior: "timedOutResult",
+        });
+        expect(timedOut.timedOut).toBe(true);
+        expect(timedOut.code).toBeNull();
+
+        const truncated = yield* runRehearsal({
+          command: "git",
+          args: ["show", "HEAD:big.txt"],
+          cwd: repo,
+          maxOutputBytes: 64,
+          outputMode: "truncate",
+        });
+        expect(truncated.stdoutTruncated).toBe(true);
+        expect(truncated.timedOut).toBe(false);
+
+        const limitError = yield* runRehearsal({
+          command: "git",
+          args: ["show", "HEAD:big.txt"],
+          cwd: repo,
+          maxOutputBytes: 64,
+        }).pipe(Effect.flip);
+        expect(limitError._tag).toBe("ProcessOutputLimitError");
+      } finally {
+        NodeFS.rmSync(root, { recursive: true, force: true });
+      }
     }),
   );
 

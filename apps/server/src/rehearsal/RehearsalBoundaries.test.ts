@@ -64,6 +64,25 @@ it("allows only explicit read-only git processes with a per-subcommand option al
   expect(isAllowedRehearsalProcess("git", ["log", "--format=%H %s"])).toBe(true);
   expect(isAllowedRehearsalProcess("git", ["diff", "--stat"])).toBe(true);
   expect(isAllowedRehearsalProcess("git", ["branch", "--show-current"])).toBe(true);
+  expect(isAllowedRehearsalProcess("git", ["branch", "--list", "feature"])).toBe(true);
+  expect(isAllowedRehearsalProcess("git", ["branch", "--contains", "HEAD", "feature"])).toBe(true);
+  expect(isAllowedRehearsalProcess("git", ["branch", "-v"])).toBe(true);
+  expect(isAllowedRehearsalProcess("git", ["symbolic-ref", "--quiet", "HEAD"])).toBe(true);
+  expect(isAllowedRehearsalProcess("git", ["symbolic-ref", "HEAD"])).toBe(true);
+
+  expect(isAllowedRehearsalProcess("git", ["branch", "escaped", "HEAD"])).toBe(false);
+  expect(isAllowedRehearsalProcess("git", ["branch", "--no-track", "--", "escaped", "HEAD"])).toBe(
+    false,
+  );
+  expect(isAllowedRehearsalProcess("git", ["branch", "-v", "escaped", "HEAD"])).toBe(false);
+  expect(
+    isAllowedRehearsalProcess("git", ["branch", "--format=%(refname)", "escaped", "HEAD"]),
+  ).toBe(false);
+  expect(isAllowedRehearsalProcess("git", ["branch", "--list", "--", "escaped"])).toBe(false);
+  expect(isAllowedRehearsalProcess("git", ["symbolic-ref", "HEAD", "refs/heads/escaped"])).toBe(
+    false,
+  );
+  expect(isAllowedRehearsalProcess("git", ["symbolic-ref", "--", "HEAD"])).toBe(false);
 
   expect(isAllowedRehearsalProcess("git", ["-c", "core.fsmonitor=true", "status"])).toBe(false);
   expect(isAllowedRehearsalProcess("git", ["--exec-path=/tmp", "status"])).toBe(false);
@@ -311,6 +330,11 @@ it.effect("hardens git invocations against config, filters, signatures, and call
         ["cat-file", "--textconv", "HEAD:file"],
         ["grep", "-O", "pattern"],
         ["grep", "--open-files-in-pager=cat", "pattern"],
+        ["branch", "escaped", "HEAD"],
+        ["branch", "--no-track", "--", "escaped", "HEAD"],
+        ["branch", "-v", "escaped", "HEAD"],
+        ["branch", "--format=%(refname)", "escaped", "HEAD"],
+        ["symbolic-ref", "HEAD", "refs/heads/escaped"],
         ["fetch", "origin"],
       ]) {
         expect(isAllowedRehearsalProcess("git", badArgs)).toBe(false);

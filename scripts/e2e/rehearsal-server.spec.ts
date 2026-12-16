@@ -439,6 +439,193 @@ workflow(
   }
 });
 
+test("serve --rehearsal starts without an explicit --port", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "r4code-rehearsal-port-"));
+  const home = NodePath.join(root, "home");
+  const userdataDir = NodePath.join(home, "userdata");
+  const runtimePath = NodePath.join(userdataDir, "server-runtime.json");
+  NodeFS.mkdirSync(home, { recursive: true });
+  let child: NodeChildProcess.ChildProcess | undefined;
+  let rawLog = "";
+  const log = () => redact(rawLog.slice(-4000));
+  try {
+    child = NodeChildProcess.spawn(
+      process.execPath,
+      [SERVER_BIN, "serve", "--base-dir", home, "--host", "127.0.0.1", "--rehearsal"],
+      {
+        cwd: REPO_ROOT,
+        env: cliEnv(home),
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      rawLog += chunk.toString();
+      if (rawLog.length > LOG_LIMIT) rawLog = rawLog.slice(-LOG_LIMIT);
+    });
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      rawLog += chunk.toString();
+      if (rawLog.length > LOG_LIMIT) rawLog = rawLog.slice(-LOG_LIMIT);
+    });
+
+    let origin = "";
+    // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- Waiting for the child server to report its automatically selected port.
+    const deadline = Date.now() + 45_000;
+    // oxlint-disable-next-line t3code/no-polling-loop-in-tests, t3code/no-wall-clock-in-tests -- Reading the child server's runtime file with a deadline.
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw new Error(`Rehearsal server exited before becoming ready:\n${log()}`);
+      }
+      if (NodeFS.existsSync(runtimePath)) {
+        try {
+          const runtime = JSON.parse(NodeFS.readFileSync(runtimePath, "utf8")) as unknown;
+          if (isRecord(runtime) && typeof runtime.origin === "string") {
+            origin = runtime.origin;
+            break;
+          }
+        } catch {
+          // The runtime file may still be mid-write.
+        }
+      }
+      await new Promise<void>((resolve) => {
+        // oxlint-disable-next-line t3code/no-real-time-wait-in-tests -- Retry delay while the child server writes its runtime state.
+        setTimeout(resolve, 150);
+      });
+    }
+    expect(origin, log()).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    await waitForServer(child, origin, log);
+  } finally {
+    if (child !== undefined) {
+      child.kill("SIGTERM");
+      const exited = await waitForExit(child, 5_000);
+      if (!exited) {
+        child.kill("SIGKILL");
+        await waitForExit(child, 2_000);
+      }
+    }
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("rehearsal supervisor rejects write git commands over IPC against an outside repository", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "r4code-rehearsal-ipc-"));
+  const home = NodePath.join(root, "home");
+  const repo = NodePath.join(root, "outside-repo");
+  const driver = NodePath.join(root, "supervisor-driver.mjs");
+  const probe = NodePath.join(root, "supervisor-child.mjs");
+  const marker = "__REHEARSAL_SUPERVISOR_PROBE__";
+  try {
+    NodeFS.mkdirSync(home, { recursive: true });
+    NodeFS.mkdirSync(repo, { recursive: true });
+    runGit(repo, ["init", "-q", "-b", "main"]);
+    NodeFS.writeFileSync(NodePath.join(repo, "README.md"), "# outside\n");
+    runGit(repo, ["add", "-A"]);
+    runGit(repo, ["commit", "-q", "-m", "initial"]);
+    const refsBefore = runGit(repo, ["for-each-ref", "--format=%(refname) %(objectname)"]);
+    const headBefore = runGit(repo, ["symbolic-ref", "HEAD"]);
+    const indexBefore = NodeFS.readFileSync(NodePath.join(repo, ".git", "index"));
+
+    const messages = [
+      { type: "git", args: ["branch", "escaped-branch", "HEAD"], cwd: repo },
+      { type: "git", args: ["branch", "--no-track", "--", "escaped-2", "HEAD"], cwd: repo },
+      { type: "git", args: ["branch", "-v", "escaped-3", "HEAD"], cwd: repo },
+      {
+        type: "git",
+        args: ["symbolic-ref", "HEAD", "refs/heads/escaped-branch"],
+        cwd: repo,
+      },
+      { type: "git", args: ["branch", "--show-current"], cwd: repo },
+      { type: "git", args: ["symbolic-ref", "--quiet", "HEAD"], cwd: repo },
+      { type: "git", args: ["rev-parse", "--show-toplevel"], cwd: repo, maxOutputBytes: 4 },
+    ];
+    NodeFS.writeFileSync(
+      probe,
+      [
+        `const messages = ${JSON.stringify(messages)};`,
+        "const sendOne = (message, requestId) => new Promise((resolve, reject) => {",
+        "  const timer = setTimeout(() => {",
+        '    process.off("message", onMessage);',
+        '    reject(new Error("supervisor response timeout"));',
+        "  }, 10000);",
+        "  const onMessage = (raw) => {",
+        "    if (!raw || raw.requestId !== requestId) return;",
+        "    clearTimeout(timer);",
+        '    process.off("message", onMessage);',
+        "    resolve(raw.result);",
+        "  };",
+        '  process.on("message", onMessage);',
+        "  process.send({ ...message, requestId });",
+        "});",
+        "(async () => {",
+        "  const results = [];",
+        "  for (let index = 0; index < messages.length; index += 1) {",
+        "    results.push(await sendOne(messages[index], index + 1));",
+        "  }",
+        `  process.stdout.write(${JSON.stringify(marker)} + JSON.stringify(results) + "\\n");`,
+        "})().catch((error) => {",
+        "  process.stderr.write(String(error && error.stack ? error.stack : error));",
+        "  process.exit(1);",
+        "});",
+        "",
+      ].join("\n"),
+    );
+    const runtimeUrl = NodeURL.pathToFileURL(
+      NodePath.join(REPO_ROOT, "apps/server/src/rehearsal/RehearsalSupervisorRuntime.ts"),
+    ).href;
+    NodeFS.writeFileSync(
+      driver,
+      [
+        `import { runRehearsalSupervisorProcess } from ${JSON.stringify(runtimeUrl)};`,
+        "const code = await runRehearsalSupervisorProcess({",
+        `  homeDir: ${JSON.stringify(NodeFS.realpathSync(home))},`,
+        '  host: "127.0.0.1",',
+        `  port: ${await allocatePort()},`,
+        `  cwd: ${JSON.stringify(repo)},`,
+        `  argv: [${JSON.stringify(probe)}],`,
+        "  env: process.env,",
+        "});",
+        "process.exit(code);",
+        "",
+      ].join("\n"),
+    );
+
+    const result = NodeChildProcess.spawnSync(process.execPath, [driver], {
+      cwd: REPO_ROOT,
+      env: { ...process.env, TMPDIR: home },
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status, `${result.stderr}\n${result.stdout}`).toBe(0);
+    const markerIndex = result.stdout.lastIndexOf(marker);
+    expect(markerIndex).toBeGreaterThanOrEqual(0);
+    const responses = JSON.parse(
+      result.stdout.slice(markerIndex + marker.length),
+    ) as ReadonlyArray<{
+      readonly ok: boolean;
+      readonly error?: string;
+      readonly exitCode?: number;
+      readonly stdout?: string;
+    }>;
+    expect(responses).toHaveLength(messages.length);
+    for (const denied of responses.slice(0, 4)) {
+      expect(denied.ok).toBe(false);
+      expect(denied.error).toMatch(/allowlist|rejected/i);
+    }
+    expect(responses[4]).toMatchObject({ ok: true, exitCode: 0, stdout: "main\n" });
+    expect(responses[5]).toMatchObject({ ok: true, exitCode: 0, stdout: "refs/heads/main\n" });
+    expect(responses[6]?.ok).toBe(false);
+    expect(responses[6]?.error).toMatch(/output|size|limit/i);
+
+    expect(runGit(repo, ["for-each-ref", "--format=%(refname) %(objectname)"])).toBe(refsBefore);
+    expect(runGit(repo, ["symbolic-ref", "HEAD"])).toBe(headBefore);
+    expect(NodeFS.readFileSync(NodePath.join(repo, ".git", "index")).equals(indexBefore)).toBe(
+      true,
+    );
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("rehearsal entry refuses launches without a verified sandbox", async () => {
   expect(NodeFS.existsSync(REHEARSAL_PRELOAD)).toBe(true);
   const preloadUrl = NodeURL.pathToFileURL(REHEARSAL_PRELOAD).href;

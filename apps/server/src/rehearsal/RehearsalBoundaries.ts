@@ -234,7 +234,6 @@ const SUBCOMMAND_OPTION_PATTERNS: Readonly<Record<string, ReadonlyArray<RegExp>>
     /^--ignore-case$/,
     /^--column(?:=.*)?$/,
     /^--no-column$/,
-    /^--no-track$/,
   ],
   "for-each-ref": [
     /^--format(?:=.*)?$/,
@@ -494,18 +493,35 @@ const formatValue = (args: ReadonlyArray<string>, index: number): string | undef
   return undefined;
 };
 
+const BRANCH_LISTING_SELECTORS = new Set([
+  "--list",
+  "--contains",
+  "--no-contains",
+  "--merged",
+  "--no-merged",
+  "--points-at",
+]);
+
 const validateGitArgs = (args: ReadonlyArray<string>): string | undefined => {
   const subcommand = args[0];
   if (subcommand === undefined || !REHEARSAL_GIT_SUBCOMMANDS.has(subcommand)) {
     return REHEARSAL_GIT_DENIED;
   }
   const patterns = SUBCOMMAND_OPTION_PATTERNS[subcommand] ?? [];
+  const positionals: string[] = [];
   let afterSeparator = false;
+  let branchListing = false;
   for (let index = 1; index < args.length; index += 1) {
     const arg = args[index]!;
-    if (afterSeparator) continue;
     if (arg === "--") {
+      if (subcommand === "branch" || subcommand === "symbolic-ref") {
+        return REHEARSAL_GIT_DENIED;
+      }
       afterSeparator = true;
+      continue;
+    }
+    if (afterSeparator) {
+      positionals.push(arg);
       continue;
     }
     const formatted = formatValue(args, index);
@@ -541,7 +557,18 @@ const validateGitArgs = (args: ReadonlyArray<string>): string | undefined => {
       if (!patterns.some((pattern) => pattern.test(arg))) {
         return REHEARSAL_GIT_DENIED;
       }
+      if (subcommand === "branch" && BRANCH_LISTING_SELECTORS.has(arg)) {
+        branchListing = true;
+      }
+      continue;
     }
+    positionals.push(arg);
+  }
+  if (subcommand === "branch" && positionals.length > 0 && !branchListing) {
+    return REHEARSAL_GIT_DENIED;
+  }
+  if (subcommand === "symbolic-ref" && positionals.length > 1) {
+    return REHEARSAL_GIT_DENIED;
   }
   return undefined;
 };
@@ -755,6 +782,8 @@ const runRehearsalGitReadViaSupervisor = (
         args: [...input.args],
         cwd: input.cwd,
         requestId,
+        ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+        ...(input.maxOutputBytes === undefined ? {} : { maxOutputBytes: input.maxOutputBytes }),
       },
     ]);
   });

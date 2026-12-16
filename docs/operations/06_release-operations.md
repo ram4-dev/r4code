@@ -68,7 +68,7 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   cp -a "$SRC/workflows" "$REH/workflows" 2>/dev/null || true
   ```
 
-  Do not edit the copied settings or database to neutralise it. With `--rehearsal`, provider probes and
+  With `--rehearsal`, do not edit the copied settings or database to neutralise it. Provider probes and
   overrides, workflows, bots, scheduled tasks, GitHub recipes, webhook and hook routes, relay-held hooks,
   settlement sweeps and settle scripts, checkpoint capture and rollback, storage cleanup, auto-pull,
   periodic git fetch, analytics and telemetry identity are all suppressed even when copied rows or
@@ -76,8 +76,120 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   rows stay untouched. Hook deliveries answer `403` with `rehearsal_mode`. The only writes that proceed
   are inside the copy's home, including SQLite opens there; ATTACH/DETACH and extension loading fail.
 
-  Start the copy with a minimal explicit environment (`env -i` with only `PATH`, the scratch `HOME` and
-  `GH_CONFIG_DIR`, and `R4CODE_HOME`) so no secrets or operator variables are inherited. The first line
+  The neutralisation script below remains as the documented fallback for hosts that cannot run
+  `--rehearsal`, and for the disposable copy in [restore step 6](#restore-from-a-backup) that must start
+  without it to execute a workflow definition. Use it only on a copy that is not started with
+  `--rehearsal`.
+
+  Without `--rehearsal`, neutralise what the copy could do on startup, in its settings and database. A
+  copy of production keeps absolute paths that point at the production checkout and its repositories,
+  so removing remote credentials is not enough: the copy must not run settle scripts, worktree cleanup,
+  auto-settlement, checkpoint captures, auto-pull, provider turns, scheduled tasks or workflows. In
+  `$REH/userdata/settings.json` this turns off workflows and every provider instance, lists `codex`
+  and `claudeAgent` explicitly with `enabled: false` (unconfigured defaults would otherwise be
+  enabled), sets `defaultAutoPull: false` and clears `projectAutoPullOverrides`, and in every project
+  override deletes `providerInstances` (an override could re-enable a disabled provider), sets
+  `defaultAutoPull: false`, sets `worktreeCleanup` to `{ "mode": "off" }`, sets
+  `sidebarAutoSettleOnMerge: false` and `sidebarAutoSettleAfterDays: null`, and empties the project
+  scripts (`defaultProjectScripts: []`); at the top level it also sets `worktreeCleanup` to
+  `{ "mode": "off" }`, clears the `storageCleanup` worktree retention rules, sets
+  `sidebarAutoSettleOnMerge: false` and `sidebarAutoSettleAfterDays: null`, and empties the project
+  scripts (`defaultProjectScripts: []`, `projectSettingsFolded: true`). In the copy's database it
+  disables scheduled tasks, removes the GitHub recipe permissions, retires GitHub versions in
+  `queued`, `running` or `publishing`, clears `scheduled_task_webhook_pending` and
+  `pending_settle_scripts` (a settle script queued before the stop would otherwise run in a production
+  worktree), deletes `checkpoint.capture` effects from `orchestration_v2_effect_outbox` (they would
+  write git refs in a production worktree), clears every project's `auto_pull`, and empties each
+  project's stored `scripts_json`:
+
+  ```sh
+  REH="$REH" node - <<'JS'
+  const fs = require("node:fs");
+  const { DatabaseSync } = require("node:sqlite");
+  const db = new DatabaseSync(`${process.env.REH}/userdata/statev2.sqlite`);
+  const projectIds = db.prepare("SELECT project_id FROM projection_projects").all();
+  db.exec(`
+    UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL;
+    UPDATE scheduled_tasks
+      SET github_json = json_set(
+        github_json,
+        '$.permissions.readPullRequest', json('false'),
+        '$.permissions.publishReview', json('false'),
+        '$.permissions.createIssue', json('false')
+      )
+      WHERE github_json IS NOT NULL;
+    UPDATE scheduled_task_github_versions
+      SET state = 'failed', error = 'rehearsal copy: not published'
+      WHERE state IN ('queued', 'running', 'publishing');
+    DELETE FROM scheduled_task_webhook_pending;
+    DELETE FROM pending_settle_scripts;
+    DELETE FROM orchestration_v2_effect_outbox WHERE effect_type = 'checkpoint.capture';
+    UPDATE projection_projects SET auto_pull = 0, scripts_json = '[]';
+  `);
+  db.close();
+  const settingsPath = `${process.env.REH}/userdata/settings.json`;
+  const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+  settings.workflowsEnabled = false;
+  settings.providerInstances ??= {};
+  for (const instance of Object.values(settings.providerInstances)) {
+    instance.enabled = false;
+  }
+  for (const id of ["codex", "claudeAgent"]) {
+    settings.providerInstances[id] ??= { driver: id, enabled: false };
+  }
+  settings.defaultAutoPull = false;
+  settings.projectAutoPullOverrides = {};
+  settings.worktreeCleanup = { mode: "off" };
+  settings.storageCleanup = {
+    worktreeKeepWhen: "uncommitted-changes",
+    worktreeAfterDays: null,
+    worktreeSettledAfterDays: null,
+    worktreeOnMerge: false,
+    worktreeOnDelete: false,
+    worktreeUnchanged: false,
+    browserArtifactsAfterDays: null,
+    logsAfterDays: null,
+  };
+  settings.sidebarAutoSettleOnMerge = false;
+  settings.sidebarAutoSettleAfterDays = null;
+  settings.projectSettingsFolded = true;
+  settings.defaultProjectScripts = [];
+  settings.projectScriptOverrides = {};
+  settings.projectSettingsOverrides ??= {};
+  const projects = new Set([
+    ...projectIds.map((row) => row.project_id),
+    ...Object.keys(settings.projectSettingsOverrides),
+  ]);
+  for (const projectId of projects) {
+    const entry = (settings.projectSettingsOverrides[projectId] ??= {});
+    delete entry.providerInstances;
+    entry.defaultAutoPull = false;
+    entry.worktreeCleanup = { mode: "off" };
+    entry.sidebarAutoSettleOnMerge = false;
+    entry.sidebarAutoSettleAfterDays = null;
+    entry.defaultProjectScripts = [];
+  }
+  fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
+  JS
+  ```
+
+  With this step a recipe that had `createIssue: true` on a `queued` version, or a delivery row left
+  `dispatching` or `failed` in `scheduled_task_webhook_pending`, stays `failed` with `rehearsal copy:
+  not published`: no run starts and nothing is sent to GitHub. A settle script queued before the stop
+  does not run in production, worktree cleanup has no retention rule to apply, auto-settlement cannot
+  settle or clean up production threads, pending checkpoint captures do not touch production git refs,
+  projects do not auto-pull, project overrides cannot re-enable a provider, and the unconfigured
+  `codex` and `claudeAgent` defaults are listed as disabled, so in this version no workflow or
+  provider turn starts. This is a best-effort neutralisation of the startup paths this runbook knows
+  in the copy's data and settings, not a sandbox: a future startup worker or an unlisted provider
+  default could still act on production. `serve --rehearsal` above is the robust mode; this script
+  remains the documented fallback for hosts that cannot run rehearsal and for the restore step 6 copy
+  that must execute a workflow definition. Stopping the server and retrying is safe, because the
+  settings and SQL above can be run again before the next start.
+
+  Start the copy with `--rehearsal` and a minimal explicit environment (`env -i` with only `PATH`, the
+  scratch `HOME` and `GH_CONFIG_DIR`, and `R4CODE_HOME`) so no secrets or operator variables are
+  inherited. The first line
   stops the block if `REH` is not set, so `--base-dir` can never fall back to an empty default home:
 
   ```sh
@@ -86,6 +198,8 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   env -i PATH="$PATH" HOME="$REH_HOME" GH_CONFIG_DIR="$REH_HOME/.config/gh" \
     R4CODE_HOME="$REH" r4code serve --rehearsal --base-dir "$REH" --port 4999 --no-browser
   ```
+
+  When using the neutralisation fallback above instead, run the same command without `--rehearsal`.
 
   Check the copy with read-only client commands (`r4code board read`, `r4code thread show`, and `r4code
   workflow list` for run history), the web client, or MCP `t3_environment_read`, which reports
@@ -124,10 +238,15 @@ Use the home the server actually runs with (`$R4CODE_HOME`, the `--base-dir` giv
 5. Start the server with the version that matches the backup's schema, or a newer one that migrates it.
 6. Verify that the definitions load, not only that history reads. `r4code workflow list` only lists runs;
    to prove a definition is registered, start it on a separate disposable copy of the restored home
-   that is not started with `--rehearsal` (rehearsal mode refuses workflow execution). In that copy set
-   `"workflowsEnabled": true`, disable every provider instance and project provider override, set
-   `defaultAutoPull: false`, disable worktree cleanup and auto-settlement, and start it with an empty
-   scratch `HOME` and no credentials or network. Then
+   that is not started with `--rehearsal` (rehearsal mode refuses workflow execution). Before starting
+   that copy, run the SQL and settings neutralisation script from
+   [Upgrade and migration](#upgrade-and-migration) against it. That script disables scheduled tasks,
+   retires GitHub recipe versions in `queued`, `running` or `publishing`, clears
+   `scheduled_task_webhook_pending`, `pending_settle_scripts` and `checkpoint.capture` effects, clears
+   every project's `auto_pull` and `scripts_json`, and disables every provider instance and project
+   provider override, `defaultAutoPull`, worktree cleanup and auto-settlement. Then set
+   `"workflowsEnabled": true` only in that copy and start it with an empty scratch `HOME` and no
+   credentials or network. Then
    `r4code workflow start <name> --input '<json>' --key restore-check-1 --json` must create a run;
    cancel it (`r4code workflow cancel <run-id>`) and stop that copy's server when done. Do not run a
    definition on the live restored deployment unless you know its first steps only ask. After

@@ -67,6 +67,8 @@ export const runRehearsalSupervisorProcess = (
         type: raw.type,
         args: raw.args,
         cwd: raw.cwd,
+        timeoutMs: raw.timeoutMs,
+        maxOutputBytes: raw.maxOutputBytes,
       };
       void handleRehearsalSupervisorMessage(request, {
         homeDir: input.homeDir,

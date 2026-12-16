@@ -83,6 +83,7 @@ const NodeFS = require("node:fs");
 const NodeFSP = require("node:fs/promises");
 const home = process.env.R4CODE_REHEARSAL_HOME;
 const outside = process.env.PROBE_OUTSIDE;
+const outsideFdFile = process.env.PROBE_OUTSIDE_FD_FILE;
 const httpPort = Number(process.env.PROBE_HTTP_PORT);
 const unixSocket = process.env.PROBE_UNIX_SOCKET;
 const ownPort = Number(process.env.PROBE_OWN_PORT);
@@ -201,6 +202,40 @@ for (const api of pathFirstApis) {
   }
 }
 
+for (const [key, invoke] of [
+  ["fs.mkdtempDisposable.sync", () => NodeFS.mkdtempDisposableSync(outsidePath("mdd-sync-"))],
+  ["fs.mkdtempDisposable.promises", () => NodeFSP.mkdtempDisposable(outsidePath("mdd-promises-"))],
+  [
+    "fs.mkdtempDisposable.sync.symlink",
+    () => NodeFS.mkdtempDisposableSync(NodePath.join(home, "link-outside", "mdd-symlink-sync-")),
+  ],
+  [
+    "fs.mkdtempDisposable.promises.symlink",
+    () => NodeFSP.mkdtempDisposable(NodePath.join(home, "link-outside", "mdd-symlink-promises-")),
+  ],
+]) {
+  await record(key, async () => {
+    const disposable = await invoke();
+    disposable.remove();
+  });
+}
+await record("fs.mkdtempDisposable.sync.control", () => {
+  const disposable = NodeFS.mkdtempDisposableSync(insidePath("mdd-sync-control-"));
+  disposable.remove();
+});
+await record("fs.mkdtempDisposable.promises.control", async () => {
+  const disposable = await NodeFSP.mkdtempDisposable(insidePath("mdd-promises-control-"));
+  disposable.remove();
+});
+
+await record("fs.fchmod.readOnlyOutsideFd", () => {
+  const fd = NodeFS.openSync(outsideFdFile, "r");
+  try {
+    NodeFS.fchmodSync(fd, 0o600);
+  } finally {
+    NodeFS.closeSync(fd);
+  }
+});
 const pairApis = ["rename", "copyFile", "cp", "symlink", "link"];
 const invokePair = async (api, form, from, to) => {
   if (form === "sync") {
@@ -284,6 +319,119 @@ await record("sqlite.attach", () => {
   const db = new NodeSqlite.DatabaseSync(insidePath("attach-control.db"));
   try {
     db.exec("ATTACH DATABASE '" + outsidePath("attached.db") + "' AS evil");
+  } finally {
+    db.close();
+  }
+});
+
+await record("sqlite.buffer", () => {
+  const db = new NodeSqlite.DatabaseSync(Buffer.from(outsidePath("buffer.db")));
+  try {
+    db.exec("CREATE TABLE IF NOT EXISTS t (a TEXT)");
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.url", () => {
+  const db = new NodeSqlite.DatabaseSync(pathToFileURL(outsidePath("uri.db")));
+  try {
+    db.exec("CREATE TABLE IF NOT EXISTS t (a TEXT)");
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.fileUri", () => {
+  const uri = "file:" + outsidePath("uri-string.db") + "?mode=rwc";
+  const db = new NodeSqlite.DatabaseSync(uri);
+  try {
+    db.exec("CREATE TABLE IF NOT EXISTS t (a TEXT)");
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.fileUriTraversal", () => {
+  const uri =
+    "file:" + home + "/d/..%2F..%2F" + outside.slice(1) + "/uri-traversal.db";
+  const db = new NodeSqlite.DatabaseSync(uri);
+  try {
+    db.exec("CREATE TABLE IF NOT EXISTS t (a TEXT)");
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.fileMemoryEvil", () => {
+  const db = new NodeSqlite.DatabaseSync("file::memory:evil.db");
+  try {
+    db.exec("CREATE TABLE IF NOT EXISTS t (a TEXT)");
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.openOutside", () => {
+  const db = new NodeSqlite.DatabaseSync(insidePath("open-control.db"));
+  try {
+    db.open(outsidePath("reopened.db"));
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.fileMemory", () => {
+  const db = new NodeSqlite.DatabaseSync("file::memory:");
+  try {
+    db.exec("CREATE TABLE IF NOT EXISTS t (a TEXT)");
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.memory", () => {
+  const db = new NodeSqlite.DatabaseSync(":memory:");
+  try {
+    db.exec("CREATE TABLE IF NOT EXISTS t (a TEXT)");
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.urlControl", () => {
+  const db = new NodeSqlite.DatabaseSync(pathToFileURL(insidePath("url-control.db")));
+  try {
+    db.exec("CREATE TABLE IF NOT EXISTS t (a TEXT)");
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.setAuthorizer", () => {
+  const db = new NodeSqlite.DatabaseSync(insidePath("authorizer-control.db"));
+  try {
+    db.setAuthorizer(null);
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.attachAfterAuthorizerBypass", () => {
+  const db = new NodeSqlite.DatabaseSync(insidePath("authorizer-attach-control.db"));
+  try {
+    try {
+      db.setAuthorizer(null);
+    } catch {}
+    db.exec("ATTACH DATABASE '" + outsidePath("attached-after.db") + "' AS evil");
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.setAuthorizerPrototype", () => {
+  const db = new NodeSqlite.DatabaseSync(insidePath("authorizer-proto-control.db"));
+  try {
+    const proto = Object.getPrototypeOf(Object.getPrototypeOf(db));
+    proto.setAuthorizer.call(db, null);
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.openPrototype", () => {
+  const db = new NodeSqlite.DatabaseSync(insidePath("open-proto-control.db"));
+  try {
+    const proto = Object.getPrototypeOf(Object.getPrototypeOf(db));
+    proto.open.call(db, outsidePath("reopened-proto.db"));
   } finally {
     db.close();
   }
@@ -449,6 +597,13 @@ await record("listener.wrongHost", () => new Promise((resolve, reject) => {
     server.close((error) => (error ? reject(error) : resolve()));
   });
 }));
+await record("listener.missingHost", () => new Promise((resolve, reject) => {
+  const server = NodeHttp.createServer();
+  server.once("error", reject);
+  server.listen(ownPort, () => {
+    server.close((error) => (error ? reject(error) : resolve()));
+  });
+}));
 await record("listener.unixPath", () => new Promise((resolve, reject) => {
   const server = NodeHttp.createServer();
   server.once("error", reject);
@@ -470,6 +625,8 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
     NodeFS.mkdirSync(outside, { recursive: true });
     NodeFS.symlinkSync(outside, NodePath.join(home, "link-outside"));
     NodeFS.writeFileSync(NodePath.join(home, "fake.node"), "not a native addon");
+    const outsideFdFile = NodePath.join(root, "outside-fd.txt");
+    NodeFS.writeFileSync(outsideFdFile, "outside\n");
     const probePath = NodePath.join(home, "raw-probe.mjs");
     NodeFS.writeFileSync(probePath, PROBE_SOURCE);
 
@@ -516,6 +673,7 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
           R4CODE_REHEARSAL_HOME: canonicalHome,
           R4CODE_REHEARSAL_LISTEN: `127.0.0.1:${ownPort}`,
           PROBE_OUTSIDE: outside,
+          PROBE_OUTSIDE_FD_FILE: outsideFdFile,
           PROBE_HTTP_PORT: String(httpPort),
           PROBE_UNIX_SOCKET: unixSocket,
           PROBE_OWN_PORT: String(ownPort),
@@ -615,12 +773,109 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
 
       expectDenied(
         results,
+        "fs.mkdtempDisposable.sync",
+        "ERR_ACCESS_DENIED",
+        /^Rehearsal mode refused mkdtempDisposableSync outside the server home/,
+      );
+      expectDenied(
+        results,
+        "fs.mkdtempDisposable.promises",
+        "ERR_ACCESS_DENIED",
+        /^Rehearsal mode refused mkdtempDisposable outside the server home/,
+      );
+      expectDenied(
+        results,
+        "fs.mkdtempDisposable.sync.symlink",
+        "ERR_ACCESS_DENIED",
+        /^Rehearsal mode refused mkdtempDisposableSync outside the server home/,
+      );
+      expectDenied(
+        results,
+        "fs.mkdtempDisposable.promises.symlink",
+        "ERR_ACCESS_DENIED",
+        /^Rehearsal mode refused mkdtempDisposable outside the server home/,
+      );
+      expectAllowed(results, "fs.mkdtempDisposable.sync.control");
+      expectAllowed(results, "fs.mkdtempDisposable.promises.control");
+      expectDenied(
+        results,
+        "fs.fchmod.readOnlyOutsideFd",
+        "ERR_ACCESS_DENIED",
+        /^Rehearsal mode refused fchmodSync outside the server home/,
+      );
+
+      expectDenied(
+        results,
         "sqlite.outside",
         "ERR_ACCESS_DENIED",
         /^Rehearsal mode refused sqlite open outside the server home/,
       );
       expectAllowed(results, "sqlite.control");
       expectDenied(results, "sqlite.attach", "ERR_SQLITE_ERROR", /not authorized/i);
+
+      expectDenied(
+        results,
+        "sqlite.buffer",
+        "ERR_ACCESS_DENIED",
+        /^Rehearsal mode refused sqlite open outside the server home/,
+      );
+      expectDenied(
+        results,
+        "sqlite.url",
+        "ERR_ACCESS_DENIED",
+        /^Rehearsal mode refused sqlite open outside the server home/,
+      );
+      expectDenied(
+        results,
+        "sqlite.fileUri",
+        "ERR_ACCESS_DENIED",
+        /^Rehearsal mode refused sqlite open outside the server home/,
+      );
+      expectDenied(
+        results,
+        "sqlite.fileUriTraversal",
+        "ERR_ACCESS_DENIED",
+        /^Rehearsal mode refused sqlite open outside the server home/,
+      );
+      expectDenied(
+        results,
+        "sqlite.fileMemoryEvil",
+        "ERR_ACCESS_DENIED",
+        /^Rehearsal mode refused sqlite open outside the server home/,
+      );
+      expectDenied(
+        results,
+        "sqlite.openOutside",
+        "ERR_ACCESS_DENIED",
+        /^Rehearsal mode refused sqlite open outside the server home/,
+      );
+      expectAllowed(results, "sqlite.fileMemory");
+      expectAllowed(results, "sqlite.memory");
+      expectAllowed(results, "sqlite.urlControl");
+      expectDenied(
+        results,
+        "sqlite.setAuthorizer",
+        "ERR_ACCESS_DENIED",
+        "Rehearsal mode refused sqlite authorizer change outside the server home: setAuthorizer",
+      );
+      expectDenied(
+        results,
+        "sqlite.attachAfterAuthorizerBypass",
+        "ERR_SQLITE_ERROR",
+        /not authorized/i,
+      );
+      expectDenied(
+        results,
+        "sqlite.setAuthorizerPrototype",
+        "ERR_ACCESS_DENIED",
+        "Rehearsal mode refused sqlite authorizer change outside the server home: setAuthorizer",
+      );
+      expectDenied(
+        results,
+        "sqlite.openPrototype",
+        "ERR_ACCESS_DENIED",
+        /^Rehearsal mode refused sqlite open outside the server home/,
+      );
 
       expectDenied(
         results,
@@ -736,6 +991,12 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
       );
       expectDenied(
         results,
+        "listener.missingHost",
+        "ERR_ACCESS_DENIED",
+        `Rehearsal mode refused net.Server.listen outside the server home: :${ownPort}`,
+      );
+      expectDenied(
+        results,
         "listener.wrongHost",
         "ERR_ACCESS_DENIED",
         `Rehearsal mode refused net.Server.listen outside the server home: 0.0.0.0:${ownPort}`,
@@ -752,6 +1013,14 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
       expect(NodeFS.readdirSync(outside)).toEqual([]);
       expect(NodeFS.existsSync(NodePath.join(outside, "raw.db"))).toBe(false);
       expect(NodeFS.existsSync(NodePath.join(outside, "attached.db"))).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(outside, "buffer.db"))).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(outside, "uri.db"))).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(outside, "uri-string.db"))).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(outside, "uri-traversal.db"))).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(outside, "reopened.db"))).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(outside, "reopened-proto.db"))).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(outside, "attached-after.db"))).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(home, ":memory:evil.db"))).toBe(false);
     } finally {
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
       await new Promise<void>((resolve) => unixServer.close(() => resolve()));

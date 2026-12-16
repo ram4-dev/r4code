@@ -115,6 +115,25 @@ it("bounds supervisor output and never runs a disallowed git command", async () 
     expect(oversized.ok).toBe(false);
     expect(oversized.error).toMatch(/output|size|large|limit/i);
 
+    const callerBound = await handleRehearsalSupervisorMessage(
+      {
+        type: "git",
+        args: ["rev-parse", "--show-toplevel"],
+        cwd: repo,
+        maxOutputBytes: 4,
+      },
+      { maxOutputBytes: 1024, homeDir: root },
+    );
+    expect(callerBound.ok).toBe(false);
+    expect(callerBound.error).toMatch(/output|size|large|limit/i);
+
+    const callerTimedOut = await handleRehearsalSupervisorMessage(
+      { type: "git", args: ["status", "--porcelain=v2"], cwd: repo, timeoutMs: 1 },
+      { timeoutMs: 30_000, homeDir: root },
+    );
+    expect(callerTimedOut.ok).toBe(false);
+    expect(callerTimedOut.error).toMatch(/timed out/i);
+
     const disallowed = await handleRehearsalSupervisorMessage(
       {
         type: "git",
@@ -125,6 +144,83 @@ it("bounds supervisor output and never runs a disallowed git command", async () 
     );
     expect(disallowed.ok).toBe(false);
     expect(disallowed.error).toMatch(/allow|denied|rejected|git/i);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("never runs git write commands through supervisor IPC", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-write-"));
+  const repo = NodePath.join(root, "repo");
+  try {
+    NodeFS.mkdirSync(repo, { recursive: true });
+    runGit(repo, ["init", "-q", "-b", "main"]);
+    NodeFS.writeFileSync(NodePath.join(repo, "README.md"), "# rehearsal\n");
+    runGit(repo, ["add", "-A"]);
+    runGit(repo, [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    ]);
+    const refsBefore = NodeChildProcess.execFileSync(
+      "git",
+      ["for-each-ref", "--format=%(refname) %(objectname)"],
+      { cwd: repo, encoding: "utf8" },
+    );
+    const headBefore = NodeChildProcess.execFileSync("git", ["symbolic-ref", "HEAD"], {
+      cwd: repo,
+      encoding: "utf8",
+    });
+    const indexBefore = NodeFS.readFileSync(NodePath.join(repo, ".git", "index"));
+
+    const writeCommands = [
+      ["branch", "escaped-branch", "HEAD"],
+      ["branch", "--no-track", "--", "escaped-2", "HEAD"],
+      ["branch", "-v", "escaped-3", "HEAD"],
+      ["branch", "--format=%(refname)", "escaped-4", "HEAD"],
+      ["symbolic-ref", "HEAD", "refs/heads/escaped-branch"],
+    ];
+    for (const args of writeCommands) {
+      const result = await handleRehearsalSupervisorMessage(
+        { type: "git", args, cwd: repo },
+        { homeDir: root },
+      );
+      expect(result.ok, args.join(" ")).toBe(false);
+      expect(result.error, args.join(" ")).toMatch(/allowlist|rejected/i);
+    }
+
+    for (const args of [
+      ["branch", "--show-current"],
+      ["symbolic-ref", "--quiet", "HEAD"],
+      ["branch", "--list", "main"],
+    ]) {
+      const result = await handleRehearsalSupervisorMessage(
+        { type: "git", args, cwd: repo },
+        { homeDir: root },
+      );
+      expect(result.ok, args.join(" ")).toBe(true);
+      expect(result.exitCode, args.join(" ")).toBe(0);
+    }
+
+    const refsAfter = NodeChildProcess.execFileSync(
+      "git",
+      ["for-each-ref", "--format=%(refname) %(objectname)"],
+      { cwd: repo, encoding: "utf8" },
+    );
+    const headAfter = NodeChildProcess.execFileSync("git", ["symbolic-ref", "HEAD"], {
+      cwd: repo,
+      encoding: "utf8",
+    });
+    const indexAfter = NodeFS.readFileSync(NodePath.join(repo, ".git", "index"));
+    expect(refsAfter).toBe(refsBefore);
+    expect(refsAfter).not.toMatch(/escaped/);
+    expect(headAfter).toBe(headBefore);
+    expect(indexAfter.equals(indexBefore)).toBe(true);
   } finally {
     NodeFS.rmSync(root, { recursive: true, force: true });
   }

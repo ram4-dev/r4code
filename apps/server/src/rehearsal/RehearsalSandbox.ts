@@ -232,12 +232,28 @@ export const handleRehearsalSupervisorMessage = async (
     options.homeDir ??
     process.env.R4CODE_REHEARSAL_HOME ??
     NodePath.join(NodeOS.tmpdir(), "r4code-rehearsal");
+  const maxOutputBytesLimit = options.maxOutputBytes ?? REHEARSAL_SUPERVISOR_LIMITS.maxOutputBytes;
+  const timeoutMsLimit = options.timeoutMs ?? REHEARSAL_SUPERVISOR_LIMITS.timeoutMs;
+  const requestedMaxOutputBytes = message.maxOutputBytes;
+  const requestedTimeoutMs = message.timeoutMs;
+  const maxOutputBytes =
+    typeof requestedMaxOutputBytes === "number" &&
+    Number.isFinite(requestedMaxOutputBytes) &&
+    requestedMaxOutputBytes > 0
+      ? Math.min(Math.floor(requestedMaxOutputBytes), maxOutputBytesLimit)
+      : maxOutputBytesLimit;
+  const timeoutMs =
+    typeof requestedTimeoutMs === "number" &&
+    Number.isFinite(requestedTimeoutMs) &&
+    requestedTimeoutMs > 0
+      ? Math.min(Math.floor(requestedTimeoutMs), timeoutMsLimit)
+      : timeoutMsLimit;
   const result = await runRehearsalGitRead({
     cwd,
     args,
     homeDir,
-    maxOutputBytes: options.maxOutputBytes ?? REHEARSAL_SUPERVISOR_LIMITS.maxOutputBytes,
-    timeoutMs: options.timeoutMs ?? REHEARSAL_SUPERVISOR_LIMITS.timeoutMs,
+    maxOutputBytes,
+    timeoutMs,
   });
   if (result.error !== undefined) {
     return { ok: false, error: result.error };

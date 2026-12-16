@@ -14,10 +14,9 @@ concurrency:
 jobs:
   gemini:
     name: Gemini
-    # Drafts are not ready for review; ready_for_review runs it. Skipping here rather than in the reusable job leaves
-    # no skipped `Gemini / review` check, which the ruleset would count as passed. Never skip an edit: a skipped run
-    # that is the newest leaves the required check without a state.
-    if: ${{ !github.event.pull_request.draft }}
+    # Never skip at the caller: a skipped run that is the newest leaves the check without a state.
+    # agent-review.yml decides drafts from the live PR state, not from this event payload, which races with
+    # ready_for_review.
     uses: ./.github/workflows/agent-review.yml
     permissions: { contents: read, pull-requests: write }
     with: { reviewer: gemini, title: Gemini }

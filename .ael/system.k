@@ -950,6 +950,9 @@ ael.Operation(ref.component("server"), "run_voice_task") {
 
 # ---------------------------------------------------------------------------
 # Anchors and verifiers for the server, persistence, and MCP contracts.
+# Guide: anchor a narrow named function or class, never a const whose initializer is a whole
+# implementation (for example make = Effect.gen(...)): a const's signature includes its
+# initializer, so editing its body triggers drift/signature-changed.
 # ---------------------------------------------------------------------------
 
 impl.Bind(ref.interface("t3_wire_protocol")) {
@@ -1033,7 +1036,7 @@ impl.Bind(ref.component("server").operation("post_board")) {
 
 impl.Bind(ref.component("server").operation("deliver_board_post")) {
     code = [
-        impl.symbol("make", file = "apps/server/src/board/ProjectBoard.ts", purpose = "Runs per-recipient delivery retries and per-post serialization.")
+        impl.symbol("deliverBoardPost", file = "apps/server/src/board/ProjectBoard.ts", purpose = "Runs per-recipient delivery retries and per-post serialization.")
     ]
 }
 

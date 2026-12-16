@@ -1,6 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
+import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import { rehearsalWritableDirectories } from "./RehearsalBoundaries.ts";
 import {
@@ -23,10 +26,38 @@ export interface RehearsalSupervisorProcessInput {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 
+const resolveSupervisorGitExecutable = (env: NodeJS.ProcessEnv): string | undefined => {
+  const pathValue = env.PATH ?? "";
+  const extensions =
+    HostProcess.Platform.defaultValue() === "win32"
+      ? (env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";")
+      : [""];
+  for (const directory of pathValue.split(NodePath.delimiter)) {
+    if (directory.length === 0) continue;
+    const resolvedDirectory = NodePath.resolve(directory);
+    for (const extension of extensions) {
+      const candidate = NodePath.join(resolvedDirectory, `git${extension}`);
+      try {
+        if (!NodeFS.statSync(candidate).isFile()) continue;
+        NodeFS.accessSync(candidate, NodeFS.constants.X_OK);
+        return candidate;
+      } catch {
+        // Try the next PATH entry.
+      }
+    }
+  }
+  return undefined;
+};
+
 export const runRehearsalSupervisorProcess = (
   input: RehearsalSupervisorProcessInput,
 ): Promise<number> =>
   new Promise((resolve, reject) => {
+    const gitExecutable = resolveSupervisorGitExecutable(input.env ?? process.env);
+    if (gitExecutable === undefined) {
+      reject(new Error("Rehearsal mode requires a git executable on PATH."));
+      return;
+    }
     for (const directory of [input.homeDir, ...rehearsalWritableDirectories(input.homeDir)]) {
       NodeFS.mkdirSync(directory, { recursive: true });
     }
@@ -79,6 +110,7 @@ export const runRehearsalSupervisorProcess = (
         homeDir: input.homeDir,
         maxOutputBytes: REHEARSAL_SUPERVISOR_LIMITS.maxOutputBytes,
         timeoutMs: REHEARSAL_SUPERVISOR_LIMITS.timeoutMs,
+        gitExecutable,
       }).then(
         (result) => {
           if (child.connected) {

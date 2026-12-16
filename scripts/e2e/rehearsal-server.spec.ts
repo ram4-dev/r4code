@@ -639,6 +639,11 @@ test("rehearsal supervisor confines git IPC to repositories inside the sandbox h
         "",
       ].join("\n"),
     );
+    const poisonDir = NodePath.join(root, "poison-bin");
+    NodeFS.mkdirSync(poisonDir, { recursive: true });
+    const poisonGit = NodePath.join(poisonDir, "git");
+    NodeFS.writeFileSync(poisonGit, "#!/bin/sh\nprintf 'poison git used\\n' >&2\nexit 97\n");
+    NodeFS.chmodSync(poisonGit, 0o755);
     const runtimeUrl = NodeURL.pathToFileURL(
       NodePath.join(REPO_ROOT, "apps/server/src/rehearsal/RehearsalSupervisorRuntime.ts"),
     ).href;
@@ -646,7 +651,8 @@ test("rehearsal supervisor confines git IPC to repositories inside the sandbox h
       driver,
       [
         `import { runRehearsalSupervisorProcess } from ${JSON.stringify(runtimeUrl)};`,
-        "const code = await runRehearsalSupervisorProcess({",
+        'process.env.PATH = "/usr/bin:/bin";',
+        "const supervisor = runRehearsalSupervisorProcess({",
         `  homeDir: ${JSON.stringify(NodeFS.realpathSync(home))},`,
         '  host: "127.0.0.1",',
         `  port: ${await allocatePort()},`,
@@ -654,6 +660,8 @@ test("rehearsal supervisor confines git IPC to repositories inside the sandbox h
         `  argv: [${JSON.stringify(probe)}],`,
         "  env: process.env,",
         "});",
+        `process.env.PATH = ${JSON.stringify(poisonDir)};`,
+        "const code = await supervisor;",
         "process.exit(code);",
         "",
       ].join("\n"),

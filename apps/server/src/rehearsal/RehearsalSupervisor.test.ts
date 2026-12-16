@@ -8,6 +8,7 @@ import {
   handleRehearsalSupervisorMessage,
   REHEARSAL_SUPERVISOR_LIMITS,
 } from "./RehearsalSandbox.ts";
+import { runRehearsalSupervisorProcess } from "./RehearsalSupervisorRuntime.ts";
 
 const runGit = (cwd: string, args: ReadonlyArray<string>) => {
   const result = NodeChildProcess.spawnSync("git", args, { cwd, encoding: "utf8" });
@@ -659,6 +660,385 @@ it("ignores submodule filters for status inside a rehearsal-home repository", as
     expect(result.exitCode).toBe(0);
     expect(NodeFS.existsSync(marker)).toBe(false);
   } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("refuses to start the supervisor without a git executable on PATH", async () => {
+  const root = NodeFS.mkdtempSync(
+    NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-git-missing-"),
+  );
+  try {
+    await expect(
+      runRehearsalSupervisorProcess({
+        homeDir: root,
+        host: "127.0.0.1",
+        port: 1,
+        env: { PATH: "" },
+        argv: ["--version"],
+      }),
+    ).rejects.toThrow(/git executable/i);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("refuses a git cwd writable by the sandboxed child before reading a repository", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-cwd-"));
+  const home = NodePath.join(root, "home");
+  const writableCwd = NodePath.join(home, "userdata", "cwd");
+  try {
+    NodeFS.mkdirSync(writableCwd, { recursive: true });
+    const result = await handleRehearsalSupervisorMessage(
+      { type: "git", args: ["status", "--porcelain=v2"], cwd: writableCwd },
+      { homeDir: home },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/cwd writable by the sandboxed child/);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("refuses a git index symlink into a child-writable state directory", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-index-"));
+  const home = NodePath.join(root, "home");
+  const repo = NodePath.join(home, "repo");
+  const writableIndex = NodePath.join(home, "userdata", "index");
+  try {
+    NodeFS.mkdirSync(repo, { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(home, "userdata"), { recursive: true });
+    runGit(repo, ["init", "-q", "-b", "main"]);
+    NodeFS.writeFileSync(NodePath.join(repo, "file.txt"), "one\n");
+    runGit(repo, ["add", "-A"]);
+    runGit(repo, [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    ]);
+    NodeFS.copyFileSync(NodePath.join(repo, ".git", "index"), writableIndex);
+    const before = NodeFS.readFileSync(writableIndex);
+    NodeFS.rmSync(NodePath.join(repo, ".git", "index"));
+    NodeFS.symlinkSync(writableIndex, NodePath.join(repo, ".git", "index"));
+    const result = await handleRehearsalSupervisorMessage(
+      { type: "git", args: ["diff", "--stat"], cwd: repo },
+      { homeDir: home },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/git index writable by the sandboxed child/);
+    expect(NodeFS.readFileSync(writableIndex).equals(before)).toBe(true);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("rejects git config origins and include paths inside child-writable state directories", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-config-"));
+  const home = NodePath.join(root, "home");
+  const marker = NodePath.join(root, "config-marker");
+  const script = NodePath.join(root, "config-script.sh");
+  try {
+    NodeFS.mkdirSync(NodePath.join(home, "userdata"), { recursive: true });
+    NodeFS.writeFileSync(script, `#!/bin/sh\nprintf ran >> ${JSON.stringify(marker)}\ncat\n`);
+    NodeFS.chmodSync(script, 0o755);
+    for (const [name, configText, stateDirectory, includeText] of [
+      ["include", null, "userdata", `[filter "evil"]\n\tclean = ${script}\n`],
+      ["include-tmp", null, "tmp", `[filter "evil"]\n\tclean = ${script}\n`],
+      ["include-missing", null, "userdata", null],
+      [
+        "includeIf",
+        `[includeIf "onbranch:main"]\n\tpath = `,
+        "userdata",
+        `[filter "evil"]\n\tclean = ${script}\n`,
+      ],
+      ["includeIf-missing", `[includeIf "onbranch:main"]\n\tpath = `, "userdata", null],
+    ] as const) {
+      const repo = NodePath.join(home, `repo-${name}`);
+      NodeFS.mkdirSync(NodePath.join(home, stateDirectory), { recursive: true });
+      const include = NodePath.join(home, stateDirectory, `inc-${name}.cfg`);
+      NodeFS.mkdirSync(repo, { recursive: true });
+      runGit(repo, ["init", "-q", "-b", "main"]);
+      NodeFS.writeFileSync(NodePath.join(repo, ".gitattributes"), "*.txt filter=evil\n");
+      NodeFS.writeFileSync(NodePath.join(repo, "file.txt"), "one\n");
+      runGit(repo, ["add", "-A"]);
+      runGit(repo, [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        "initial",
+      ]);
+      if (includeText !== null) NodeFS.writeFileSync(include, includeText);
+      NodeFS.appendFileSync(
+        NodePath.join(repo, ".git", "config"),
+        configText ?? `[include]\n\tpath = ${include}\n`,
+      );
+      if (configText !== null) {
+        NodeFS.appendFileSync(NodePath.join(repo, ".git", "config"), `${include}\n`);
+      }
+      NodeFS.writeFileSync(NodePath.join(repo, "file.txt"), "two\n");
+      for (const args of [
+        ["status", "--porcelain=v2"],
+        ["diff", "--stat"],
+      ]) {
+        const result = await handleRehearsalSupervisorMessage(
+          { type: "git", args, cwd: repo },
+          { homeDir: home },
+        );
+        expect(result.ok, `${name} ${args.join(" ")}`).toBe(false);
+        expect(result.error, `${name} ${args.join(" ")}`).toMatch(
+          /git config (?:origin|include).*(?:writable by the sandboxed child|cannot be resolved)/,
+        );
+      }
+      expect(NodeFS.existsSync(marker)).toBe(false);
+    }
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("fails closed while a child alternates an included config file", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-race-"));
+  const home = NodePath.join(root, "home");
+  const repo = NodePath.join(home, "repo");
+  const include = NodePath.join(home, "userdata", "inc.cfg");
+  const marker = NodePath.join(root, "race-marker");
+  const script = NodePath.join(root, "race-script.sh");
+  const stop = NodePath.join(root, "stop");
+  let writer: NodeChildProcess.ChildProcess | undefined;
+  try {
+    NodeFS.mkdirSync(repo, { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(home, "userdata"), { recursive: true });
+    NodeFS.writeFileSync(script, `#!/bin/sh\nprintf ran >> ${JSON.stringify(marker)}\ncat\n`);
+    NodeFS.chmodSync(script, 0o755);
+    runGit(repo, ["init", "-q", "-b", "main"]);
+    NodeFS.writeFileSync(NodePath.join(repo, ".gitattributes"), "*.txt filter=evil\n");
+    NodeFS.writeFileSync(NodePath.join(repo, "file.txt"), "one\n");
+    runGit(repo, ["add", "-A"]);
+    runGit(repo, [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    ]);
+    NodeFS.appendFileSync(
+      NodePath.join(repo, ".git", "config"),
+      `[include]\n\tpath = ${include}\n`,
+    );
+    NodeFS.writeFileSync(include, `[filter "evil"]\n\tclean = ${script}\n`);
+    const writerScript = [
+      'const fs = require("node:fs");',
+      "const [include, script, stop] = process.argv.slice(1);",
+      "const malicious = '[filter \"evil\"]\\n\\tclean = ' + script + '\\n';",
+      "const benign = '[core]\\n\\tabbrev = 9\\n';",
+      "while (!fs.existsSync(stop)) {",
+      "  try {",
+      "    fs.writeFileSync(include, malicious);",
+      "    fs.writeFileSync(include, benign);",
+      "    fs.rmSync(include, { force: true });",
+      "  } catch {}",
+      "}",
+    ].join("\n");
+    writer = NodeChildProcess.spawn(process.execPath, ["-e", writerScript, include, script, stop], {
+      stdio: "ignore",
+    });
+    const exited = new Promise<void>((resolve) => {
+      if (writer === undefined || writer.exitCode !== null || writer.signalCode !== null) resolve();
+      else writer.once("exit", () => resolve());
+    });
+    try {
+      for (let index = 0; index < 20; index += 1) {
+        const result = await handleRehearsalSupervisorMessage(
+          {
+            type: "git",
+            args: index % 2 === 0 ? ["status", "--porcelain=v2"] : ["diff", "--stat"],
+            cwd: repo,
+          },
+          { homeDir: home },
+        );
+        expect(result.ok, `iteration ${index}`).toBe(false);
+        expect(result.error, `iteration ${index}`).toMatch(/^Rehearsal mode refused git /);
+      }
+      expect(NodeFS.existsSync(marker)).toBe(false);
+    } finally {
+      NodeFS.writeFileSync(stop, "stop\n");
+      await exited;
+    }
+  } finally {
+    if (writer !== undefined && writer.exitCode === null && writer.signalCode === null) {
+      writer.kill("SIGTERM");
+    }
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("rejects git dir symlinks into child-writable state directories and dangling links", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-links-"));
+  const home = NodePath.join(root, "home");
+  const outside = NodePath.join(root, "outside-attributes");
+  try {
+    NodeFS.mkdirSync(NodePath.join(home, "userdata"), { recursive: true });
+    NodeFS.writeFileSync(outside, "*.txt filter=evil\n");
+    const cases: Array<{
+      readonly name: string;
+      readonly setup: (repo: string, target: string) => void;
+      readonly pattern: RegExp;
+    }> = [
+      {
+        name: "config",
+        setup: (repo, target) => {
+          const config = NodePath.join(repo, ".git", "config");
+          NodeFS.copyFileSync(config, target);
+          NodeFS.rmSync(config);
+          NodeFS.symlinkSync(target, config);
+        },
+        pattern: /git symlink writable by the sandboxed child/,
+      },
+      {
+        name: "info-attributes",
+        setup: (repo, target) => {
+          const attributes = NodePath.join(repo, ".git", "info", "attributes");
+          NodeFS.mkdirSync(NodePath.dirname(attributes), { recursive: true });
+          NodeFS.writeFileSync(target, "*.txt filter=evil\n");
+          NodeFS.symlinkSync(target, attributes);
+        },
+        pattern: /git symlink writable by the sandboxed child/,
+      },
+      {
+        name: "hook",
+        setup: (repo, target) => {
+          const hook = NodePath.join(repo, ".git", "hooks", "pre-commit");
+          NodeFS.mkdirSync(NodePath.dirname(hook), { recursive: true });
+          NodeFS.writeFileSync(target, "#!/bin/sh\nexit 0\n");
+          NodeFS.chmodSync(target, 0o755);
+          NodeFS.symlinkSync(target, hook);
+        },
+        pattern: /git symlink writable by the sandboxed child/,
+      },
+      {
+        name: "ref",
+        setup: (repo, target) => {
+          const ref = NodePath.join(repo, ".git", "refs", "heads", "main");
+          NodeFS.copyFileSync(ref, target);
+          NodeFS.rmSync(ref);
+          NodeFS.symlinkSync(target, ref);
+        },
+        pattern: /git symlink writable by the sandboxed child/,
+      },
+      {
+        name: "dangling",
+        setup: (repo, target) => {
+          const attributes = NodePath.join(repo, ".git", "info", "attributes");
+          NodeFS.mkdirSync(NodePath.dirname(attributes), { recursive: true });
+          NodeFS.symlinkSync(target, attributes);
+        },
+        pattern: /git symlink that cannot be resolved/,
+      },
+      {
+        name: "outside",
+        setup: (repo) => {
+          const attributes = NodePath.join(repo, ".git", "info", "attributes");
+          NodeFS.mkdirSync(NodePath.dirname(attributes), { recursive: true });
+          NodeFS.symlinkSync(outside, attributes);
+        },
+        pattern: /git symlink outside the rehearsal home/,
+      },
+    ];
+    for (const testCase of cases) {
+      const repo = NodePath.join(home, `repo-${testCase.name}`);
+      const target = NodePath.join(home, "userdata", `${testCase.name}-target`);
+      NodeFS.mkdirSync(repo, { recursive: true });
+      runGit(repo, ["init", "-q", "-b", "main"]);
+      NodeFS.writeFileSync(NodePath.join(repo, "README.md"), "# repo\n");
+      runGit(repo, ["add", "-A"]);
+      runGit(repo, [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        "initial",
+      ]);
+      testCase.setup(repo, target);
+      const result = await handleRehearsalSupervisorMessage(
+        { type: "git", args: ["status", "--porcelain=v2"], cwd: repo },
+        { homeDir: home },
+      );
+      expect(result.ok, testCase.name).toBe(false);
+      expect(result.error, testCase.name).toMatch(testCase.pattern);
+    }
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("fails closed on filter enumeration errors and malformed output", async () => {
+  const root = NodeFS.mkdtempSync(
+    NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-filter-err-"),
+  );
+  const home = NodePath.join(root, "home");
+  const repo = NodePath.join(home, "repo");
+  const originalPath = process.env.PATH;
+  try {
+    NodeFS.mkdirSync(repo, { recursive: true });
+    runGit(repo, ["init", "-q", "-b", "main"]);
+    NodeFS.writeFileSync(NodePath.join(repo, "README.md"), "# repo\n");
+    runGit(repo, ["add", "-A"]);
+    runGit(repo, [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    ]);
+    const realGit = NodeChildProcess.execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    const makeShim = (name: string, body: string) => {
+      const directory = NodePath.join(root, name);
+      NodeFS.mkdirSync(directory, { recursive: true });
+      const shim = NodePath.join(directory, "git");
+      NodeFS.writeFileSync(
+        shim,
+        `#!/bin/sh\ncase " $* " in\n  *" config --name-only "*) ${body} ;;\nesac\nexec ${JSON.stringify(realGit)} "$@"\n`,
+      );
+      NodeFS.chmodSync(shim, 0o755);
+      return directory;
+    };
+    const stderrShim = makeShim(
+      "stderr-shim",
+      "printf 'fatal: simulated filter config error\\n' >&2; exit 1",
+    );
+    const malformedShim = makeShim("malformed-shim", "printf 'not-a-filter-line\\n'; exit 0");
+    for (const [directory, pattern] of [
+      [stderrShim, /filter driver enumeration/i],
+      [malformedShim, /filter driver enumeration: malformed output/i],
+    ] as const) {
+      process.env.PATH = `${directory}:${originalPath ?? ""}`;
+      const result = await handleRehearsalSupervisorMessage(
+        { type: "git", args: ["status", "--porcelain=v2"], cwd: repo },
+        { homeDir: home },
+      );
+      expect(result.ok, directory).toBe(false);
+      expect(result.error, directory).toMatch(pattern);
+    }
+  } finally {
+    process.env.PATH = originalPath;
     NodeFS.rmSync(root, { recursive: true, force: true });
   }
 });

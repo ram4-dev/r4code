@@ -525,7 +525,7 @@ it.effect("pins GIT_DIR and GIT_WORK_TREE to the checked repository for helper i
       const shim = NodePath.join(shimDir, "git");
       NodeFS.writeFileSync(
         shim,
-        `#!/bin/sh\nprintf '%s|%s|%s\\n' "\${GIT_DIR-}" "\${GIT_WORK_TREE-}" "$*" >> ${JSON.stringify(log)}\nexec ${JSON.stringify(realGit)} "$@"\n`,
+        `#!/bin/sh\nprintf '%s|%s|%s|%s\\n' "\${GIT_DIR-}" "\${GIT_WORK_TREE-}" "$*" "$0" >> ${JSON.stringify(log)}\nexec ${JSON.stringify(realGit)} "$@"\n`,
       );
       NodeFS.chmodSync(shim, 0o755);
       process.env.PATH = `${shimDir}:${originalPath ?? ""}`;
@@ -547,6 +547,66 @@ it.effect("pins GIT_DIR and GIT_WORK_TREE to the checked repository for helper i
       );
       expect(filterLine).toBeDefined();
       expect(filterLine?.startsWith(pinned)).toBe(true);
+      for (const line of [statusLine, filterLine]) {
+        const executable = line?.split("|")[3] ?? "";
+        expect(NodePath.isAbsolute(executable)).toBe(true);
+        expect(NodeFS.realpathSync(executable)).toBe(NodeFS.realpathSync(shim));
+      }
+    } finally {
+      process.env.PATH = originalPath;
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  }),
+);
+
+it.effect("uses the pinned absolute git executable instead of a PATH lookup", () =>
+  Effect.promise(async () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-git-exec-"));
+    const originalPath = process.env.PATH;
+    try {
+      const home = NodePath.join(root, "home");
+      const repo = NodePath.join(home, "repo");
+      const goodDir = NodePath.join(root, "good-bin");
+      const badDir = NodePath.join(root, "bad-bin");
+      NodeFS.mkdirSync(repo, { recursive: true });
+      NodeFS.mkdirSync(goodDir, { recursive: true });
+      NodeFS.mkdirSync(badDir, { recursive: true });
+      const realGit =
+        ["/usr/bin/git", "/bin/git"].find((candidate) => NodeFS.existsSync(candidate)) ??
+        NodeChildProcess.execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+      const goodGit = NodePath.join(goodDir, "git");
+      NodeFS.writeFileSync(goodGit, `#!/bin/sh\nexec ${JSON.stringify(realGit)} "$@"\n`);
+      NodeFS.chmodSync(goodGit, 0o755);
+      const badGit = NodePath.join(badDir, "git");
+      NodeFS.writeFileSync(badGit, `#!/bin/sh\nprintf 'unexpected PATH git\\n' >&2\nexit 97\n`);
+      NodeFS.chmodSync(badGit, 0o755);
+      const git = (args: ReadonlyArray<string>) => {
+        const result = NodeChildProcess.spawnSync(realGit, [...args], {
+          cwd: repo,
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Rehearsal E2E",
+            GIT_AUTHOR_EMAIL: "rehearsal@example.invalid",
+            GIT_COMMITTER_NAME: "Rehearsal E2E",
+            GIT_COMMITTER_EMAIL: "rehearsal@example.invalid",
+          },
+          encoding: "utf8",
+        });
+        if (result.status !== 0) throw new Error(result.stderr ?? "");
+      };
+      git(["init", "-q", "-b", "main"]);
+      NodeFS.writeFileSync(NodePath.join(repo, "file.txt"), "one\n");
+      git(["add", "-A"]);
+      git(["commit", "-q", "-m", "initial"]);
+      process.env.PATH = `${badDir}:${originalPath ?? ""}`;
+      const result = await runRehearsalGitRead({
+        cwd: repo,
+        args: ["status", "--porcelain=v2"],
+        homeDir: home,
+        gitExecutable: goodGit,
+      });
+      expect(result.exitCode, result.stderr).toBe(0);
+      expect(result.stderr).not.toContain("unexpected PATH git");
     } finally {
       process.env.PATH = originalPath;
       NodeFS.rmSync(root, { recursive: true, force: true });

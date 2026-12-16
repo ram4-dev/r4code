@@ -195,6 +195,7 @@ export interface RehearsalSupervisorOptions {
   readonly maxOutputBytes?: number;
   readonly timeoutMs?: number;
   readonly homeDir?: string;
+  readonly gitExecutable?: string;
 }
 
 export interface RehearsalSupervisorResult {
@@ -264,6 +265,7 @@ export const handleRehearsalSupervisorMessage = async (
     homeDir,
     maxOutputBytes,
     timeoutMs,
+    ...(options.gitExecutable === undefined ? {} : { gitExecutable: options.gitExecutable }),
   });
   if (result.error !== undefined) {
     return { ok: false, error: result.error };

@@ -10,6 +10,8 @@ import type * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
 
+import * as HostProcess from "@t3tools/shared/HostProcess";
+
 import * as RehearsalPolicy from "./RehearsalPolicy.ts";
 
 export const REHEARSAL_GIT_DENIED = "Rehearsal mode refused this git command.";
@@ -689,14 +691,233 @@ const rehearsalWritableRoots = (home: string): ReadonlyArray<string> => {
 const isChildWritablePath = (target: string, home: string): boolean =>
   rehearsalWritableRoots(home).some((root) => isPathWithin(target, root));
 
+const resolveRehearsalGitExecutable = (): string | undefined => {
+  const pathValue = process.env.PATH ?? "";
+  const extensions =
+    HostProcess.Platform.defaultValue() === "win32"
+      ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";")
+      : [""];
+  for (const directory of pathValue.split(NodePath.delimiter)) {
+    if (directory.length === 0) continue;
+    const resolvedDirectory = NodePath.resolve(directory);
+    for (const extension of extensions) {
+      const candidate = NodePath.join(resolvedDirectory, `git${extension}`);
+      try {
+        if (!NodeFS.statSync(candidate).isFile()) continue;
+        NodeFS.accessSync(candidate, NodeFS.constants.X_OK);
+        return candidate;
+      } catch {
+        // Try the next PATH entry.
+      }
+    }
+  }
+  return undefined;
+};
+
+const MAX_REHEARSAL_GIT_CONFIG_BYTES = 4 * 1024 * 1024;
+
+const validateRehearsalGitConfigPath = (
+  label: "origin" | "include",
+  candidate: string,
+  home: string,
+): { readonly canonical?: string; readonly error?: string } => {
+  const canonical = canonicalExistingPath(candidate);
+  if (canonical === undefined) {
+    return {
+      error: `Rehearsal mode refused git config ${label} that cannot be resolved: ${candidate}`,
+    };
+  }
+  if (!isPathWithin(canonical, home)) {
+    return {
+      error: `Rehearsal mode refused git config ${label} outside the rehearsal home: ${candidate}`,
+    };
+  }
+  if (isChildWritablePath(canonical, home)) {
+    return {
+      error: `Rehearsal mode refused git config ${label} writable by the sandboxed child: ${candidate}`,
+    };
+  }
+  return { canonical };
+};
+
+const resolveRehearsalGitIncludeCandidate = (
+  value: string,
+  originDirectory: string,
+): string | undefined => {
+  if (value.length === 0) return undefined;
+  if (value === "~") return undefined;
+  if (value.startsWith("~/")) {
+    const home = process.env.HOME;
+    if (home === undefined || home.length === 0) return undefined;
+    return NodePath.join(home, value.slice(2));
+  }
+  if (value.startsWith("~")) return undefined;
+  return NodePath.isAbsolute(value) ? value : NodePath.resolve(originDirectory, value);
+};
+
+const isRehearsalGitIncludeKey = (key: string): boolean => {
+  const lower = key.toLowerCase();
+  return lower === "include.path" || (lower.startsWith("includeif.") && lower.endsWith(".path"));
+};
+
+const auditRehearsalGitDirectorySymlinks = (
+  directories: ReadonlyArray<string>,
+  home: string,
+  indexDirectories: ReadonlyArray<string>,
+): string | undefined => {
+  const visited = new Set<string>();
+  const indexDirSet = new Set(indexDirectories);
+  const visit = (directory: string): string | undefined => {
+    const canonicalDirectory = canonicalExistingPath(directory);
+    if (canonicalDirectory === undefined || !isPathWithin(canonicalDirectory, home)) {
+      return `Rehearsal mode refused git directory outside the rehearsal home: ${directory}`;
+    }
+    if (isChildWritablePath(canonicalDirectory, home)) {
+      return `Rehearsal mode refused git directory writable by the sandboxed child: ${directory}`;
+    }
+    if (visited.has(canonicalDirectory)) return undefined;
+    visited.add(canonicalDirectory);
+    let entries: ReadonlyArray<NodeFS.Dirent>;
+    try {
+      entries = NodeFS.readdirSync(directory, { withFileTypes: true });
+    } catch {
+      return `Rehearsal mode refused git directory that cannot be inspected: ${directory}`;
+    }
+    for (const entry of entries) {
+      const full = NodePath.join(directory, entry.name);
+      let stats: NodeFS.Stats;
+      try {
+        stats = NodeFS.lstatSync(full);
+      } catch {
+        return `Rehearsal mode refused git entry that cannot be inspected: ${full}`;
+      }
+      if (stats.isSymbolicLink()) {
+        const isIndex = entry.name === "index" && indexDirSet.has(canonicalDirectory);
+        const subject = isIndex ? "git index" : "git symlink";
+        const target = canonicalExistingPath(full);
+        if (target === undefined) {
+          return `Rehearsal mode refused ${subject} that cannot be resolved: ${full}`;
+        }
+        if (!isPathWithin(target, home)) {
+          return `Rehearsal mode refused ${subject} outside the rehearsal home: ${full}`;
+        }
+        if (isChildWritablePath(target, home)) {
+          return `Rehearsal mode refused ${subject} writable by the sandboxed child: ${full}`;
+        }
+        let targetIsDirectory = false;
+        try {
+          targetIsDirectory = NodeFS.statSync(full).isDirectory();
+        } catch {
+          return `Rehearsal mode refused ${subject} that cannot be resolved: ${full}`;
+        }
+        if (targetIsDirectory) {
+          const nested = visit(target);
+          if (nested !== undefined) return nested;
+        }
+        continue;
+      }
+      if (stats.isDirectory()) {
+        const nested = visit(full);
+        if (nested !== undefined) return nested;
+      }
+    }
+    return undefined;
+  };
+  for (const directory of directories) {
+    const error = visit(directory);
+    if (error !== undefined) return error;
+  }
+  return undefined;
+};
+
+const auditRehearsalGitConfig = (
+  gitExecutable: string,
+  repo: RehearsalGitRepositoryInfo,
+): string | undefined => {
+  const result = runRehearsalGitDiscovery(
+    gitExecutable,
+    repo.cwd,
+    repo.home,
+    ["config", "--includes", "--list", "--show-origin", "--null"],
+    repo.pin,
+    MAX_REHEARSAL_GIT_CONFIG_BYTES,
+  );
+  if (result.error !== undefined || result.status !== 0) {
+    return "Rehearsal mode refused git config audit.";
+  }
+  const stdout = result.stdout ?? "";
+  if (stdout.length >= MAX_REHEARSAL_GIT_CONFIG_BYTES) {
+    return "Rehearsal mode refused git config audit: output exceeded limit.";
+  }
+  const parts = stdout.split("\0");
+  if (parts.length > 0 && parts[parts.length - 1] === "") parts.pop();
+  if (parts.length % 2 !== 0) {
+    return "Rehearsal mode refused git config audit: malformed output.";
+  }
+  for (let index = 0; index < parts.length; index += 2) {
+    const origin = parts[index]!;
+    const entry = parts[index + 1]!;
+    const separator = entry.indexOf("\n");
+    if (separator < 0) {
+      return "Rehearsal mode refused git config audit: malformed output.";
+    }
+    const key = entry.slice(0, separator);
+    const value = entry.slice(separator + 1);
+    const includesKey = isRehearsalGitIncludeKey(key);
+    if (origin === "command line:") {
+      if (includesKey) {
+        return "Rehearsal mode refused git config include from an unsupported origin.";
+      }
+      continue;
+    }
+    if (!origin.startsWith("file:")) {
+      return `Rehearsal mode refused git config origin: ${origin}`;
+    }
+    const rawOriginPath = origin.slice("file:".length);
+    if (rawOriginPath.length === 0) {
+      return `Rehearsal mode refused git config origin: ${origin}`;
+    }
+    const originCandidate = NodePath.isAbsolute(rawOriginPath)
+      ? rawOriginPath
+      : NodePath.resolve(repo.cwd, rawOriginPath);
+    const originValidation = validateRehearsalGitConfigPath("origin", originCandidate, repo.home);
+    if (originValidation.error !== undefined) return originValidation.error;
+    if (includesKey) {
+      const includeCandidate = resolveRehearsalGitIncludeCandidate(
+        value,
+        NodePath.dirname(originCandidate),
+      );
+      if (includeCandidate === undefined) {
+        return `Rehearsal mode refused git config include that cannot be resolved: ${value}`;
+      }
+      const includeValidation = validateRehearsalGitConfigPath(
+        "include",
+        includeCandidate,
+        repo.home,
+      );
+      if (includeValidation.error !== undefined) return includeValidation.error;
+      try {
+        if (!NodeFS.statSync(includeValidation.canonical!).isFile()) {
+          return `Rehearsal mode refused git config include that cannot be resolved: ${includeCandidate}`;
+        }
+      } catch {
+        return `Rehearsal mode refused git config include that cannot be resolved: ${includeCandidate}`;
+      }
+    }
+  }
+  return undefined;
+};
+
 const runRehearsalGitDiscovery = (
+  gitExecutable: string,
   cwd: string,
   homeDir: string,
   args: ReadonlyArray<string>,
   pin?: RehearsalGitPinnedEnv,
+  maxBuffer = 1024 * 1024,
 ) =>
   NodeChildProcess.spawnSync(
-    "git",
+    gitExecutable,
     [
       "--no-optional-locks",
       "-c",
@@ -714,13 +935,14 @@ const runRehearsalGitDiscovery = (
       env: withGitPin(cleanGitEnv(process.env, homeDir), pin),
       encoding: "utf8",
       timeout: 10_000,
-      maxBuffer: 1024 * 1024,
+      maxBuffer,
     },
   );
 
 const rehearsalGitRepositoryInfo = (
   cwd: string,
   homeDir: string,
+  gitExecutable: string,
 ): { readonly info?: RehearsalGitRepositoryInfo; readonly error?: string } => {
   const home = canonicalExistingPath(homeDir);
   if (home === undefined) {
@@ -737,7 +959,7 @@ const rehearsalGitRepositoryInfo = (
       error: `Rehearsal mode refused git cwd writable by the sandboxed child: ${cwd}`,
     };
   }
-  const layout = runRehearsalGitDiscovery(canonicalCwd, home, [
+  const layout = runRehearsalGitDiscovery(gitExecutable, canonicalCwd, home, [
     "rev-parse",
     "--path-format=absolute",
     "--absolute-git-dir",
@@ -771,10 +993,17 @@ const rehearsalGitRepositoryInfo = (
       error: `Rehearsal mode refused git common dir writable by the sandboxed child: ${commonDirRaw}`,
     };
   }
+  const symlinkError = auditRehearsalGitDirectorySymlinks(
+    gitDir === commonDir ? [gitDir] : [gitDir, commonDir],
+    home,
+    [gitDir, commonDir],
+  );
+  if (symlinkError !== undefined) return { error: symlinkError };
   const bare = bareRaw.trim() === "true";
   let workTree: string | undefined;
   if (!bare) {
     const toplevel = runRehearsalGitDiscovery(
+      gitExecutable,
       canonicalCwd,
       home,
       ["rev-parse", "--show-toplevel"],
@@ -803,17 +1032,18 @@ const rehearsalGitRepositoryInfo = (
     gitDir,
     ...(workTree === undefined ? {} : { workTree }),
   };
-  return {
-    info: {
-      home,
-      cwd: canonicalCwd,
-      gitDir,
-      commonDir,
-      ...(workTree === undefined ? {} : { workTree }),
-      bare,
-      pin,
-    },
+  const info: RehearsalGitRepositoryInfo = {
+    home,
+    cwd: canonicalCwd,
+    gitDir,
+    commonDir,
+    ...(workTree === undefined ? {} : { workTree }),
+    bare,
+    pin,
   };
+  const configError = auditRehearsalGitConfig(gitExecutable, info);
+  if (configError !== undefined) return { error: configError };
+  return { info };
 };
 
 const HARDENED_CONFIG = [
@@ -884,13 +1114,14 @@ export const buildRehearsalGitInvocation = (
 const MAX_FILTER_CONFIG_BYTES = 1024 * 1024;
 
 const readFilterDrivers = (
+  gitExecutable: string,
   cwd: string,
   env: NodeJS.ProcessEnv,
   homeDir: string,
   pin: RehearsalGitPinnedEnv,
 ): { readonly drivers?: ReadonlyArray<string>; readonly error?: string } => {
   const result = NodeChildProcess.spawnSync(
-    "git",
+    gitExecutable,
     [
       "--no-optional-locks",
       "-c",
@@ -899,6 +1130,7 @@ const readFilterDrivers = (
       "core.hooksPath=/dev/null",
       "config",
       "--name-only",
+      "--includes",
       "--get-regexp",
       "^filter\\.",
     ],
@@ -950,6 +1182,7 @@ export interface RehearsalGitReadInput {
   readonly homeDir: string;
   readonly maxOutputBytes?: number;
   readonly timeoutMs?: number;
+  readonly gitExecutable?: string;
 }
 
 export interface RehearsalGitReadResult {
@@ -1021,6 +1254,7 @@ const INDEX_WRITING_SUBCOMMANDS = new Set(["diff", "diff-index", "diff-files"]);
 let indexCopyCounter = 0;
 
 const prepareRehearsalGitIndexOverride = (input: {
+  readonly gitExecutable: string;
   readonly cwd: string;
   readonly homeDir: string;
   readonly args: ReadonlyArray<string>;
@@ -1030,6 +1264,7 @@ const prepareRehearsalGitIndexOverride = (input: {
     return { env: {}, cleanup: () => {} };
   }
   const lookup = runRehearsalGitDiscovery(
+    input.gitExecutable,
     input.repo.cwd,
     input.repo.home,
     ["rev-parse", "--path-format=absolute", "--git-path", "index"],
@@ -1120,13 +1355,18 @@ export const runRehearsalGitRead = async (
   if (typeof process.send === "function" && process.env.R4CODE_REHEARSAL_SANDBOX_CHILD === "1") {
     return await runRehearsalGitReadViaSupervisor(input);
   }
-  const repository = rehearsalGitRepositoryInfo(input.cwd, input.homeDir);
+  const gitExecutable = input.gitExecutable ?? resolveRehearsalGitExecutable();
+  if (gitExecutable === undefined) {
+    const error = "Rehearsal mode refused git because no git executable was found on PATH.";
+    return { exitCode: 1, stdout: "", stderr: error, error };
+  }
+  const repository = rehearsalGitRepositoryInfo(input.cwd, input.homeDir, gitExecutable);
   if (repository.info === undefined) {
     const error = repository.error ?? "Rehearsal mode refused this git repository.";
     return { exitCode: 1, stdout: "", stderr: error, error };
   }
   const repo = repository.info;
-  const filter = readFilterDrivers(repo.cwd, process.env, repo.home, repo.pin);
+  const filter = readFilterDrivers(gitExecutable, repo.cwd, process.env, repo.home, repo.pin);
   if (filter.error !== undefined) {
     return { exitCode: 1, stdout: "", stderr: filter.error, error: filter.error };
   }
@@ -1140,6 +1380,7 @@ export const runRehearsalGitRead = async (
     return { exitCode: 1, stdout: "", stderr: REHEARSAL_GIT_DENIED };
   }
   const indexOverride = prepareRehearsalGitIndexOverride({
+    gitExecutable,
     cwd: repo.cwd,
     homeDir: repo.home,
     args: input.args,
@@ -1154,7 +1395,7 @@ export const runRehearsalGitRead = async (
     };
   }
   try {
-    const result = NodeChildProcess.spawnSync("git", [...invocation.args], {
+    const result = NodeChildProcess.spawnSync(gitExecutable, [...invocation.args], {
       cwd: repo.cwd,
       env: withGitPin({ ...invocation.env, ...indexOverride.env }, repo.pin),
       encoding: "utf8",

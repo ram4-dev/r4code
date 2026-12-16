@@ -79,15 +79,28 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
 
   `cp -a` preserves symlinks from the production home and copied repositories. Rehearsal mode resolves every path component
   without following a symlink that leaves the copy, including dangling links, and refuses writes
-  through them; remove or retarget any link in the copy whose target is not under `$REH` before
-  starting:
+  through them. It also rejects git config origins or includes that resolve inside the copy's
+  writable `userdata/` or `tmp/` state directories, and symlinks in a copied repository's git dir
+  (such as `.git/config`, `.git/info/attributes`, `.git/hooks`, or any other file git reads) that
+  resolve into those directories or outside `$REH`. Before starting, remove or retarget any link
+  outside `$REH` and any link outside `userdata/` and `tmp/` whose target resolves inside them:
 
   ```sh
   outside=0
   while IFS= read -r link; do
     [ -n "$link" ] || continue
     target=$(realpath -m "$link")
+    in_writable_source=0
+    case "$link" in
+      "$REH/userdata" | "$REH/userdata"/* | "$REH/tmp" | "$REH/tmp"/*) in_writable_source=1 ;;
+    esac
     case "$target" in
+      "$REH/userdata" | "$REH/userdata"/* | "$REH/tmp" | "$REH/tmp"/*)
+        if [ "$in_writable_source" -eq 0 ]; then
+          echo "symlink into rehearsal writable state dir: $link -> $target" >&2
+          outside=1
+        fi
+        ;;
       "$REH" | "$REH"/*) ;;
       *)
         echo "symlink outside rehearsal copy: $link -> $target" >&2
@@ -110,7 +123,10 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   directories, so projects whose working directories are production paths fail closed instead of
   running production repository config or touching their index. Before running git it checks that the
   repository is not writable by the sandboxed child and fails closed if it cannot confirm that or
-  resolve the layout; it pins `GIT_DIR` and `GIT_WORK_TREE` to the checked paths, refuses filter
+  resolve the layout; it rejects git dir symlinks into child-writable state directories or outside
+  the home, audits `git config --list --show-origin --includes` for origins or includes resolving in
+  `userdata/` or `tmp/` (or that cannot be resolved), pins an absolute git executable without a PATH
+  lookup per command, pins `GIT_DIR` and `GIT_WORK_TREE` to the checked paths, refuses filter
   enumeration or index lookup errors and output limits, and runs `diff`-family commands against a
   temporary index copy inside the home so the repository index is never rewritten.
 

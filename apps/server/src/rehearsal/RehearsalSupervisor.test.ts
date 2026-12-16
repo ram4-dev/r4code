@@ -16,18 +16,39 @@ const runGit = (cwd: string, args: ReadonlyArray<string>) => {
   }
 };
 
-it("rejects every supervisor IPC message other than a valid git read", async () => {
-  for (const message of [
-    { type: "spawn", command: "node", args: ["-e", "0"] },
-    { type: "exec", command: "sh", args: ["-c", "echo hi"] },
-    { type: "git-result", exitCode: 0 },
-    null,
-    "git",
-    { type: "git" },
-  ]) {
-    const result = await handleRehearsalSupervisorMessage(message);
-    expect(result.ok, JSON.stringify(message)).toBe(false);
-    expect(result.error, JSON.stringify(message)).toMatch(/unsupported|invalid|git|message/i);
+it("rejects every supervisor IPC message other than git even with valid git arguments", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-verb-"));
+  try {
+    for (const message of [
+      { type: "spawn", command: "node", args: ["-e", "0"] },
+      { type: "exec", command: "sh", args: ["-c", "echo hi"] },
+      { type: "git-result", exitCode: 0 },
+      { type: "spawn", args: ["status", "--porcelain=v2"], cwd: root },
+      { type: "exec", args: ["status", "--porcelain=v2"], cwd: root },
+      { type: "git-result", exitCode: 0, args: ["status", "--porcelain=v2"], cwd: root },
+      null,
+      "git",
+      [],
+    ]) {
+      const result = await handleRehearsalSupervisorMessage(message, { homeDir: root });
+      expect(result.ok, JSON.stringify(message)).toBe(false);
+      expect(result.error, JSON.stringify(message)).toBe(
+        "Unsupported rehearsal supervisor message: only git is allowed.",
+      );
+    }
+    for (const message of [
+      { type: "git" },
+      { type: "git", args: ["status"] },
+      { type: "git", cwd: root },
+    ]) {
+      const result = await handleRehearsalSupervisorMessage(message, { homeDir: root });
+      expect(result.ok, JSON.stringify(message)).toBe(false);
+      expect(result.error, JSON.stringify(message)).toBe(
+        "Invalid git message: args and cwd are required.",
+      );
+    }
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
   }
 });
 

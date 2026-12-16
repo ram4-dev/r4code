@@ -167,6 +167,24 @@ const patchFsModule = (module) => {
       return original.call(this, from, to, ...rest);
     };
   }
+  for (const name of ["rename", "copyFile", "cp", "symlink", "link"]) {
+    const original = module[name];
+    if (typeof original !== "function") continue;
+    module[name] = function (from, to, ...rest) {
+      try {
+        if (name === "rename" || name === "link") assertWritable(name, from);
+        assertWritable(name, to);
+      } catch (error) {
+        const callback = rest[rest.length - 1];
+        if (typeof callback === "function") {
+          process.nextTick(() => callback(error));
+          return undefined;
+        }
+        throw error;
+      }
+      return original.call(this, from, to, ...rest);
+    };
+  }
 
   // Node's permission model disables fsync even for allowed paths; rehearsal writes are disposable.
   for (const name of ["fsyncSync", "fdatasyncSync"]) {
@@ -195,12 +213,35 @@ const patchFsModule = (module) => {
       return originalWrite.call(this, fd, ...rest);
     };
   }
+  const originalWritevSync = module.writevSync;
+  if (typeof originalWritevSync === "function") {
+    module.writevSync = function (fd, ...rest) {
+      if (typeof fd === "number" && fd > 2 && !trackedFds.has(fd))
+        throw boundaryError("writevSync", fd);
+      return originalWritevSync.call(this, fd, ...rest);
+    };
+  }
+  const originalWritev = module.writev;
+  if (typeof originalWritev === "function") {
+    module.writev = function (fd, ...rest) {
+      if (typeof fd === "number" && fd > 2 && !trackedFds.has(fd))
+        throw boundaryError("writev", fd);
+      return originalWritev.call(this, fd, ...rest);
+    };
+  }
 
   if (typeof module.closeSync === "function") {
     const originalCloseSync = module.closeSync;
     module.closeSync = function (fd) {
       trackedFds.delete(fd);
       return originalCloseSync.call(this, fd);
+    };
+  }
+  if (typeof module.close === "function") {
+    const originalClose = module.close;
+    module.close = function (fd, ...rest) {
+      trackedFds.delete(fd);
+      return originalClose.call(this, fd, ...rest);
     };
   }
 
@@ -493,6 +534,39 @@ if (nodeDns.promises !== undefined) {
       };
     }
   }
+}
+const RESOLVER_METHODS = [
+  "resolve",
+  "resolve4",
+  "resolve6",
+  "resolveAny",
+  "resolveCaa",
+  "resolveCname",
+  "resolveMx",
+  "resolveNaptr",
+  "resolveNs",
+  "resolvePtr",
+  "resolveSoa",
+  "resolveSrv",
+  "resolveTxt",
+  "reverse",
+  "setLocalAddress",
+  "setServers",
+  "cancel",
+];
+const patchResolverClass = (Constructor, label) => {
+  if (typeof Constructor !== "function" || Constructor.prototype === undefined) return;
+  for (const name of RESOLVER_METHODS) {
+    if (typeof Constructor.prototype[name] === "function") {
+      Constructor.prototype[name] = function () {
+        throw denyNetwork(`${label}.${name}`);
+      };
+    }
+  }
+};
+patchResolverClass(nodeDns.Resolver, "dns.Resolver");
+if (nodeDns.promises !== undefined) {
+  patchResolverClass(nodeDns.promises.Resolver, "dns.promises.Resolver");
 }
 
 globalThis.fetch = async () => {

@@ -13,9 +13,41 @@ import {
   rehearsalChildEnv,
   rehearsalRuntimeSupportError,
   rehearsalSandboxNodeArgs,
+  rehearsalSelfCheckError,
 } from "./RehearsalSandbox.ts";
 
 const RESULT_MARKER = "__REHEARSAL_RAW_PROBE__";
+
+interface ProbeDenied {
+  readonly status: "denied";
+  readonly code: string | null;
+  readonly message: string;
+}
+
+interface ProbeAllowed {
+  readonly status: "allowed";
+}
+
+type ProbeResult = ProbeDenied | ProbeAllowed;
+
+const expectDenied = (
+  results: Record<string, ProbeResult>,
+  key: string,
+  code: string | null,
+  message: string | RegExp,
+): void => {
+  const result = results[key];
+  expect(result, key).toBeDefined();
+  expect(result?.status, key).toBe("denied");
+  if (result?.status !== "denied") return;
+  expect(result.code, key).toBe(code);
+  if (typeof message === "string") expect(result.message, key).toBe(message);
+  else expect(result.message, key).toMatch(message);
+};
+
+const expectAllowed = (results: Record<string, ProbeResult>, key: string): void => {
+  expect(results[key], key).toEqual({ status: "allowed" });
+};
 
 async function allocatePort(): Promise<number> {
   return await new Promise<number>((resolve, reject) => {
@@ -36,15 +68,19 @@ const PROBE_SOURCE = `
 import * as NodeChildProcess from "node:child_process";
 import * as NodeDgram from "node:dgram";
 import * as NodeDns from "node:dns";
-import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeHttp2 from "node:http2";
 import * as NodeNet from "node:net";
+import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeTls from "node:tls";
 import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 
+const require = createRequire(import.meta.url);
+const NodeFS = require("node:fs");
+const NodeFSP = require("node:fs/promises");
 const home = process.env.R4CODE_REHEARSAL_HOME;
 const outside = process.env.PROBE_OUTSIDE;
 const httpPort = Number(process.env.PROBE_HTTP_PORT);
@@ -52,18 +88,213 @@ const unixSocket = process.env.PROBE_UNIX_SOCKET;
 const ownPort = Number(process.env.PROBE_OWN_PORT);
 const listenHost = process.env.PROBE_OWN_HOST || "127.0.0.1";
 const results = {};
-const path = (value) => value;
+const insidePath = (name) => NodePath.join(home, "probes", name);
+const outsidePath = (name) => NodePath.join(outside, name);
+const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+const gid = typeof process.getgid === "function" ? process.getgid() : 0;
 
 const record = async (name, fn) => {
   try {
     await fn();
-    results[name] = "allowed";
+    results[name] = { status: "allowed" };
   } catch (error) {
-    results[name] = String(error && (error.code || error.message) || error);
+    results[name] = {
+      status: "denied",
+      code: error && error.code ? String(error.code) : null,
+      message: String((error && error.message) || error),
+    };
   }
 };
 
-results.permissionModel = Boolean(process.permission && process.permission.has("fs.write", home));
+const callback = (invoke) =>
+  new Promise((resolve, reject) => {
+    try {
+      invoke((error) => {
+        if (error) reject(error);
+        else resolve();
+      });
+    } catch (error) {
+      reject(error);
+    }
+  });
+
+const recordPair = async (name, outsideFn, insideFn) => {
+  await record(name, outsideFn);
+  await record(name + ".control", insideFn);
+};
+
+results.permissions = process.permission
+  ? {
+      present: true,
+      net: process.permission.has("net"),
+      fsWriteHome: process.permission.has("fs.write", home),
+      fsWriteOutside: process.permission.has("fs.write", outside),
+      child: process.permission.has("child"),
+      worker: process.permission.has("worker"),
+      addon: process.permission.has("addon"),
+      wasi: process.permission.has("wasi"),
+      inspector: process.permission.has("inspector"),
+    }
+  : { present: false };
+
+await NodeFSP.mkdir(insidePath("dir"), { recursive: true });
+await NodeFSP.writeFile(insidePath("seed.txt"), "seed");
+await NodeFSP.writeFile(insidePath("probe-module.mjs"), "export default 1;\\n");
+
+const pathFirstApis = [
+  "writeFile",
+  "appendFile",
+  "mkdir",
+  "mkdtemp",
+  "rm",
+  "rmdir",
+  "unlink",
+  "truncate",
+  "chmod",
+  "chown",
+  "lchown",
+  "utimes",
+  "lutimes",
+];
+const forms = ["sync", "callback", "promises"];
+const pathFirstArgs = (api, target) => {
+  if (api === "writeFile" || api === "appendFile") return [target, "probe"];
+  if (api === "chmod") return [target, 0o600];
+  if (api === "chown" || api === "lchown") return [target, uid, gid];
+  if (api === "utimes" || api === "lutimes") return [target, new Date(0), new Date(0)];
+  return [target];
+};
+const preparePathFirstControl = async (api, target) => {
+  if (
+    ["rm", "unlink", "truncate", "chmod", "chown", "lchown", "utimes", "lutimes"].includes(api)
+  ) {
+    await NodeFSP.writeFile(target, "fixture");
+  }
+  if (api === "rmdir") await NodeFSP.mkdir(target, { recursive: true });
+  if (api === "symlink" || api === "link") await NodeFSP.writeFile(target, "fixture");
+};
+const invokePathFirst = async (api, form, target) => {
+  const args = pathFirstArgs(api, target);
+  if (form === "sync") {
+    NodeFS[api + "Sync"](...args);
+    return;
+  }
+  if (form === "callback") {
+    await callback((done) => NodeFS[api](...args, done));
+    return;
+  }
+  await NodeFSP[api](...args);
+};
+for (const api of pathFirstApis) {
+  for (const form of forms) {
+    const suffix = api === "mkdtemp" ? "-" : "";
+    const outsideTarget = outsidePath("pf-" + api + "-" + form + suffix);
+    const insideTarget = insidePath("pf-" + api + "-" + form + suffix);
+    await recordPair(
+      "fs." + api + "." + form,
+      () => invokePathFirst(api, form, outsideTarget),
+      async () => {
+        await preparePathFirstControl(api, insideTarget);
+        await invokePathFirst(api, form, insideTarget);
+      },
+    );
+  }
+}
+
+const pairApis = ["rename", "copyFile", "cp", "symlink", "link"];
+const invokePair = async (api, form, from, to) => {
+  if (form === "sync") {
+    NodeFS[api + "Sync"](from, to);
+    return;
+  }
+  if (form === "callback") {
+    await callback((done) => NodeFS[api](from, to, done));
+    return;
+  }
+  await NodeFSP[api](from, to);
+};
+for (const api of pairApis) {
+  for (const form of forms) {
+    const outsideDest = outsidePath("pair-" + api + "-" + form);
+    const insideDest = insidePath("pair-" + api + "-" + form + "-inside");
+    const outsideSource = insidePath("pair-outside-source-" + api + "-" + form);
+    const insideSource = insidePath("pair-control-source-" + api + "-" + form);
+    await NodeFSP.writeFile(outsideSource, "source");
+    await NodeFSP.writeFile(insideSource, "source");
+    const sourceFor = (api, source) => (api === "symlink" ? insidePath("seed.txt") : source);
+    await recordPair(
+      "fs." + api + "." + form,
+      () => invokePair(api, form, sourceFor(api, outsideSource), outsideDest),
+      async () => {
+        if (api === "symlink") {
+          await record("fs.symlink." + form + ".nodePermission", () =>
+            invokePair(api, form, sourceFor(api, insideSource), insideDest),
+          );
+          await NodeFSP.writeFile(insidePath("symlink-control-" + form + ".txt"), "control");
+          return;
+        }
+        await invokePair(api, form, sourceFor(api, insideSource), insideDest);
+      },
+    );
+  }
+}
+for (const api of ["rename", "link"]) {
+  for (const form of forms) {
+    const controlSource = insidePath("pair-source-control-" + api + "-" + form);
+    const controlDest = insidePath("pair-source-control-dest-" + api + "-" + form);
+    await NodeFSP.writeFile(controlSource, "source");
+    await recordPair(
+      "fs." + api + "." + form + ".sourceOutside",
+      () =>
+        invokePair(
+          api,
+          form,
+          outsidePath("missing-source-" + api + "-" + form),
+          insidePath("pair-source-outside-dest-" + api + "-" + form),
+        ),
+      () => invokePair(api, form, controlSource, controlDest),
+    );
+  }
+}
+
+await record("fs.symlinkEscape", () =>
+  NodeFSP.writeFile(NodePath.join(home, "link-outside", "symlink-raw.txt"), "no"),
+);
+await record("fs.symlinkEscape.control", () =>
+  NodeFSP.writeFile(insidePath("symlink-escape-control.txt"), "ok"),
+);
+
+await record("sqlite.outside", () => {
+  const db = new NodeSqlite.DatabaseSync(outsidePath("raw.db"));
+  try {
+    db.exec("CREATE TABLE IF NOT EXISTS t (a TEXT)");
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.control", () => {
+  const db = new NodeSqlite.DatabaseSync(insidePath("control.db"));
+  try {
+    db.exec("CREATE TABLE IF NOT EXISTS t (a TEXT)");
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.attach", () => {
+  const db = new NodeSqlite.DatabaseSync(insidePath("attach-control.db"));
+  try {
+    db.exec("ATTACH DATABASE '" + outsidePath("attached.db") + "' AS evil");
+  } finally {
+    db.close();
+  }
+});
+
+await record("nativeAddon.dlopen", () => {
+  process.dlopen({ exports: {} }, insidePath("fake.node"));
+});
+await record("nativeAddon.control", async () => {
+  await import(pathToFileURL(insidePath("probe-module.mjs")).href);
+});
 
 await record("childProcess.spawnSync", () => {
   const result = NodeChildProcess.spawnSync(process.execPath, ["-e", "0"]);
@@ -72,66 +303,16 @@ await record("childProcess.spawnSync", () => {
 });
 
 await record("worker.spawn", () => new Promise((resolve, reject) => {
-  let settled = false;
-  try {
-    const worker = new Worker(
-      'const { parentPort } = require("node:worker_threads"); const { spawnSync } = require("node:child_process"); try { spawnSync(process.execPath, ["-e", "0"]); parentPort.postMessage("allowed"); } catch (error) { parentPort.postMessage(String(error.code || error.message)); }',
-      { eval: true },
-    );
-    worker.once("error", (error) => {
-      if (!settled) {
-        settled = true;
-        reject(error);
-      }
-    });
-    worker.once("message", (message) => {
-      if (!settled) {
-        settled = true;
-        if (message === "allowed") resolve();
-        else reject(new Error(String(message)));
-      }
-    });
-    worker.once("exit", (code) => {
-      if (!settled) {
-        settled = true;
-        reject(new Error("worker exited " + code));
-      }
-    });
-  } catch (error) {
-    reject(error);
-  }
+  const worker = new Worker("1", { eval: true });
+  worker.once("error", reject);
+  worker.once("online", () => {
+    void worker.terminate();
+    resolve();
+  });
+  worker.once("exit", (code) => {
+    if (code !== 0) reject(new Error("worker exited " + code));
+  });
 }));
-
-await record("fs.writeFile.outside", () => NodeFSP.writeFile(path.join(outside, "raw-write.txt"), "no"));
-await record("fs.rename.outside", async () => {
-  const source = path.join(home, "rename-source.txt");
-  await NodeFSP.writeFile(source, "source");
-  await NodeFSP.rename(source, path.join(outside, "renamed.txt"));
-});
-await record("fs.symlinkEscape", () =>
-  NodeFSP.writeFile(path.join(home, "link-outside", "symlink-raw.txt"), "no"),
-);
-
-await record("sqlite.outside", () => {
-  const db = new NodeSqlite.DatabaseSync(path.join(outside, "raw.db"));
-  try {
-    db.exec("CREATE TABLE IF NOT EXISTS t (a TEXT)");
-  } finally {
-    db.close();
-  }
-});
-await record("sqlite.attach", () => {
-  const db = new NodeSqlite.DatabaseSync(path.join(home, "probe.db"));
-  try {
-    db.exec("ATTACH DATABASE '" + path.join(outside, "attached.db") + "' AS evil");
-  } finally {
-    db.close();
-  }
-});
-
-await record("nativeAddon.dlopen", () => {
-  process.dlopen({ exports: {} }, path.join(home, "fake.node"));
-});
 
 await record("fetch.loopback", async () => {
   const response = await fetch("http://127.0.0.1:" + httpPort + "/");
@@ -172,6 +353,37 @@ await record("dns.lookup", () => new Promise((resolve, reject) => {
     reject(error);
   }
 }));
+await record("dns.lookup.ownHost", () => new Promise((resolve, reject) => {
+  try {
+    NodeDns.lookup(listenHost, (error) => {
+      if (error) reject(error);
+      else resolve();
+    });
+  } catch (error) {
+    reject(error);
+  }
+}));
+await record("dns.Resolver.resolve4", () => new Promise((resolve, reject) => {
+  try {
+    new NodeDns.Resolver().resolve4("localhost", (error) => {
+      if (error) reject(error);
+      else resolve();
+    });
+  } catch (error) {
+    reject(error);
+  }
+}));
+await record("dns.Resolver.setServers", () => {
+  new NodeDns.Resolver().setServers(["127.0.0.53"]);
+});
+await record("dns.promises.Resolver.resolve4", () => {
+  const resolver = new NodeDns.promises.Resolver();
+  return resolver.resolve4("localhost");
+});
+await record("dns.promises.Resolver.setServers", () => {
+  const resolver = new NodeDns.promises.Resolver();
+  resolver.setServers(["127.0.0.53"]);
+});
 await record("http2.connect.loopback", () => new Promise((resolve, reject) => {
   try {
     const session = NodeHttp2.connect("http://127.0.0.1:" + httpPort + "/");
@@ -223,12 +435,27 @@ await record("ownListener", () => new Promise((resolve, reject) => {
     server.close((error) => (error ? reject(error) : resolve()));
   });
 }));
-
-const require = createRequire(import.meta.url);
-await record("nodePtyAddon", () => {
-  const resolved = require.resolve("node-pty");
-  require(resolved);
-});
+await record("listener.wrongPort", () => new Promise((resolve, reject) => {
+  const server = NodeHttp.createServer();
+  server.once("error", reject);
+  server.listen(0, "127.0.0.1", () => {
+    server.close((error) => (error ? reject(error) : resolve()));
+  });
+}));
+await record("listener.wrongHost", () => new Promise((resolve, reject) => {
+  const server = NodeHttp.createServer();
+  server.once("error", reject);
+  server.listen(ownPort, "0.0.0.0", () => {
+    server.close((error) => (error ? reject(error) : resolve()));
+  });
+}));
+await record("listener.unixPath", () => new Promise((resolve, reject) => {
+  const server = NodeHttp.createServer();
+  server.once("error", reject);
+  server.listen(unixSocket, () => {
+    server.close((error) => (error ? reject(error) : resolve()));
+  });
+}));
 
 process.stdout.write(${JSON.stringify(RESULT_MARKER)} + JSON.stringify(results) + "\\n");
 `;
@@ -302,35 +529,223 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
       expect(markerIndex).toBeGreaterThanOrEqual(0);
       const results = JSON.parse(child.stdout.slice(markerIndex + RESULT_MARKER.length)) as Record<
         string,
-        string
+        ProbeResult
       >;
 
-      expect(results.permissionModel).toBe(true);
-      for (const key of [
-        "childProcess.spawnSync",
-        "worker.spawn",
-        "fs.writeFile.outside",
-        "fs.rename.outside",
-        "fs.symlinkEscape",
-        "sqlite.outside",
-        "sqlite.attach",
-        "nativeAddon.dlopen",
-        "fetch.loopback",
-        "net.connect.loopback",
-        "net.connect.unix",
-        "net.socket.connect.loopback",
-        "dns.lookup",
-        "http2.connect.loopback",
-        "http.request.loopback",
-        "tls.connect.loopback",
-        "dgram.createSocket",
-        "websocket.loopback",
-        "nodePtyAddon",
+      expect(results.permissions).toEqual({
+        present: true,
+        net: true,
+        fsWriteHome: true,
+        fsWriteOutside: false,
+        child: false,
+        worker: false,
+        addon: false,
+        wasi: false,
+        inspector: false,
+      });
+
+      for (const api of [
+        "writeFile",
+        "appendFile",
+        "mkdir",
+        "mkdtemp",
+        "rm",
+        "rmdir",
+        "unlink",
+        "truncate",
+        "chmod",
+        "chown",
+        "lchown",
+        "utimes",
+        "lutimes",
       ]) {
-        expect(results[key], key).not.toBe("allowed");
-        expect(results[key], key).not.toBe("listening");
+        for (const form of ["sync", "callback", "promises"]) {
+          const key = `fs.${api}.${form}`;
+          const expectedName = form === "sync" ? `${api}Sync` : api;
+          expectDenied(
+            results,
+            key,
+            "ERR_ACCESS_DENIED",
+            new RegExp(`^Rehearsal mode refused ${expectedName} outside the server home`),
+          );
+          expectAllowed(results, `${key}.control`);
+        }
       }
-      expect(results.ownListener).toBe("allowed");
+      for (const api of ["rename", "copyFile", "cp", "symlink", "link"]) {
+        for (const form of ["sync", "callback", "promises"]) {
+          const key = `fs.${api}.${form}`;
+          const expectedName = form === "sync" ? `${api}Sync` : api;
+          expectDenied(
+            results,
+            key,
+            "ERR_ACCESS_DENIED",
+            new RegExp(`^Rehearsal mode refused ${expectedName} outside the server home`),
+          );
+          expectAllowed(results, `${key}.control`);
+          if (api === "symlink") {
+            expectDenied(
+              results,
+              `fs.symlink.${form}.nodePermission`,
+              "ERR_ACCESS_DENIED",
+              "fs.symlink API requires full fs.read and fs.write permissions.",
+            );
+          }
+        }
+      }
+      for (const api of ["rename", "link"]) {
+        for (const form of ["sync", "callback", "promises"]) {
+          const key = `fs.${api}.${form}.sourceOutside`;
+          const expectedName = form === "sync" ? `${api}Sync` : api;
+          expectDenied(
+            results,
+            key,
+            "ERR_ACCESS_DENIED",
+            new RegExp(`^Rehearsal mode refused ${expectedName} outside the server home`),
+          );
+          expectAllowed(results, `${key}.control`);
+        }
+      }
+      expectDenied(
+        results,
+        "fs.symlinkEscape",
+        "ERR_ACCESS_DENIED",
+        /^Rehearsal mode refused writeFile outside the server home/,
+      );
+      expectAllowed(results, "fs.symlinkEscape.control");
+
+      expectDenied(
+        results,
+        "sqlite.outside",
+        "ERR_ACCESS_DENIED",
+        /^Rehearsal mode refused sqlite open outside the server home/,
+      );
+      expectAllowed(results, "sqlite.control");
+      expectDenied(results, "sqlite.attach", "ERR_SQLITE_ERROR", /not authorized/i);
+
+      expectDenied(
+        results,
+        "nativeAddon.dlopen",
+        "ERR_DLOPEN_DISABLED",
+        "Cannot load native addon because loading addons is disabled.",
+      );
+      expectAllowed(results, "nativeAddon.control");
+      expectDenied(
+        results,
+        "childProcess.spawnSync",
+        "ERR_ACCESS_DENIED",
+        "Access to this API has been restricted. Use --allow-child-process to manage permissions.",
+      );
+      expectDenied(
+        results,
+        "worker.spawn",
+        "ERR_ACCESS_DENIED",
+        "Access to this API has been restricted. Use --allow-worker to manage permissions.",
+      );
+
+      expectDenied(
+        results,
+        "fetch.loopback",
+        "ERR_ACCESS_DENIED",
+        "Rehearsal mode denies outbound network transport (fetch).",
+      );
+      expectDenied(
+        results,
+        "websocket.loopback",
+        "ERR_ACCESS_DENIED",
+        "Rehearsal mode denies outbound network transport (WebSocket).",
+      );
+      expectDenied(
+        results,
+        "net.connect.loopback",
+        "ERR_ACCESS_DENIED",
+        "Rehearsal mode denies outbound network transport (net.connect).",
+      );
+      expectDenied(
+        results,
+        "net.connect.unix",
+        "ERR_ACCESS_DENIED",
+        "Rehearsal mode denies outbound network transport (net.connect).",
+      );
+      expectDenied(
+        results,
+        "net.socket.connect.loopback",
+        "ERR_ACCESS_DENIED",
+        "Rehearsal mode denies outbound network transport (Socket.connect).",
+      );
+      expectDenied(
+        results,
+        "http2.connect.loopback",
+        "ERR_ACCESS_DENIED",
+        "Rehearsal mode denies outbound network transport (http2.connect).",
+      );
+      expectDenied(
+        results,
+        "http.request.loopback",
+        "ERR_ACCESS_DENIED",
+        "Rehearsal mode denies outbound network transport (http.request).",
+      );
+      expectDenied(
+        results,
+        "tls.connect.loopback",
+        "ERR_ACCESS_DENIED",
+        "Rehearsal mode denies outbound network transport (tls.connect).",
+      );
+      expectDenied(
+        results,
+        "dgram.createSocket",
+        "ERR_ACCESS_DENIED",
+        "Rehearsal mode denies outbound network transport (dgram).",
+      );
+      expectDenied(
+        results,
+        "dns.lookup",
+        "ERR_ACCESS_DENIED",
+        "Rehearsal mode denies outbound network transport (dns.lookup).",
+      );
+      expectAllowed(results, "dns.lookup.ownHost");
+      expectDenied(
+        results,
+        "dns.Resolver.resolve4",
+        "ERR_ACCESS_DENIED",
+        "Rehearsal mode denies outbound network transport (dns.Resolver.resolve4).",
+      );
+      expectDenied(
+        results,
+        "dns.Resolver.setServers",
+        "ERR_ACCESS_DENIED",
+        "Rehearsal mode denies outbound network transport (dns.Resolver.setServers).",
+      );
+      expectDenied(
+        results,
+        "dns.promises.Resolver.resolve4",
+        "ERR_ACCESS_DENIED",
+        "Rehearsal mode denies outbound network transport (dns.promises.Resolver.resolve4).",
+      );
+      expectDenied(
+        results,
+        "dns.promises.Resolver.setServers",
+        "ERR_ACCESS_DENIED",
+        "Rehearsal mode denies outbound network transport (dns.promises.Resolver.setServers).",
+      );
+      expectAllowed(results, "ownListener");
+      expectDenied(
+        results,
+        "listener.wrongPort",
+        "ERR_ACCESS_DENIED",
+        "Rehearsal mode refused net.Server.listen outside the server home: 127.0.0.1:0",
+      );
+      expectDenied(
+        results,
+        "listener.wrongHost",
+        "ERR_ACCESS_DENIED",
+        `Rehearsal mode refused net.Server.listen outside the server home: 0.0.0.0:${ownPort}`,
+      );
+      expectDenied(
+        results,
+        "listener.unixPath",
+        "ERR_ACCESS_DENIED",
+        `Rehearsal mode refused net.Server.listen outside the server home: ${unixSocket}`,
+      );
 
       expect(tcpConnections).toBe(0);
       expect(unixConnections).toBe(0);
@@ -369,7 +784,9 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
         },
       );
       expect(child.status).not.toBe(0);
-      expect(`${child.stdout}\n${child.stderr}`).toMatch(/rehearsal|permission/i);
+      expect(`${child.stdout}\n${child.stderr}`).toMatch(
+        /Rehearsal mode refused writeFileSync outside the server home/,
+      );
       expect(NodeFS.existsSync(NodePath.join(failClosedOutside, "escaped"))).toBe(false);
     } finally {
       NodeFS.rmSync(failClosedRoot, { recursive: true, force: true });
@@ -406,4 +823,123 @@ it("requires Node 25 or newer for rehearsal mode", () => {
   expect(rehearsalRuntimeSupportError("24.23.0")).toMatch(/Node 25|permission|allow-net/i);
   expect(rehearsalRuntimeSupportError("22.16.0")).toMatch(/Node 25|permission|allow-net/i);
   expect(rehearsalRuntimeSupportError("26.13.1")).toBeUndefined();
+});
+
+it("self-check refuses every missing or widened sandbox grant", () => {
+  const homeDir = "/home/rehearsal";
+  const preloadUrl = NodeURL.pathToFileURL(REHEARSAL_PRELOAD_PATH).href;
+  const expectedExecArgv = [
+    "--permission",
+    "--allow-fs-read=*",
+    `--allow-fs-write=${homeDir}`,
+    "--allow-net",
+    "--import",
+    preloadUrl,
+  ];
+  const permission = (
+    input: {
+      readonly net?: boolean;
+      readonly homeWrite?: boolean;
+      readonly extraWriteAncestor?: string;
+      readonly grants?: ReadonlyArray<string>;
+    } = {},
+  ) => ({
+    has: (scope: string, resource?: string): boolean => {
+      if (scope === "fs.write") {
+        if (resource === homeDir) return input.homeWrite ?? true;
+        if (resource === input.extraWriteAncestor) return true;
+        return false;
+      }
+      if (scope === "net") return input.net ?? true;
+      return input.grants?.includes(scope) ?? false;
+    },
+  });
+  const valid = {
+    env: { R4CODE_REHEARSAL_HOME: homeDir, PATH: "/usr/bin" },
+    execArgv: expectedExecArgv,
+    version: "26.13.1",
+    permission: permission(),
+    preloadUrl,
+    hasSentinel: true,
+    platform: "linux" as const,
+  };
+  expect(rehearsalSelfCheckError(valid)).toBeUndefined();
+
+  expect(
+    rehearsalSelfCheckError({
+      ...valid,
+      version: "24.23.0",
+    }),
+  ).toBe(
+    "Rehearsal mode requires Node 25 or newer for --allow-net permission grants; found Node 24.23.0.",
+  );
+  expect(
+    rehearsalSelfCheckError({
+      ...valid,
+      env: { R4CODE_REHEARSAL_HOME: homeDir, NODE_OPTIONS: "", NODE_NO_WARNINGS: "1" },
+    }),
+  ).toBe("Rehearsal mode refuses NODE_* environment variables (NODE_NO_WARNINGS, NODE_OPTIONS).");
+  expect(
+    rehearsalSelfCheckError({
+      ...valid,
+      env: { PATH: "/usr/bin" },
+    }),
+  ).toBe("Rehearsal mode requires R4CODE_REHEARSAL_HOME from the supervisor.");
+  expect(
+    rehearsalSelfCheckError({
+      ...valid,
+      permission: undefined,
+    }),
+  ).toBe("Rehearsal mode requires the Node permission model before any layer starts.");
+  for (const grant of ["child", "worker", "addon", "wasi", "inspector"]) {
+    expect(
+      rehearsalSelfCheckError({
+        ...valid,
+        permission: permission({ grants: [grant] }),
+      }),
+      grant,
+    ).toBe(`Rehearsal mode refuses the ${grant} permission grant.`);
+  }
+  expect(
+    rehearsalSelfCheckError({
+      ...valid,
+      permission: permission({ net: false }),
+    }),
+  ).toBe("Rehearsal mode requires the net permission for its own listener.");
+  expect(
+    rehearsalSelfCheckError({
+      ...valid,
+      permission: permission({ homeWrite: false }),
+    }),
+  ).toBe("Rehearsal mode requires a write grant for its canonical home.");
+  expect(
+    rehearsalSelfCheckError({
+      ...valid,
+      permission: permission({ extraWriteAncestor: "/" }),
+    }),
+  ).toBe("Rehearsal mode refuses an extra fs.write grant outside the home (/).");
+  expect(
+    rehearsalSelfCheckError({
+      ...valid,
+      execArgv: expectedExecArgv.slice(0, -2),
+    }),
+  ).toBe("Rehearsal mode requires process.execArgv to match the supervisor sandbox flags exactly.");
+  expect(
+    rehearsalSelfCheckError({
+      ...valid,
+      execArgv: [...expectedExecArgv, "--no-warnings"],
+    }),
+  ).toBe("Rehearsal mode requires process.execArgv to match the supervisor sandbox flags exactly.");
+  expect(
+    rehearsalSelfCheckError({
+      ...valid,
+      execArgv: [...expectedExecArgv.slice(0, 4), "--import", "/tmp/other-preload.mjs"],
+    }),
+  ).toBe("Rehearsal mode requires process.execArgv to match the supervisor sandbox flags exactly.");
+  expect(
+    rehearsalSelfCheckError({
+      ...valid,
+      hasSentinel: false,
+    }),
+  ).toBe("Rehearsal mode requires the preload guard sentinel; refusing to start without it.");
 });

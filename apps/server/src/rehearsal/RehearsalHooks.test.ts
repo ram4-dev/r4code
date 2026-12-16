@@ -11,6 +11,12 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import {
+  HOLD_WEBHOOKS_WHILE_OFFLINE_SECRET,
+  RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
+  RELAY_URL_SECRET,
+} from "../cloud/config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as HeldHooksWaker from "../relay/HeldHooksWaker.ts";
@@ -159,33 +165,128 @@ describe("rehearsal webhook and hook routes", () => {
     }),
   );
 
-  it("does not wake relay-held hooks in rehearsal", () => {
-    const rehearsal = makeRehearsalPolicy({ active: true, homeDir: "/tmp/r4code-home" });
-    const normal = makeRehearsalPolicy({ active: false, homeDir: "/tmp/r4code-home" });
+  it.live("does not read secrets or wake relay-held hooks in rehearsal", () =>
+    Effect.gen(function* () {
+      const originalFetch = globalThis.fetch;
+      let fetches = 0;
+      const reads: string[] = [];
+      globalThis.fetch = () => {
+        fetches += 1;
+        return Promise.reject(new Error("unexpected relay fetch in rehearsal"));
+      };
+      try {
+        const policy = makeRehearsalPolicy({ active: true, homeDir: "/tmp/r4code-home" });
+        const pending = yield* HeldHooksWaker.wakeHeldHooks().pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeed(RehearsalPolicy, RehearsalPolicy.of(policy)),
+              Layer.mock(ServerSecretStore.ServerSecretStore)({
+                get: (name) => {
+                  reads.push(name);
+                  return Effect.die("secrets must not be read in rehearsal");
+                },
+              }),
+              Layer.mock(ServerEnvironment.ServerEnvironment)({
+                getEnvironmentId: Effect.die("environment must not be read in rehearsal"),
+              }),
+            ),
+          ),
+        );
+        expect(pending).toBe(false);
+        expect(reads).toEqual([]);
+        expect(fetches).toBe(0);
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    }),
+  );
 
-    expect(
-      HeldHooksWaker.shouldWakeHeldHooks(rehearsal, {
-        holdWebhooksWhileOffline: true,
-        hasConnection: true,
-      }),
-    ).toBe(false);
-    expect(
-      HeldHooksWaker.shouldWakeHeldHooks(normal, {
-        holdWebhooksWhileOffline: true,
-        hasConnection: true,
-      }),
-    ).toBe(true);
-    expect(
-      HeldHooksWaker.shouldWakeHeldHooks(normal, {
-        holdWebhooksWhileOffline: false,
-        hasConnection: true,
-      }),
-    ).toBe(false);
-    expect(
-      HeldHooksWaker.shouldWakeHeldHooks(normal, {
-        holdWebhooksWhileOffline: true,
-        hasConnection: false,
-      }),
-    ).toBe(false);
-  });
+  it.live("wakes relay-held hooks only when hold is enabled and relay connection exists", () =>
+    Effect.gen(function* () {
+      const originalFetch = globalThis.fetch;
+      try {
+        const runWake = (secrets: ReadonlyMap<string, string>) =>
+          HeldHooksWaker.wakeHeldHooks().pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                Layer.succeed(
+                  RehearsalPolicy,
+                  RehearsalPolicy.of(
+                    makeRehearsalPolicy({ active: false, homeDir: "/tmp/r4code-home" }),
+                  ),
+                ),
+                Layer.mock(ServerSecretStore.ServerSecretStore)({
+                  get: (name) => {
+                    const value = secrets.get(name);
+                    return Effect.succeed(
+                      Option.map(Option.fromUndefinedOr(value), (text) =>
+                        new TextEncoder().encode(text),
+                      ),
+                    );
+                  },
+                }),
+                Layer.mock(ServerEnvironment.ServerEnvironment)({
+                  getEnvironmentId: Effect.succeed(environmentId),
+                }),
+              ),
+            ),
+          );
+        const fullSecrets = new Map<string, string>([
+          [HOLD_WEBHOOKS_WHILE_OFFLINE_SECRET, "true"],
+          [RELAY_URL_SECRET, "https://relay.example"],
+          [RELAY_ENVIRONMENT_CREDENTIAL_SECRET, "relay-credential"],
+        ]);
+
+        let holdOffFetch = 0;
+        globalThis.fetch = () => {
+          holdOffFetch += 1;
+          return Promise.reject(new Error("unexpected fetch without hold"));
+        };
+        const holdOffSecrets = new Map(fullSecrets);
+        holdOffSecrets.set(HOLD_WEBHOOKS_WHILE_OFFLINE_SECRET, "false");
+        expect(yield* runWake(holdOffSecrets)).toBe(false);
+        expect(holdOffFetch).toBe(0);
+
+        let noConnectionFetch = 0;
+        globalThis.fetch = () => {
+          noConnectionFetch += 1;
+          return Promise.reject(new Error("unexpected fetch without connection"));
+        };
+        const noConnectionSecrets = new Map(fullSecrets);
+        noConnectionSecrets.delete(RELAY_ENVIRONMENT_CREDENTIAL_SECRET);
+        expect(yield* runWake(noConnectionSecrets)).toBe(false);
+        expect(noConnectionFetch).toBe(0);
+
+        const requests: Array<{
+          readonly url: string;
+          readonly method: string | undefined;
+          readonly authorization: string | null;
+        }> = [];
+        globalThis.fetch = async (input, init) => {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          const headers = new Headers(init?.headers);
+          requests.push({
+            url,
+            method: init?.method,
+            authorization: headers.get("authorization"),
+          });
+          return new Response(JSON.stringify({ pending: true }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        };
+        expect(yield* runWake(fullSecrets)).toBe(true);
+        expect(requests).toEqual([
+          {
+            url: `https://relay.example/v1/environments/${environmentId}/hooks/wake`,
+            method: "POST",
+            authorization: "Bearer relay-credential",
+          },
+        ]);
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    }),
+  );
 });

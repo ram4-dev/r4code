@@ -450,11 +450,18 @@ test("rehearsal entry refuses launches without a verified sandbox", async () => 
     "--import",
     preloadUrl,
   ];
-  const cases = [
+  const cases: ReadonlyArray<{
+    readonly name: string;
+    readonly nodeArgs: (canonicalHome: string, preloadUrl: string) => ReadonlyArray<string>;
+    readonly extraEnv: (canonicalHome: string, outside: string) => Record<string, string>;
+    readonly expectedMessage: RegExp;
+  }> = [
     {
       name: "no permission flags or preload",
       nodeArgs: (_canonicalHome: string, _preloadUrl: string): ReadonlyArray<string> => [],
       extraEnv: (_canonicalHome: string, _outside: string): Record<string, string> => ({}),
+      expectedMessage:
+        /Rehearsal mode requires the Node permission model before any layer starts\./,
     },
     {
       name: "hostile NODE_OPTIONS widening grants with supervised flags",
@@ -462,6 +469,7 @@ test("rehearsal entry refuses launches without a verified sandbox", async () => 
       extraEnv: (): Record<string, string> => ({
         NODE_OPTIONS: "--allow-child-process --allow-fs-write=*",
       }),
+      expectedMessage: /Rehearsal mode refuses NODE_\* environment variables \(NODE_OPTIONS\)\./,
     },
     {
       name: "missing preload",
@@ -472,6 +480,18 @@ test("rehearsal entry refuses launches without a verified sandbox", async () => 
         "--allow-net",
       ],
       extraEnv: (): Record<string, string> => ({}),
+      expectedMessage:
+        /Rehearsal mode requires process\.execArgv to match the supervisor sandbox flags exactly\./,
+    },
+    {
+      name: "extra execArgv flag after the preload",
+      nodeArgs: (canonicalHome: string, preloadUrl: string): ReadonlyArray<string> => [
+        ...supervisedArgs(canonicalHome, preloadUrl),
+        "--no-warnings",
+      ],
+      extraEnv: (): Record<string, string> => ({}),
+      expectedMessage:
+        /Rehearsal mode requires process\.execArgv to match the supervisor sandbox flags exactly\./,
     },
     {
       name: "missing net grant",
@@ -483,11 +503,14 @@ test("rehearsal entry refuses launches without a verified sandbox", async () => 
         preloadUrl,
       ],
       extraEnv: (): Record<string, string> => ({}),
+      expectedMessage: /Rehearsal mode requires the net permission for its own listener\./,
     },
     {
       name: "plain NODE_* variable on supervised flags",
       nodeArgs: supervisedArgs,
       extraEnv: (): Record<string, string> => ({ NODE_NO_WARNINGS: "1" }),
+      expectedMessage:
+        /Rehearsal mode refuses NODE_\* environment variables \(NODE_NO_WARNINGS\)\./,
     },
     {
       name: "extra write grant via NODE_OPTIONS on supervised flags without supervisor",
@@ -495,6 +518,30 @@ test("rehearsal entry refuses launches without a verified sandbox", async () => 
       extraEnv: (_canonicalHome: string, outside: string): Record<string, string> => ({
         NODE_OPTIONS: `--allow-fs-write=${outside}`,
       }),
+      expectedMessage: /Rehearsal mode refuses NODE_\* environment variables \(NODE_OPTIONS\)\./,
+    },
+    {
+      name: "extra child permission grant in sandbox flags",
+      nodeArgs: (canonicalHome: string, preloadUrl: string): ReadonlyArray<string> => [
+        ...supervisedArgs(canonicalHome, preloadUrl),
+        "--allow-child-process",
+      ],
+      extraEnv: (): Record<string, string> => ({}),
+      expectedMessage: /Rehearsal mode refuses the child permission grant\./,
+    },
+    {
+      name: "extra write grant for an ancestor of home",
+      nodeArgs: (canonicalHome: string, preloadUrl: string): ReadonlyArray<string> => [
+        "--permission",
+        "--allow-fs-read=*",
+        `--allow-fs-write=${NodePath.dirname(canonicalHome)}`,
+        `--allow-fs-write=${canonicalHome}`,
+        "--allow-net",
+        "--import",
+        preloadUrl,
+      ],
+      extraEnv: (): Record<string, string> => ({}),
+      expectedMessage: /Rehearsal mode refuses an extra fs\.write grant outside the home/,
     },
   ];
 
@@ -503,6 +550,7 @@ test("rehearsal entry refuses launches without a verified sandbox", async () => 
     const home = NodePath.join(root, "home");
     const outside = NodePath.join(root, "outside");
     NodeFS.mkdirSync(home, { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(home, "tmp"), { recursive: true });
     NodeFS.mkdirSync(outside, { recursive: true });
     const canonicalHome = NodeFS.realpathSync(home);
     const port = await allocatePort();
@@ -528,16 +576,19 @@ test("rehearsal entry refuses launches without a verified sandbox", async () => 
           env: {
             ...cliEnv(home),
             R4CODE_REHEARSAL_SANDBOX_CHILD: "1",
+            R4CODE_REHEARSAL_HOME: canonicalHome,
+            R4CODE_REHEARSAL_LISTEN: `127.0.0.1:${port}`,
+            TMPDIR: NodePath.join(canonicalHome, "tmp"),
             ...testCase.extraEnv(canonicalHome, outside),
           },
           encoding: "utf8",
           timeout: 15_000,
         },
       );
-      expect(child.status, `${testCase.name}: ${child.stdout}\n${child.stderr}`).not.toBe(0);
-      expect(`${child.stdout}\n${child.stderr}`, testCase.name).toMatch(
-        /rehearsal|permission|sandbox|Node 25|preload|grant|execArgv|NODE_OPTIONS|argv/i,
-      );
+      const output = `${child.stdout}\n${child.stderr}`;
+      expect(child.status, `${testCase.name}: ${output}`).not.toBe(0);
+      expect(output, testCase.name).toMatch(testCase.expectedMessage);
+      expect(output, testCase.name).not.toMatch(/Rehearsal mode preload requires/);
       const listening = await fetch(origin, { signal: AbortSignal.timeout(1_000) }).then(
         () => true,
         () => false,

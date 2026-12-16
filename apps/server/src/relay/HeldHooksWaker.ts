@@ -9,12 +9,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as RehearsalPolicy from "../rehearsal/RehearsalPolicy.ts";
 import { makeRelayEnvironmentClient } from "./relayEnvironmentClient.ts";
 
-export const shouldWakeHeldHooks = (
-  policy: Pick<RehearsalPolicy.RehearsalPolicyService, "active">,
-  input: { readonly holdWebhooksWhileOffline: boolean; readonly hasConnection: boolean },
-) => !policy.active && input.holdWebhooksWhileOffline && input.hasConnection;
-
-const wakeHeldHooks = Effect.fn("HeldHooksWaker.wake")(function* () {
+export const wakeHeldHooks = Effect.fn("HeldHooksWaker.wake")(function* () {
   if (yield* RehearsalPolicy.isRehearsalActive) return false;
   if (!(yield* readHoldWebhooksWhileOffline)) return false;
   const connection = yield* readRelayConnection;

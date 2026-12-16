@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off processEnvInEffect:off - git shim test swaps process.env.PATH for the child process.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as NodeChildProcess from "node:child_process";
@@ -18,53 +18,88 @@ import {
 } from "./RehearsalBoundaries.ts";
 import { makeRehearsalPolicy } from "./RehearsalPolicy.ts";
 
-it.effect("confines filesystem writes to the rehearsal home and denies symlink escapes", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const root = yield* fs.makeTempDirectoryScoped({ prefix: "rehearsal-boundaries-" });
-    const home = path.join(root, "home");
-    const outside = path.join(root, "outside");
-    yield* fs.makeDirectory(home, { recursive: true });
-    yield* fs.makeDirectory(outside, { recursive: true });
+it.effect(
+  "confines filesystem writes to the writable state directories and denies symlink escapes",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "rehearsal-boundaries-" });
+      const home = path.join(root, "home");
+      const userdata = path.join(home, "userdata");
+      const tmp = path.join(home, "tmp");
+      const outside = path.join(root, "outside");
+      const outsideDeep = path.join(outside, "deep");
+      yield* fs.makeDirectory(userdata, { recursive: true });
+      yield* fs.makeDirectory(tmp, { recursive: true });
+      yield* fs.makeDirectory(outsideDeep, { recursive: true });
+      yield* fs.makeDirectory(path.join(outside, "userdata"), { recursive: true });
 
-    const policy = makeRehearsalPolicy({ active: true, homeDir: home });
-    const guarded = makeRehearsalFileSystem(fs, policy, path);
+      const policy = makeRehearsalPolicy({ active: true, homeDir: home });
+      const guarded = makeRehearsalFileSystem(fs, policy, path);
 
-    const inside = path.join(home, "nested", "state.txt");
-    yield* guarded.writeFileString(inside, "inside");
-    expect(yield* fs.readFileString(inside)).toBe("inside");
+      const inside = path.join(userdata, "nested", "state.txt");
+      yield* guarded.writeFileString(inside, "inside");
+      expect(yield* fs.readFileString(inside)).toBe("inside");
+      const temp = path.join(tmp, "scratch.txt");
+      yield* guarded.writeFileString(temp, "temp");
+      expect(yield* fs.readFileString(temp)).toBe("temp");
 
-    const outsideFile = path.join(outside, "escape.txt");
-    const writeOutside = yield* guarded.writeFileString(outsideFile, "no").pipe(Effect.exit);
-    expect(Exit.isFailure(writeOutside)).toBe(true);
-    expect(yield* fs.exists(outsideFile)).toBe(false);
+      const repo = path.join(home, "repo");
+      yield* fs.makeDirectory(repo, { recursive: true });
+      const repoFile = path.join(repo, "tracked.txt");
+      yield* fs.writeFileString(repoFile, "tracked");
+      const repoWrite = yield* guarded
+        .writeFileString(path.join(repo, "escape.txt"), "no")
+        .pipe(Effect.exit);
+      expect(Exit.isFailure(repoWrite)).toBe(true);
+      expect(yield* fs.exists(path.join(repo, "escape.txt"))).toBe(false);
+      const repoWriteFile = yield* guarded.writeFileString(repoFile, "no").pipe(Effect.exit);
+      expect(Exit.isFailure(repoWriteFile)).toBe(true);
+      expect(yield* fs.readFileString(repoFile)).toBe("tracked");
 
-    const link = path.join(home, "link-to-outside");
-    yield* fs.symlink(outside, link);
-    const symlinkTarget = path.join(link, "symlink.txt");
-    const writeSymlink = yield* guarded.writeFileString(symlinkTarget, "no").pipe(Effect.exit);
-    expect(Exit.isFailure(writeSymlink)).toBe(true);
-    expect(yield* fs.exists(path.join(outside, "symlink.txt"))).toBe(false);
+      const outsideFile = path.join(outside, "escape.txt");
+      const writeOutside = yield* guarded.writeFileString(outsideFile, "no").pipe(Effect.exit);
+      expect(Exit.isFailure(writeOutside)).toBe(true);
+      expect(yield* fs.exists(outsideFile)).toBe(false);
 
-    const danglingLink = path.join(home, "dangling-outside");
-    yield* fs.symlink(path.join(outside, "missing-target"), danglingLink);
-    const danglingWrite = yield* guarded.writeFileString(danglingLink, "no").pipe(Effect.exit);
-    expect(Exit.isFailure(danglingWrite)).toBe(true);
-    expect(yield* fs.exists(path.join(outside, "missing-target"))).toBe(false);
+      const link = path.join(userdata, "link-to-outside");
+      yield* fs.symlink(outside, link);
+      const symlinkTarget = path.join(link, "symlink.txt");
+      const writeSymlink = yield* guarded.writeFileString(symlinkTarget, "no").pipe(Effect.exit);
+      expect(Exit.isFailure(writeSymlink)).toBe(true);
+      expect(yield* fs.exists(path.join(outside, "symlink.txt"))).toBe(false);
 
-    const readable = path.join(outside, "readable.txt");
-    yield* fs.writeFileString(readable, "read");
-    expect(yield* guarded.readFileString(readable)).toBe("read");
-    const hardLinkOutside = yield* guarded
-      .link(readable, path.join(home, "hardlink.txt"))
-      .pipe(Effect.exit);
-    expect(Exit.isFailure(hardLinkOutside)).toBe(true);
+      const danglingLink = path.join(userdata, "dangling-outside");
+      yield* fs.symlink(path.join(outside, "missing-target"), danglingLink);
+      const danglingWrite = yield* guarded.writeFileString(danglingLink, "no").pipe(Effect.exit);
+      expect(Exit.isFailure(danglingWrite)).toBe(true);
+      expect(yield* fs.exists(path.join(outside, "missing-target"))).toBe(false);
 
-    const removeOutside = yield* guarded.remove(readable).pipe(Effect.exit);
-    expect(Exit.isFailure(removeOutside)).toBe(true);
-    expect(yield* fs.exists(readable)).toBe(true);
-  }).pipe(Effect.provide(NodeServices.layer)),
+      const outsideComponent = path.join(home, "s");
+      yield* fs.symlink(outsideDeep, outsideComponent);
+      const absoluteDotDot = path.join(userdata, "absolute-dotdot");
+      yield* fs.symlink(`${home}/s/../userdata/escape.txt`, absoluteDotDot);
+      const absoluteWrite = yield* guarded.writeFileString(absoluteDotDot, "no").pipe(Effect.exit);
+      expect(Exit.isFailure(absoluteWrite)).toBe(true);
+      expect(yield* fs.exists(path.join(outside, "userdata", "escape.txt"))).toBe(false);
+
+      const readable = path.join(outside, "readable.txt");
+      yield* fs.writeFileString(readable, "read");
+      expect(yield* guarded.readFileString(readable)).toBe("read");
+      const hardLinkOutside = yield* guarded
+        .link(readable, path.join(userdata, "hardlink.txt"))
+        .pipe(Effect.exit);
+      expect(Exit.isFailure(hardLinkOutside)).toBe(true);
+      const hardLinkRepo = yield* guarded
+        .link(repoFile, path.join(userdata, "hardlink-repo.txt"))
+        .pipe(Effect.exit);
+      expect(Exit.isFailure(hardLinkRepo)).toBe(true);
+
+      const removeOutside = yield* guarded.remove(readable).pipe(Effect.exit);
+      expect(Exit.isFailure(removeOutside)).toBe(true);
+      expect(yield* fs.exists(readable)).toBe(true);
+    }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it("allows only explicit read-only git processes with a per-subcommand option allowlist", () => {
@@ -406,6 +441,114 @@ it.effect("hardens git invocations against config, filters, signatures, and call
       expect(forbiddenFormat.exitCode).not.toBe(0);
       expect(NodeFS.existsSync(sshGpgMarker)).toBe(false);
     } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  }),
+);
+
+it.effect("refuses git diff when the repository index resolves outside the home", () =>
+  Effect.promise(async () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-git-index-"));
+    try {
+      const home = NodePath.join(root, "home");
+      const repo = NodePath.join(home, "repo");
+      const outside = NodePath.join(root, "outside");
+      NodeFS.mkdirSync(repo, { recursive: true });
+      NodeFS.mkdirSync(outside, { recursive: true });
+      const git = (args: ReadonlyArray<string>) => {
+        const result = NodeChildProcess.spawnSync("git", [...args], {
+          cwd: repo,
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Rehearsal E2E",
+            GIT_AUTHOR_EMAIL: "rehearsal@example.invalid",
+            GIT_COMMITTER_NAME: "Rehearsal E2E",
+            GIT_COMMITTER_EMAIL: "rehearsal@example.invalid",
+          },
+          encoding: "utf8",
+        });
+        if (result.status !== 0) throw new Error(result.stderr ?? "");
+      };
+      git(["init", "-q", "-b", "main"]);
+      NodeFS.writeFileSync(NodePath.join(repo, "file.txt"), "one\n");
+      git(["add", "-A"]);
+      git(["commit", "-q", "-m", "initial"]);
+      const outsideIndex = NodePath.join(outside, "outside-index");
+      NodeFS.copyFileSync(NodePath.join(repo, ".git", "index"), outsideIndex);
+      const before = NodeFS.readFileSync(outsideIndex);
+      NodeFS.rmSync(NodePath.join(repo, ".git", "index"));
+      NodeFS.symlinkSync(outsideIndex, NodePath.join(repo, ".git", "index"));
+      const result = await runRehearsalGitRead({
+        cwd: repo,
+        args: ["diff", "--stat"],
+        homeDir: home,
+      });
+      expect(result.exitCode).not.toBe(0);
+      expect(result.error).toMatch(/git index outside the rehearsal home/);
+      expect(NodeFS.readFileSync(outsideIndex).equals(before)).toBe(true);
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  }),
+);
+
+it.effect("pins GIT_DIR and GIT_WORK_TREE to the checked repository for helper invocations", () =>
+  Effect.promise(async () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-git-pin-"));
+    const originalPath = process.env.PATH;
+    try {
+      const home = NodePath.join(root, "home");
+      const repo = NodePath.join(home, "repo");
+      const shimDir = NodePath.join(root, "shim");
+      const log = NodePath.join(root, "git-env.log");
+      NodeFS.mkdirSync(repo, { recursive: true });
+      NodeFS.mkdirSync(shimDir, { recursive: true });
+      const realGit = NodeChildProcess.execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+      const git = (args: ReadonlyArray<string>) => {
+        const result = NodeChildProcess.spawnSync(realGit, [...args], {
+          cwd: repo,
+          env: {
+            ...process.env,
+            GIT_AUTHOR_NAME: "Rehearsal E2E",
+            GIT_AUTHOR_EMAIL: "rehearsal@example.invalid",
+            GIT_COMMITTER_NAME: "Rehearsal E2E",
+            GIT_COMMITTER_EMAIL: "rehearsal@example.invalid",
+          },
+          encoding: "utf8",
+        });
+        if (result.status !== 0) throw new Error(result.stderr ?? "");
+      };
+      git(["init", "-q", "-b", "main"]);
+      NodeFS.writeFileSync(NodePath.join(repo, "file.txt"), "one\n");
+      git(["add", "-A"]);
+      git(["commit", "-q", "-m", "initial"]);
+      const shim = NodePath.join(shimDir, "git");
+      NodeFS.writeFileSync(
+        shim,
+        `#!/bin/sh\nprintf '%s|%s|%s\\n' "\${GIT_DIR-}" "\${GIT_WORK_TREE-}" "$*" >> ${JSON.stringify(log)}\nexec ${JSON.stringify(realGit)} "$@"\n`,
+      );
+      NodeFS.chmodSync(shim, 0o755);
+      process.env.PATH = `${shimDir}:${originalPath ?? ""}`;
+      const result = await runRehearsalGitRead({
+        cwd: repo,
+        args: ["status", "--porcelain=v2"],
+        homeDir: home,
+      });
+      expect(result.exitCode).toBe(0);
+      const lines = NodeFS.readFileSync(log, "utf8").trim().split("\n");
+      const pinned = `${NodeFS.realpathSync(repo)}/.git|${NodeFS.realpathSync(repo)}|`;
+      const statusLine = lines.find(
+        (line) => line.includes("|") && line.split("|")[2]?.includes("status"),
+      );
+      expect(statusLine).toBeDefined();
+      expect(statusLine?.startsWith(pinned)).toBe(true);
+      const filterLine = lines.find(
+        (line) => line.includes("|") && line.split("|")[2]?.includes("config --name-only"),
+      );
+      expect(filterLine).toBeDefined();
+      expect(filterLine?.startsWith(pinned)).toBe(true);
+    } finally {
+      process.env.PATH = originalPath;
       NodeFS.rmSync(root, { recursive: true, force: true });
     }
   }),

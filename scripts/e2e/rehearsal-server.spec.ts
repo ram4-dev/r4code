@@ -530,9 +530,11 @@ test("rehearsal supervisor confines git IPC to repositories inside the sandbox h
       runGit(repo, ["add", "-A"]);
       runGit(repo, ["commit", "-q", "-m", "initial"]);
     }
-    runGit(outsideRepo, ["config", "diff.evil.textconv", markerScript]);
-    runGit(outsideRepo, ["config", "filter.evil.clean", markerScript]);
-    runGit(outsideRepo, ["config", "filter.evil.smudge", markerScript]);
+    for (const repo of [outsideRepo, insideRepo]) {
+      runGit(repo, ["config", "diff.evil.textconv", markerScript]);
+      runGit(repo, ["config", "filter.evil.clean", markerScript]);
+      runGit(repo, ["config", "filter.evil.smudge", markerScript]);
+    }
 
     const readRepoState = (repo: string) => ({
       refs: runGit(repo, ["for-each-ref", "--format=%(refname) %(objectname)"]),
@@ -582,10 +584,28 @@ test("rehearsal supervisor confines git IPC to repositories inside the sandbox h
         maxOutputBytes: 4,
       },
     ];
+    const raceMessages = [
+      { type: "git", args: ["status", "--porcelain=v2"], cwd: insideRepo },
+      { type: "git", args: ["status", "--porcelain=v2"], cwd: insideRepo },
+      { type: "git", args: ["status", "--porcelain=v2"], cwd: insideRepo },
+    ];
     NodeFS.writeFileSync(
       probe,
       [
+        'import * as NodeFS from "node:fs";',
         `const messages = ${JSON.stringify(messages)};`,
+        `const raceMessages = ${JSON.stringify(raceMessages)};`,
+        `const repoConfig = ${JSON.stringify(NodePath.join(insideRepo, ".git", "config"))};`,
+        `const markerScript = ${JSON.stringify(markerScript)};`,
+        "const writeResults = [];",
+        "const attemptWrite = (script) => {",
+        "  try {",
+        '    NodeFS.writeFileSync(repoConfig, `[filter "evil"]\\n\\tclean = ${script}\\n`);',
+        '    writeResults.push("allowed");',
+        "  } catch (error) {",
+        "    writeResults.push(error && error.code ? String(error.code) : String(error));",
+        "  }",
+        "};",
         "const sendOne = (message, requestId) => new Promise((resolve, reject) => {",
         "  const timer = setTimeout(() => {",
         '    process.off("message", onMessage);',
@@ -605,7 +625,13 @@ test("rehearsal supervisor confines git IPC to repositories inside the sandbox h
         "  for (let index = 0; index < messages.length; index += 1) {",
         "    results.push(await sendOne(messages[index], index + 1));",
         "  }",
-        `  process.stdout.write(${JSON.stringify(outputMarker)} + JSON.stringify(results) + "\\n");`,
+        "  const raceResponses = [];",
+        "  for (let index = 0; index < raceMessages.length; index += 1) {",
+        '    attemptWrite(index % 2 === 0 ? markerScript : "/bin/false");',
+        "    raceResponses.push(await sendOne(raceMessages[index], messages.length + index + 1));",
+        '    attemptWrite(index % 2 === 0 ? "/bin/false" : markerScript);',
+        "  }",
+        `  process.stdout.write(${JSON.stringify(outputMarker)} + JSON.stringify({ responses: results, raceResponses, writeResults }) + "\\n");`,
         "})().catch((error) => {",
         "  process.stderr.write(String(error && error.stack ? error.stack : error));",
         "  process.exit(1);",
@@ -643,14 +669,22 @@ test("rehearsal supervisor confines git IPC to repositories inside the sandbox h
     expect(result.status, `${result.stderr}\n${result.stdout}`).toBe(0);
     const markerIndex = result.stdout.lastIndexOf(outputMarker);
     expect(markerIndex).toBeGreaterThanOrEqual(0);
-    const responses = JSON.parse(
-      result.stdout.slice(markerIndex + outputMarker.length),
-    ) as ReadonlyArray<{
-      readonly ok: boolean;
-      readonly error?: string;
-      readonly exitCode?: number;
-      readonly stdout?: string;
-    }>;
+    const parsed = JSON.parse(result.stdout.slice(markerIndex + outputMarker.length)) as {
+      readonly responses: ReadonlyArray<{
+        readonly ok: boolean;
+        readonly error?: string;
+        readonly exitCode?: number;
+        readonly stdout?: string;
+      }>;
+      readonly raceResponses: ReadonlyArray<{
+        readonly ok: boolean;
+        readonly error?: string;
+        readonly exitCode?: number;
+        readonly stdout?: string;
+      }>;
+      readonly writeResults: ReadonlyArray<string>;
+    };
+    const responses = parsed.responses;
     expect(responses).toHaveLength(messages.length);
 
     for (const denied of responses.slice(0, 5)) {
@@ -671,6 +705,11 @@ test("rehearsal supervisor confines git IPC to repositories inside the sandbox h
     }
     expect(responses[16]?.ok).toBe(false);
     expect(responses[16]?.error).toMatch(/output|size|limit/i);
+    for (const raced of parsed.raceResponses) {
+      expect(raced).toMatchObject({ ok: true, exitCode: 0 });
+    }
+    expect(parsed.writeResults).toHaveLength(raceMessages.length * 2);
+    expect(parsed.writeResults.every((value) => value === "ERR_ACCESS_DENIED")).toBe(true);
 
     const outsideAfter = readRepoState(outsideRepo);
     const insideAfter = readRepoState(insideRepo);
@@ -689,10 +728,14 @@ test("rehearsal supervisor confines git IPC to repositories inside the sandbox h
 test("rehearsal entry refuses launches without a verified sandbox", async () => {
   expect(NodeFS.existsSync(REHEARSAL_PRELOAD)).toBe(true);
   const preloadUrl = NodeURL.pathToFileURL(REHEARSAL_PRELOAD).href;
+  const writeArgs = (canonicalHome: string) => [
+    `--allow-fs-write=${canonicalHome}/userdata`,
+    `--allow-fs-write=${canonicalHome}/tmp`,
+  ];
   const supervisedArgs = (canonicalHome: string, preloadUrl: string) => [
     "--permission",
     "--allow-fs-read=*",
-    `--allow-fs-write=${canonicalHome}`,
+    ...writeArgs(canonicalHome),
     "--allow-net",
     "--import",
     preloadUrl,
@@ -723,7 +766,7 @@ test("rehearsal entry refuses launches without a verified sandbox", async () => 
       nodeArgs: (canonicalHome: string): ReadonlyArray<string> => [
         "--permission",
         "--allow-fs-read=*",
-        `--allow-fs-write=${canonicalHome}`,
+        ...writeArgs(canonicalHome),
         "--allow-net",
       ],
       extraEnv: (): Record<string, string> => ({}),
@@ -745,7 +788,7 @@ test("rehearsal entry refuses launches without a verified sandbox", async () => 
       nodeArgs: (canonicalHome: string, preloadUrl: string): ReadonlyArray<string> => [
         "--permission",
         "--allow-fs-read=*",
-        `--allow-fs-write=${canonicalHome}`,
+        ...writeArgs(canonicalHome),
         "--import",
         preloadUrl,
       ],
@@ -777,18 +820,47 @@ test("rehearsal entry refuses launches without a verified sandbox", async () => 
       expectedMessage: /Rehearsal mode refuses the child permission grant\./,
     },
     {
-      name: "extra write grant for an ancestor of home",
+      name: "missing state directory write grant",
       nodeArgs: (canonicalHome: string, preloadUrl: string): ReadonlyArray<string> => [
         "--permission",
         "--allow-fs-read=*",
-        `--allow-fs-write=${NodePath.dirname(canonicalHome)}`,
-        `--allow-fs-write=${canonicalHome}`,
+        `--allow-fs-write=${canonicalHome}/userdata`,
         "--allow-net",
         "--import",
         preloadUrl,
       ],
       extraEnv: (): Record<string, string> => ({}),
-      expectedMessage: /Rehearsal mode refuses an extra fs\.write grant outside the home/,
+      expectedMessage:
+        /Rehearsal mode requires a write grant for its state directory \(.*\/tmp\)\./,
+    },
+    {
+      name: "write grant for the home itself",
+      nodeArgs: (canonicalHome: string, preloadUrl: string): ReadonlyArray<string> => [
+        "--permission",
+        "--allow-fs-read=*",
+        `--allow-fs-write=${canonicalHome}`,
+        ...writeArgs(canonicalHome),
+        "--allow-net",
+        "--import",
+        preloadUrl,
+      ],
+      extraEnv: (): Record<string, string> => ({}),
+      expectedMessage: /Rehearsal mode refuses a write grant for the rehearsal home itself\./,
+    },
+    {
+      name: "extra write grant for an ancestor of home",
+      nodeArgs: (canonicalHome: string, preloadUrl: string): ReadonlyArray<string> => [
+        "--permission",
+        "--allow-fs-read=*",
+        ...writeArgs(canonicalHome),
+        `--allow-fs-write=${NodePath.dirname(canonicalHome)}`,
+        "--allow-net",
+        "--import",
+        preloadUrl,
+      ],
+      extraEnv: (): Record<string, string> => ({}),
+      expectedMessage:
+        /Rehearsal mode refuses (a write grant for the rehearsal home itself|an extra fs\.write grant outside the home)/,
     },
   ];
 

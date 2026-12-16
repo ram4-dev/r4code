@@ -51,12 +51,13 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
 - **Rehearse on a copy with `serve --rehearsal`.** Run the new build against a copy of the production
   home in an isolated directory, on a different port, with `--rehearsal`. The server then applies an
   immutable startup policy and re-executes itself as a supervised child under the Node permission model:
-  writes are confined to the canonical home, child processes, worker threads, native addons, WASI, FFI,
-  inspector and VFS are denied, outbound network (including loopback, DNS and Unix sockets) is denied
-  except the copy's own listener, and only a single-verb hardened read-only git helper can spawn through
-  the supervisor. Rehearsal requires Node 25 or newer (the repo builds with Node 26) and refuses
-  single-executable packaging, direct launches without the exact permission flags and preload, and
-  `NODE_*` variables; the supervisor strips every `NODE_*` variable from the child.
+  writes are confined to the copy's `userdata/` and `tmp/` state directories (not the rest of the home,
+  so repositories inside the home stay read-only to the server), child processes, worker threads, native
+  addons, WASI, FFI, inspector and VFS are denied, outbound network (including loopback, DNS and Unix
+  sockets) is denied except the copy's own listener, and only a single-verb hardened read-only git helper
+  can spawn through the supervisor. Rehearsal requires Node 25 or newer (the repo builds with Node 26)
+  and refuses single-executable packaging, direct launches without the exact permission flags and
+  preload, and `NODE_*` variables; the supervisor strips every `NODE_*` variable from the child.
 
   ```sh
   SRC=/path/to/configured-home   # $R4CODE_HOME, --base-dir or ~/.r4code
@@ -66,9 +67,17 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   rm -rf "$REH/userdata/secrets" "$REH/userdata/server-owner.sqlite" \
     "$REH/userdata/server-runtime.json" "$REH/userdata/logs" "$REH/userdata/provider-processes"
   cp -a "$SRC/workflows" "$REH/workflows" 2>/dev/null || true
+  mkdir -p "$REH/repos"
+  cp -a /path/to/repo "$REH/repos/repo"   # copy each repository to inspect, outside userdata/ and tmp/
+  R4CODE_HOME="$REH" r4code project add "$REH/repos/repo" --base-dir "$REH"  # register the copy; do not edit the DB by hand
   ```
 
-  `cp -a` preserves symlinks from the production home. Rehearsal mode resolves every path component
+  Copied projects from the production database still point at production working directories and fail
+  closed in rehearsal; register the copied repositories as new projects with `r4code project add` on
+  the copied home instead of editing the database. Do not add directories under `$REH/userdata` or
+  `$REH/tmp`: those are the only directories the sandboxed child can write.
+
+  `cp -a` preserves symlinks from the production home and copied repositories. Rehearsal mode resolves every path component
   without following a symlink that leaves the copy, including dangling links, and refuses writes
   through them; remove or retarget any link in the copy whose target is not under `$REH` before
   starting:
@@ -95,10 +104,15 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   periodic git fetch, analytics and telemetry identity are all suppressed even when copied rows or
   settings enable them. Pending provider, checkpoint, settle-script, scheduled-webhook, recipe and bot
   rows stay untouched. Hook deliveries answer `403` with `rehearsal_mode`. The only writes that proceed
-  are inside the copy's home, including SQLite opens there; ATTACH/DETACH and extension loading fail.
-  The git helper only reads repositories whose cwd, git dir, common dir, and worktree resolve inside
-  the copy's home, so projects whose working directories are production paths fail closed instead of
-  running production repository config or touching their index.
+  are inside the copy's `userdata/` and `tmp/` state directories, including SQLite opens there;
+  ATTACH/DETACH and extension loading fail. The git helper only reads repositories whose cwd, git dir,
+  common dir, and worktree resolve inside the copy's home and outside those child-writable state
+  directories, so projects whose working directories are production paths fail closed instead of
+  running production repository config or touching their index. Before running git it checks that the
+  repository is not writable by the sandboxed child and fails closed if it cannot confirm that or
+  resolve the layout; it pins `GIT_DIR` and `GIT_WORK_TREE` to the checked paths, refuses filter
+  enumeration or index lookup errors and output limits, and runs `diff`-family commands against a
+  temporary index copy inside the home so the repository index is never rewritten.
 
   The neutralisation script below remains as the documented fallback for hosts that cannot run
   `--rehearsal`, and for the disposable copy in [restore step 6](#restore-from-a-backup) that must start

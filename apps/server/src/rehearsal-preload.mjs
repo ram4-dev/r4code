@@ -13,7 +13,7 @@ if (typeof homeRaw !== "string" || homeRaw.length === 0) {
 
 const boundaryError = (what, target) => {
   const error = new Error(
-    `Rehearsal mode refused ${what} outside the server home${target === undefined ? "" : `: ${String(target)}`}`,
+    `Rehearsal mode refused ${what} outside the writable rehearsal state directories${target === undefined ? "" : `: ${String(target)}`}`,
   );
   error.code = "ERR_ACCESS_DENIED";
   return error;
@@ -27,8 +27,11 @@ const home = (() => {
   }
 })();
 
-const isWithinCanonicalHome = (resolved) =>
-  resolved === home || resolved.startsWith(`${home}${preloadPath.sep}`);
+const writableRoots = ["userdata", "tmp"].map((name) => preloadPath.join(home, name));
+const isWithinWritableRoot = (resolved) =>
+  writableRoots.some(
+    (root) => resolved === root || resolved.startsWith(`${root}${preloadPath.sep}`),
+  );
 
 const splitRawComponents = (value) =>
   value.split(preloadPath.sep).filter((part) => part.length > 0);
@@ -67,11 +70,9 @@ const canonicalPath = (target) => {
     links += 1;
     if (links > 40) throw boundaryError("symlink resolution", target);
     const linkTarget = preloadFs.readlinkSync(candidate);
-    const resolvedTarget = preloadPath.resolve(preloadPath.dirname(candidate), linkTarget);
-    if (!isWithinCanonicalHome(resolvedTarget)) return resolvedTarget;
     if (preloadPath.isAbsolute(linkTarget)) {
       current = preloadPath.parse(linkTarget).root;
-      pending.unshift(...splitRawComponents(resolvedTarget.slice(current.length)));
+      pending.unshift(...splitRawComponents(linkTarget.slice(current.length)));
     } else {
       pending.unshift(...splitRawComponents(linkTarget));
     }
@@ -79,7 +80,7 @@ const canonicalPath = (target) => {
   return preloadPath.resolve(current);
 };
 
-const isInsideHome = (target) => isWithinCanonicalHome(canonicalPath(target));
+const isInsideWriteRoot = (target) => isWithinWritableRoot(canonicalPath(target));
 
 const toPath = (value) => {
   if (typeof value === "string") return value;
@@ -91,7 +92,7 @@ const toPath = (value) => {
 const assertWritable = (what, value) => {
   const target = toPath(value);
   if (target === undefined) throw boundaryError(what, value);
-  if (!isInsideHome(target)) throw boundaryError(what, target);
+  if (!isInsideWriteRoot(target)) throw boundaryError(what, target);
   return target;
 };
 
@@ -180,7 +181,7 @@ const patchFsModule = (module) => {
       const targetPath = toPath(target);
       if (writes || targetPath === undefined) assertWritable("openSync", target);
       const fd = originalOpenSync.call(this, target, flags, ...rest);
-      if (writes || (targetPath !== undefined && isInsideHome(targetPath))) trackedFds.add(fd);
+      if (writes || (targetPath !== undefined && isInsideWriteRoot(targetPath))) trackedFds.add(fd);
       return fd;
     };
   }
@@ -193,7 +194,7 @@ const patchFsModule = (module) => {
       const writes = isWriteFlags(flags);
       const targetPath = toPath(target);
       if (writes || targetPath === undefined) assertWritable("open", target);
-      const track = () => writes || (targetPath !== undefined && isInsideHome(targetPath));
+      const track = () => writes || (targetPath !== undefined && isInsideWriteRoot(targetPath));
       if (callback !== undefined) {
         return originalOpen.call(this, target, flags, ...rest.slice(0, -1), function (error, fd) {
           if (!error && fd !== undefined && track()) trackedFds.add(fd);

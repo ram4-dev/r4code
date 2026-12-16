@@ -379,7 +379,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   const rehearsal = Option.getOrElse(normalizedFlags.rehearsal, () => false);
   if (options?.prepareDirectories !== false) {
     if (!rehearsal) yield* fs.makeDirectory(cwd, { recursive: true });
-    yield* ServerConfig.ensureServerDirectories(derivedPaths);
+    yield* ServerConfig.ensureServerDirectories(derivedPaths, { rehearsal });
     if (rehearsal) yield* fs.makeDirectory(path.join(baseDir, "tmp"), { recursive: true });
     if (!rehearsal) yield* fs.makeDirectory(path.dirname(serverTracePath), { recursive: true });
   }

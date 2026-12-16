@@ -4,7 +4,11 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-import { isAllowedRehearsalProcess, runRehearsalGitRead } from "./RehearsalBoundaries.ts";
+import {
+  isAllowedRehearsalProcess,
+  rehearsalWritableDirectories,
+  runRehearsalGitRead,
+} from "./RehearsalBoundaries.ts";
 
 const REHEARSAL_PRELOAD_SENTINEL_KEY = "r4code.rehearsal.preload.sentinel";
 
@@ -39,7 +43,7 @@ export const rehearsalSandboxNodeArgs = (
 ): ReadonlyArray<string> => [
   "--permission",
   "--allow-fs-read=*",
-  `--allow-fs-write=${input.homeDir}`,
+  ...rehearsalWritableDirectories(input.homeDir).map((dir) => `--allow-fs-write=${dir}`),
   "--allow-net",
   "--import",
   rehearsalPreloadUrl(),
@@ -145,19 +149,25 @@ export const rehearsalSelfCheckError = (
   if (!permission.has("net")) {
     return "Rehearsal mode requires the net permission for its own listener.";
   }
-  if (!permission.has("fs.write", homeDir)) {
-    return "Rehearsal mode requires a write grant for its canonical home.";
+  const writableDirectories = rehearsalWritableDirectories(homeDir);
+  for (const directory of writableDirectories) {
+    if (!permission.has("fs.write", directory)) {
+      return `Rehearsal mode requires a write grant for its state directory (${directory}).`;
+    }
   }
   for (const ancestor of ancestorsOf(homeDir, platform)) {
     if (permission.has("fs.write", ancestor)) {
       return `Rehearsal mode refuses an extra fs.write grant outside the home (${ancestor}).`;
     }
   }
+  if (permission.has("fs.write", homeDir)) {
+    return "Rehearsal mode refuses a write grant for the rehearsal home itself.";
+  }
 
   const expectedExecArgv = [
     "--permission",
     "--allow-fs-read=*",
-    `--allow-fs-write=${homeDir}`,
+    ...writableDirectories.map((directory) => `--allow-fs-write=${directory}`),
     "--allow-net",
     "--import",
     preloadUrl,

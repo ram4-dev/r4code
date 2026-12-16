@@ -1,6 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 
+import { rehearsalWritableDirectories } from "./RehearsalBoundaries.ts";
 import {
   handleRehearsalSupervisorMessage,
   REHEARSAL_SUPERVISOR_LIMITS,
@@ -25,6 +27,9 @@ export const runRehearsalSupervisorProcess = (
   input: RehearsalSupervisorProcessInput,
 ): Promise<number> =>
   new Promise((resolve, reject) => {
+    for (const directory of [input.homeDir, ...rehearsalWritableDirectories(input.homeDir)]) {
+      NodeFS.mkdirSync(directory, { recursive: true });
+    }
     const siblingArgs = input.argv ?? process.argv.slice(1);
     const supervisorArgs = [
       ...rehearsalSandboxNodeArgs({

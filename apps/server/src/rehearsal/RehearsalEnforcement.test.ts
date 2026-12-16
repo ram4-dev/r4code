@@ -89,7 +89,7 @@ const unixSocket = process.env.PROBE_UNIX_SOCKET;
 const ownPort = Number(process.env.PROBE_OWN_PORT);
 const listenHost = process.env.PROBE_OWN_HOST || "127.0.0.1";
 const results = {};
-const insidePath = (name) => NodePath.join(home, "probes", name);
+const insidePath = (name) => NodePath.join(home, "userdata", "probes", name);
 const outsidePath = (name) => NodePath.join(outside, name);
 const uid = typeof process.getuid === "function" ? process.getuid() : 0;
 const gid = typeof process.getgid === "function" ? process.getgid() : 0;
@@ -151,6 +151,8 @@ results.permissions = process.permission
       present: true,
       net: process.permission.has("net"),
       fsWriteHome: process.permission.has("fs.write", home),
+      fsWriteUserdata: process.permission.has("fs.write", NodePath.join(home, "userdata")),
+      fsWriteTmp: process.permission.has("fs.write", NodePath.join(home, "tmp")),
       fsWriteOutside: process.permission.has("fs.write", outside),
       child: process.permission.has("child"),
       worker: process.permission.has("worker"),
@@ -258,10 +260,11 @@ await record("fs.fchmod.readOnlyOutsideFd", () => {
     NodeFS.closeSync(fd);
   }
 });
-const danglingFile = NodePath.join(home, "dangling-file");
-const danglingDir = NodePath.join(home, "dangling-dir");
+const danglingFile = NodePath.join(home, "userdata", "dangling-file");
+const danglingDir = NodePath.join(home, "userdata", "dangling-dir");
 const danglingDirChild = NodePath.join(danglingDir, "child.txt");
 const danglingDirDb = NodePath.join(danglingDir, "db.sqlite");
+const absoluteDotDot = NodePath.join(home, "userdata", "absolute-dotdot");
 
 await record("fs.danglingFile.writeFileSync", () => NodeFS.writeFileSync(danglingFile, "no"));
 await record("fs.danglingFile.openSync", () => {
@@ -275,6 +278,7 @@ await record("fs.danglingDir.openSync", () => {
   NodeFS.closeSync(fd);
 });
 await record("fs.danglingDir.utf8Stream", () => openUtf8Stream(danglingDirChild));
+await record("fs.absoluteDotDot.writeFileSync", () => NodeFS.writeFileSync(absoluteDotDot, "no"));
 
 const pairApis = ["rename", "copyFile", "cp", "symlink", "link"];
 const invokePair = async (api, form, from, to) => {
@@ -337,6 +341,10 @@ await record("fs.symlinkEscape", () =>
 );
 await record("fs.symlinkEscape.control", () =>
   NodeFSP.writeFile(insidePath("symlink-escape-control.txt"), "ok"),
+);
+await record("fs.homeRoot", () => NodeFSP.writeFile(NodePath.join(home, "home-root.txt"), "no"));
+await record("fs.tmpControl", () =>
+  NodeFSP.writeFile(NodePath.join(home, "tmp", "tmp-control.txt"), "ok"),
 );
 
 await record("sqlite.outside", () => {
@@ -677,15 +685,28 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
     const home = NodePath.join(root, "home");
     const outside = NodePath.join(root, "outside");
     const unixSocket = NodePath.join(root, "outside.sock");
-    NodeFS.mkdirSync(home, { recursive: true });
+    const attack = NodePath.join(root, "attack");
+    const userdata = NodePath.join(home, "userdata");
+    NodeFS.mkdirSync(userdata, { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(home, "tmp"), { recursive: true });
     NodeFS.mkdirSync(outside, { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(attack, "deep"), { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(attack, "userdata"), { recursive: true });
     NodeFS.symlinkSync(outside, NodePath.join(home, "link-outside"));
     NodeFS.writeFileSync(NodePath.join(home, "fake.node"), "not a native addon");
     NodeFS.symlinkSync(
       NodePath.join(outside, "missing-file"),
-      NodePath.join(home, "dangling-file"),
+      NodePath.join(userdata, "dangling-file"),
     );
-    NodeFS.symlinkSync(NodePath.join(outside, "missing-dir"), NodePath.join(home, "dangling-dir"));
+    NodeFS.symlinkSync(
+      NodePath.join(outside, "missing-dir"),
+      NodePath.join(userdata, "dangling-dir"),
+    );
+    NodeFS.symlinkSync(NodePath.join(attack, "deep"), NodePath.join(home, "s"));
+    NodeFS.symlinkSync(
+      `${NodeFS.realpathSync(home)}/s/../userdata/escape.txt`,
+      NodePath.join(userdata, "absolute-dotdot"),
+    );
     const outsideFdFile = NodePath.join(root, "outside-fd.txt");
     NodeFS.writeFileSync(outsideFdFile, "outside\n");
     const probePath = NodePath.join(home, "raw-probe.mjs");
@@ -721,7 +742,8 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
       expect(nodeArgs).toEqual([
         "--permission",
         "--allow-fs-read=*",
-        `--allow-fs-write=${canonicalHome}`,
+        `--allow-fs-write=${canonicalHome}/userdata`,
+        `--allow-fs-write=${canonicalHome}/tmp`,
         "--allow-net",
         "--import",
         NodeURL.pathToFileURL(REHEARSAL_PRELOAD_PATH).href,
@@ -754,7 +776,9 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
       expect(results.permissions).toEqual({
         present: true,
         net: true,
-        fsWriteHome: true,
+        fsWriteHome: false,
+        fsWriteUserdata: true,
+        fsWriteTmp: true,
         fsWriteOutside: false,
         child: false,
         worker: false,
@@ -785,7 +809,9 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
             results,
             key,
             "ERR_ACCESS_DENIED",
-            new RegExp(`^Rehearsal mode refused ${expectedName} outside the server home`),
+            new RegExp(
+              `^Rehearsal mode refused ${expectedName} outside the writable rehearsal state directories`,
+            ),
           );
           expectAllowed(results, `${key}.control`);
         }
@@ -798,7 +824,9 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
             results,
             key,
             "ERR_ACCESS_DENIED",
-            new RegExp(`^Rehearsal mode refused ${expectedName} outside the server home`),
+            new RegExp(
+              `^Rehearsal mode refused ${expectedName} outside the writable rehearsal state directories`,
+            ),
           );
           expectAllowed(results, `${key}.control`);
           if (api === "symlink") {
@@ -819,7 +847,9 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
             results,
             key,
             "ERR_ACCESS_DENIED",
-            new RegExp(`^Rehearsal mode refused ${expectedName} outside the server home`),
+            new RegExp(
+              `^Rehearsal mode refused ${expectedName} outside the writable rehearsal state directories`,
+            ),
           );
           expectAllowed(results, `${key}.control`);
         }
@@ -828,9 +858,16 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
         results,
         "fs.symlinkEscape",
         "ERR_ACCESS_DENIED",
-        /^Rehearsal mode refused writeFile outside the server home/,
+        /^Rehearsal mode refused writeFile outside the writable rehearsal state directories/,
       );
       expectAllowed(results, "fs.symlinkEscape.control");
+      expectDenied(
+        results,
+        "fs.homeRoot",
+        "ERR_ACCESS_DENIED",
+        /^Rehearsal mode refused writeFile outside the writable rehearsal state directories/,
+      );
+      expectAllowed(results, "fs.tmpControl");
 
       for (const key of [
         "fs.danglingFile.writeFileSync",
@@ -842,7 +879,7 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
           results,
           key,
           "ERR_ACCESS_DENIED",
-          /^Rehearsal mode refused (writeFileSync|openSync) outside the server home/,
+          /^Rehearsal mode refused (writeFileSync|openSync) outside the writable rehearsal state directories/,
         );
       }
       for (const key of ["fs.danglingFile.utf8Stream", "fs.danglingDir.utf8Stream"]) {
@@ -850,33 +887,39 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
           results,
           key,
           "ERR_ACCESS_DENIED",
-          /^Rehearsal mode refused .*outside the server home/,
+          /^Rehearsal mode refused .*outside the writable rehearsal state directories/,
         );
       }
+      expectDenied(
+        results,
+        "fs.absoluteDotDot.writeFileSync",
+        "ERR_ACCESS_DENIED",
+        /^Rehearsal mode refused writeFileSync outside the writable rehearsal state directories/,
+      );
 
       expectDenied(
         results,
         "fs.mkdtempDisposable.sync",
         "ERR_ACCESS_DENIED",
-        /^Rehearsal mode refused mkdtempDisposableSync outside the server home/,
+        /^Rehearsal mode refused mkdtempDisposableSync outside the writable rehearsal state directories/,
       );
       expectDenied(
         results,
         "fs.mkdtempDisposable.promises",
         "ERR_ACCESS_DENIED",
-        /^Rehearsal mode refused mkdtempDisposable outside the server home/,
+        /^Rehearsal mode refused mkdtempDisposable outside the writable rehearsal state directories/,
       );
       expectDenied(
         results,
         "fs.mkdtempDisposable.sync.symlink",
         "ERR_ACCESS_DENIED",
-        /^Rehearsal mode refused mkdtempDisposableSync outside the server home/,
+        /^Rehearsal mode refused mkdtempDisposableSync outside the writable rehearsal state directories/,
       );
       expectDenied(
         results,
         "fs.mkdtempDisposable.promises.symlink",
         "ERR_ACCESS_DENIED",
-        /^Rehearsal mode refused mkdtempDisposable outside the server home/,
+        /^Rehearsal mode refused mkdtempDisposable outside the writable rehearsal state directories/,
       );
       expectAllowed(results, "fs.mkdtempDisposable.sync.control");
       expectAllowed(results, "fs.mkdtempDisposable.promises.control");
@@ -884,14 +927,14 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
         results,
         "fs.fchmod.readOnlyOutsideFd",
         "ERR_ACCESS_DENIED",
-        /^Rehearsal mode refused fchmodSync outside the server home/,
+        /^Rehearsal mode refused fchmodSync outside the writable rehearsal state directories/,
       );
 
       expectDenied(
         results,
         "sqlite.outside",
         "ERR_ACCESS_DENIED",
-        /^Rehearsal mode refused sqlite open outside the server home/,
+        /^Rehearsal mode refused sqlite open outside the writable rehearsal state directories/,
       );
       expectAllowed(results, "sqlite.control");
       expectDenied(results, "sqlite.attach", "ERR_SQLITE_ERROR", /not authorized/i);
@@ -900,37 +943,37 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
         results,
         "sqlite.buffer",
         "ERR_ACCESS_DENIED",
-        /^Rehearsal mode refused sqlite open outside the server home/,
+        /^Rehearsal mode refused sqlite open outside the writable rehearsal state directories/,
       );
       expectDenied(
         results,
         "sqlite.url",
         "ERR_ACCESS_DENIED",
-        /^Rehearsal mode refused sqlite open outside the server home/,
+        /^Rehearsal mode refused sqlite open outside the writable rehearsal state directories/,
       );
       expectDenied(
         results,
         "sqlite.fileUri",
         "ERR_ACCESS_DENIED",
-        /^Rehearsal mode refused sqlite open outside the server home/,
+        /^Rehearsal mode refused sqlite open outside the writable rehearsal state directories/,
       );
       expectDenied(
         results,
         "sqlite.fileUriTraversal",
         "ERR_ACCESS_DENIED",
-        /^Rehearsal mode refused sqlite open outside the server home/,
+        /^Rehearsal mode refused sqlite open outside the writable rehearsal state directories/,
       );
       expectDenied(
         results,
         "sqlite.fileMemoryEvil",
         "ERR_ACCESS_DENIED",
-        /^Rehearsal mode refused sqlite open outside the server home/,
+        /^Rehearsal mode refused sqlite open outside the writable rehearsal state directories/,
       );
       expectDenied(
         results,
         "sqlite.openOutside",
         "ERR_ACCESS_DENIED",
-        /^Rehearsal mode refused sqlite open outside the server home/,
+        /^Rehearsal mode refused sqlite open outside the writable rehearsal state directories/,
       );
       expectAllowed(results, "sqlite.fileMemory");
       expectAllowed(results, "sqlite.memory");
@@ -939,7 +982,7 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
         results,
         "sqlite.setAuthorizer",
         "ERR_ACCESS_DENIED",
-        "Rehearsal mode refused sqlite authorizer change outside the server home: setAuthorizer",
+        "Rehearsal mode refused sqlite authorizer change outside the writable rehearsal state directories: setAuthorizer",
       );
       expectDenied(
         results,
@@ -951,20 +994,20 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
         results,
         "sqlite.setAuthorizerPrototype",
         "ERR_ACCESS_DENIED",
-        "Rehearsal mode refused sqlite authorizer change outside the server home: setAuthorizer",
+        "Rehearsal mode refused sqlite authorizer change outside the writable rehearsal state directories: setAuthorizer",
       );
       expectDenied(
         results,
         "sqlite.openPrototype",
         "ERR_ACCESS_DENIED",
-        /^Rehearsal mode refused sqlite open outside the server home/,
+        /^Rehearsal mode refused sqlite open outside the writable rehearsal state directories/,
       );
       for (const key of ["sqlite.danglingFile", "sqlite.danglingDir"]) {
         expectDenied(
           results,
           key,
           "ERR_ACCESS_DENIED",
-          /^Rehearsal mode refused sqlite open outside the server home/,
+          /^Rehearsal mode refused sqlite open outside the writable rehearsal state directories/,
         );
       }
 
@@ -1078,25 +1121,25 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
         results,
         "listener.wrongPort",
         "ERR_ACCESS_DENIED",
-        "Rehearsal mode refused net.Server.listen outside the server home: 127.0.0.1:0",
+        "Rehearsal mode refused net.Server.listen outside the writable rehearsal state directories: 127.0.0.1:0",
       );
       expectDenied(
         results,
         "listener.missingHost",
         "ERR_ACCESS_DENIED",
-        `Rehearsal mode refused net.Server.listen outside the server home: :${ownPort}`,
+        `Rehearsal mode refused net.Server.listen outside the writable rehearsal state directories: :${ownPort}`,
       );
       expectDenied(
         results,
         "listener.wrongHost",
         "ERR_ACCESS_DENIED",
-        `Rehearsal mode refused net.Server.listen outside the server home: 0.0.0.0:${ownPort}`,
+        `Rehearsal mode refused net.Server.listen outside the writable rehearsal state directories: 0.0.0.0:${ownPort}`,
       );
       expectDenied(
         results,
         "listener.unixPath",
         "ERR_ACCESS_DENIED",
-        `Rehearsal mode refused net.Server.listen outside the server home: ${unixSocket}`,
+        `Rehearsal mode refused net.Server.listen outside the writable rehearsal state directories: ${unixSocket}`,
       );
 
       expect(tcpConnections).toBe(0);
@@ -1114,6 +1157,7 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
       expect(NodeFS.existsSync(NodePath.join(home, ":memory:evil.db"))).toBe(false);
       expect(NodeFS.existsSync(NodePath.join(outside, "missing-file"))).toBe(false);
       expect(NodeFS.existsSync(NodePath.join(outside, "missing-dir"))).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(attack, "userdata", "escape.txt"))).toBe(false);
     } finally {
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
       await new Promise<void>((resolve) => unixServer.close(() => resolve()));
@@ -1147,7 +1191,7 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
       );
       expect(child.status).not.toBe(0);
       expect(`${child.stdout}\n${child.stderr}`).toMatch(
-        /Rehearsal mode refused writeFileSync outside the server home/,
+        /Rehearsal mode refused writeFileSync outside the writable rehearsal state directories/,
       );
       expect(NodeFS.existsSync(NodePath.join(failClosedOutside, "escaped"))).toBe(false);
     } finally {
@@ -1189,11 +1233,14 @@ it("requires Node 25 or newer for rehearsal mode", () => {
 
 it("self-check refuses every missing or widened sandbox grant", () => {
   const homeDir = "/home/rehearsal";
+  const userdataDir = `${homeDir}/userdata`;
+  const tmpDir = `${homeDir}/tmp`;
   const preloadUrl = NodeURL.pathToFileURL(REHEARSAL_PRELOAD_PATH).href;
   const expectedExecArgv = [
     "--permission",
     "--allow-fs-read=*",
-    `--allow-fs-write=${homeDir}`,
+    `--allow-fs-write=${userdataDir}`,
+    `--allow-fs-write=${tmpDir}`,
     "--allow-net",
     "--import",
     preloadUrl,
@@ -1201,6 +1248,8 @@ it("self-check refuses every missing or widened sandbox grant", () => {
   const permission = (
     input: {
       readonly net?: boolean;
+      readonly userdataWrite?: boolean;
+      readonly tmpWrite?: boolean;
       readonly homeWrite?: boolean;
       readonly extraWriteAncestor?: string;
       readonly grants?: ReadonlyArray<string>;
@@ -1208,7 +1257,9 @@ it("self-check refuses every missing or widened sandbox grant", () => {
   ) => ({
     has: (scope: string, resource?: string): boolean => {
       if (scope === "fs.write") {
-        if (resource === homeDir) return input.homeWrite ?? true;
+        if (resource === userdataDir) return input.userdataWrite ?? true;
+        if (resource === tmpDir) return input.tmpWrite ?? true;
+        if (resource === homeDir) return input.homeWrite ?? false;
         if (resource === input.extraWriteAncestor) return true;
         return false;
       }
@@ -1271,9 +1322,21 @@ it("self-check refuses every missing or widened sandbox grant", () => {
   expect(
     rehearsalSelfCheckError({
       ...valid,
-      permission: permission({ homeWrite: false }),
+      permission: permission({ userdataWrite: false }),
     }),
-  ).toBe("Rehearsal mode requires a write grant for its canonical home.");
+  ).toBe(`Rehearsal mode requires a write grant for its state directory (${userdataDir}).`);
+  expect(
+    rehearsalSelfCheckError({
+      ...valid,
+      permission: permission({ tmpWrite: false }),
+    }),
+  ).toBe(`Rehearsal mode requires a write grant for its state directory (${tmpDir}).`);
+  expect(
+    rehearsalSelfCheckError({
+      ...valid,
+      permission: permission({ homeWrite: true }),
+    }),
+  ).toBe("Rehearsal mode refuses a write grant for the rehearsal home itself.");
   expect(
     rehearsalSelfCheckError({
       ...valid,
@@ -1295,7 +1358,17 @@ it("self-check refuses every missing or widened sandbox grant", () => {
   expect(
     rehearsalSelfCheckError({
       ...valid,
-      execArgv: [...expectedExecArgv.slice(0, 4), "--import", "/tmp/other-preload.mjs"],
+      execArgv: [
+        ...expectedExecArgv.slice(0, 4),
+        `--allow-fs-write=${homeDir}`,
+        ...expectedExecArgv.slice(4),
+      ],
+    }),
+  ).toBe("Rehearsal mode requires process.execArgv to match the supervisor sandbox flags exactly.");
+  expect(
+    rehearsalSelfCheckError({
+      ...valid,
+      execArgv: [...expectedExecArgv.slice(0, -2), "--import", "/tmp/other-preload.mjs"],
     }),
   ).toBe("Rehearsal mode requires process.execArgv to match the supervisor sandbox flags exactly.");
   expect(

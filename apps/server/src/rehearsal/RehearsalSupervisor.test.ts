@@ -390,6 +390,205 @@ it("confines git helper to repositories inside the rehearsal home", async () => 
   }
 });
 
+it("refuses repositories writable by the sandboxed child", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-writable-"));
+  const home = NodePath.join(root, "home");
+  const userdataRepo = NodePath.join(home, "userdata", "repo");
+  const tmpRepo = NodePath.join(home, "tmp", "repo");
+  const separateWorktree = NodePath.join(home, "repo-separate");
+  const separateGitDir = NodePath.join(home, "userdata", "separate-gitdir");
+  try {
+    for (const repo of [userdataRepo, tmpRepo]) {
+      NodeFS.mkdirSync(repo, { recursive: true });
+      runGit(repo, ["init", "-q", "-b", "main"]);
+      NodeFS.writeFileSync(NodePath.join(repo, "README.md"), "# writable\n");
+      runGit(repo, ["add", "-A"]);
+      runGit(repo, [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-q",
+        "-m",
+        "initial",
+      ]);
+      const result = await handleRehearsalSupervisorMessage(
+        { type: "git", args: ["status", "--porcelain=v2"], cwd: repo },
+        { homeDir: home },
+      );
+      expect(result.ok).toBe(false);
+      expect(result.error).toMatch(/writable by the sandboxed child/);
+    }
+    NodeFS.mkdirSync(separateWorktree, { recursive: true });
+    runGit(separateWorktree, ["init", "-q", "-b", "main", `--separate-git-dir=${separateGitDir}`]);
+    const separate = await handleRehearsalSupervisorMessage(
+      { type: "git", args: ["status", "--porcelain=v2"], cwd: separateWorktree },
+      { homeDir: home },
+    );
+    expect(separate.ok).toBe(false);
+    expect(separate.error).toMatch(/git dir writable by the sandboxed child/);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("isolates git common dir and worktree top-level outside the rehearsal home", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-layout-"));
+  const home = NodePath.join(root, "home");
+  const outsideRepo = NodePath.join(root, "outside-repo");
+  const craftedGitDir = NodePath.join(home, "crafted-gitdir");
+  const craftedWorktree = NodePath.join(home, "crafted-worktree");
+  const insideRepo = NodePath.join(home, "inside-repo");
+  const outsideWorktree = NodePath.join(root, "outside-worktree");
+  try {
+    NodeFS.mkdirSync(outsideRepo, { recursive: true });
+    NodeFS.mkdirSync(home, { recursive: true });
+    runGit(outsideRepo, ["init", "-q", "-b", "main"]);
+    NodeFS.writeFileSync(NodePath.join(outsideRepo, "README.md"), "# outside\n");
+    runGit(outsideRepo, ["add", "-A"]);
+    runGit(outsideRepo, [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    ]);
+
+    NodeFS.mkdirSync(craftedGitDir, { recursive: true });
+    NodeFS.mkdirSync(craftedWorktree, { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(craftedGitDir, "commondir"),
+      `${NodePath.join(outsideRepo, ".git")}\n`,
+    );
+    NodeFS.writeFileSync(NodePath.join(craftedGitDir, "HEAD"), "ref: refs/heads/main\n");
+    NodeFS.writeFileSync(NodePath.join(craftedWorktree, ".git"), `gitdir: ${craftedGitDir}\n`);
+    NodeFS.writeFileSync(NodePath.join(craftedWorktree, "README.md"), "# crafted\n");
+    const common = await handleRehearsalSupervisorMessage(
+      { type: "git", args: ["status", "--porcelain=v2"], cwd: craftedWorktree },
+      { homeDir: home },
+    );
+    expect(common.ok).toBe(false);
+    expect(common.error).toMatch(/git common dir outside the rehearsal home/);
+
+    const craftedInsideGitDir = NodePath.join(home, "crafted-inside-gitdir");
+    const craftedWritableCommon = NodePath.join(home, "crafted-writable-common");
+    const writableCommonRepo = NodePath.join(home, "userdata", "crafted-common-repo");
+    NodeFS.mkdirSync(writableCommonRepo, { recursive: true });
+    runGit(writableCommonRepo, ["init", "-q", "-b", "main"]);
+    NodeFS.writeFileSync(NodePath.join(writableCommonRepo, "README.md"), "# common\n");
+    runGit(writableCommonRepo, ["add", "-A"]);
+    runGit(writableCommonRepo, [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    ]);
+    const writableCommonDir = NodePath.join(writableCommonRepo, ".git");
+    NodeFS.mkdirSync(craftedInsideGitDir, { recursive: true });
+    NodeFS.mkdirSync(craftedWritableCommon, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(craftedInsideGitDir, "commondir"), `${writableCommonDir}\n`);
+    NodeFS.writeFileSync(NodePath.join(craftedInsideGitDir, "HEAD"), "ref: refs/heads/main\n");
+    NodeFS.writeFileSync(
+      NodePath.join(craftedWritableCommon, ".git"),
+      `gitdir: ${craftedInsideGitDir}\n`,
+    );
+    NodeFS.writeFileSync(NodePath.join(craftedWritableCommon, "README.md"), "# crafted\n");
+    const writableCommon = await handleRehearsalSupervisorMessage(
+      { type: "git", args: ["status", "--porcelain=v2"], cwd: craftedWritableCommon },
+      { homeDir: home },
+    );
+    expect(writableCommon.ok).toBe(false);
+    expect(writableCommon.error).toMatch(/git common dir writable by the sandboxed child/);
+
+    NodeFS.mkdirSync(insideRepo, { recursive: true });
+    const writableWorktree = NodePath.join(home, "userdata", "writable-worktree");
+    NodeFS.mkdirSync(writableWorktree, { recursive: true });
+    NodeFS.mkdirSync(outsideWorktree, { recursive: true });
+    runGit(insideRepo, ["init", "-q", "-b", "main"]);
+    NodeFS.writeFileSync(NodePath.join(insideRepo, "README.md"), "# inside\n");
+    runGit(insideRepo, ["add", "-A"]);
+    runGit(insideRepo, [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    ]);
+    runGit(insideRepo, ["config", "core.worktree", outsideWorktree]);
+    const toplevel = await handleRehearsalSupervisorMessage(
+      { type: "git", args: ["status", "--porcelain=v2"], cwd: insideRepo },
+      { homeDir: home },
+    );
+    expect(toplevel.ok).toBe(false);
+    expect(toplevel.error).toMatch(/git worktree outside the rehearsal home/);
+
+    runGit(insideRepo, ["config", "core.worktree", writableWorktree]);
+    const writableTop = await handleRehearsalSupervisorMessage(
+      { type: "git", args: ["status", "--porcelain=v2"], cwd: insideRepo },
+      { homeDir: home },
+    );
+    expect(writableTop.ok).toBe(false);
+    expect(writableTop.error).toMatch(/git worktree writable by the sandboxed child/);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("fails closed when filter driver enumeration exceeds the output limit", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-filters-"));
+  const home = NodePath.join(root, "home");
+  const repo = NodePath.join(home, "repo");
+  const marker = NodePath.join(root, "filter-marker");
+  const script = NodePath.join(root, "filter.sh");
+  try {
+    NodeFS.mkdirSync(repo, { recursive: true });
+    NodeFS.writeFileSync(script, `#!/bin/sh\nprintf ran >> ${JSON.stringify(marker)}\ncat\n`);
+    NodeFS.chmodSync(script, 0o755);
+    runGit(repo, ["init", "-q", "-b", "main"]);
+    NodeFS.writeFileSync(NodePath.join(repo, ".gitattributes"), "*.txt filter=evil\n");
+    NodeFS.writeFileSync(NodePath.join(repo, "file.txt"), "one\n");
+    runGit(repo, ["add", "-A"]);
+    runGit(repo, [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    ]);
+    runGit(repo, ["config", "filter.evil.clean", script]);
+    NodeFS.writeFileSync(NodePath.join(repo, "file.txt"), "two\n");
+    const longName = "f".repeat(1024);
+    const entries: string[] = [];
+    for (let index = 0; index < 1200; index += 1) {
+      entries.push(`[filter.${longName}${index}]\n\tclean = ${script}\n`);
+    }
+    NodeFS.appendFileSync(NodePath.join(repo, ".git", "config"), entries.join(""));
+    const result = await handleRehearsalSupervisorMessage(
+      { type: "git", args: ["status", "--porcelain=v2"], cwd: repo },
+      { homeDir: home },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/filter driver enumeration/i);
+    expect(NodeFS.existsSync(marker)).toBe(false);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it("ignores submodule filters for status inside a rehearsal-home repository", async () => {
   const root = NodeFS.mkdtempSync(
     NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-submodule-"),

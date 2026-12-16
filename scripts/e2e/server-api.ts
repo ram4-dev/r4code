@@ -8,6 +8,7 @@ import {
   ProjectId,
   ProjectMemberId,
   ProviderInstanceId,
+  type ServerSettingsPatch,
   WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
@@ -227,6 +228,23 @@ export async function seedMembers(
   }).pipe(Effect.scoped, Effect.orDie);
 
   return Effect.runPromise(program.pipe(Effect.provide(NodeServices.layer)));
+}
+
+export async function updateServerSettings(
+  home: string,
+  origin: string,
+  patch: ServerSettingsPatch,
+): Promise<void> {
+  const ticket = await mintWebSocketTicket(home, origin);
+  const protocolLayer = makeProtocolLayer(origin, ticket);
+
+  const program = Effect.gen(function* () {
+    const protocol = yield* Layer.build(protocolLayer);
+    const client = yield* RpcClient.make(WsRpcGroup).pipe(Effect.provideContext(protocol));
+    yield* client[WS_METHODS.serverUpdateSettings]({ patch });
+  }).pipe(Effect.scoped, Effect.orDie);
+
+  await Effect.runPromise(program.pipe(Effect.provide(NodeServices.layer)));
 }
 
 export async function mintMemberPairingUrl(

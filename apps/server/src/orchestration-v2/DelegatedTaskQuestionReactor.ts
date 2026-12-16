@@ -6,6 +6,7 @@ import {
   type OrchestrationV2Subagent,
   type RuntimeRequestId,
   type ThreadId,
+  UNATTRIBUTABLE_MEMBER_ID,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -32,11 +33,33 @@ const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
 
+  const wakeProvenance = Effect.fnUntraced(function* (
+    childThreadId: ThreadId,
+    request: OrchestrationV2RuntimeRequest,
+  ) {
+    const records = yield* projections
+      .getThreadRecords(childThreadId, ["runs", "nodes"])
+      .pipe(Effect.catchCause(() => Effect.succeed(null)));
+    if (records === null || !Array.isArray(records.runs) || !Array.isArray(records.nodes)) {
+      return { requestedByMemberId: UNATTRIBUTABLE_MEMBER_ID };
+    }
+    const node = records.nodes.find((candidate) => candidate.id === request.nodeId);
+    if (node === undefined || node.runId === null) {
+      return { requestedByMemberId: UNATTRIBUTABLE_MEMBER_ID };
+    }
+    const run = records.runs.find((candidate) => candidate.id === node.runId);
+    if (run === undefined) return { requestedByMemberId: UNATTRIBUTABLE_MEMBER_ID };
+    return run.requestedByMemberId === undefined
+      ? {}
+      : { requestedByMemberId: run.requestedByMemberId };
+  });
+
   const wakeParent = Effect.fnUntraced(function* (
     task: OrchestrationV2Subagent,
     request: OrchestrationV2RuntimeRequest,
   ) {
     if (task.childThreadId === null) return;
+    const provenance = yield* wakeProvenance(task.childThreadId, request);
     const key = `${task.threadId}:${request.id}`;
     const label = reportLabel(task.title?.trim() || task.prompt);
     const situation =
@@ -58,6 +81,7 @@ const make = Effect.gen(function* () {
       dispatchMode: { type: "queue_after_active" },
       createdBy: "agent",
       creationSource: "server",
+      ...provenance,
     });
   });
 

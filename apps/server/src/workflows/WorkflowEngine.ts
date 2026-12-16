@@ -32,6 +32,7 @@ import { DurableDeferred, WorkflowEngine } from "effect/workflow";
 import {
   DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
   isUnattributableMemberId,
+  type ProjectId,
   type PullRequestListCursors,
   type WorkflowRunProgress,
   type WorkflowRunsUpdate,
@@ -85,6 +86,11 @@ import {
 } from "./Workflows.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import * as WorkflowRunProvenance from "./WorkflowRunProvenance.ts";
+import {
+  memberMayActOnWorkflow,
+  projectIdOfRunSubject,
+  signalSenderMayAct,
+} from "./WorkflowActionProvenance.ts";
 import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
 import * as McpWriteProvenance from "../mcp/McpWriteProvenanceContext.ts";
 import { routineSpan, withoutRoutineSpans } from "@t3tools/shared/observability";
@@ -812,7 +818,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     if (engine === undefined) {
       return yield* new WorkflowNotRegisteredError({ workflow: row.engine_tag });
     }
-    if (row.ended_at !== null) return;
+    if (row.ended_at !== null) return false;
     resuming.add(runId);
     const resumed = yield* Effect.gen(function* () {
       // Marked first: once the engine is resumed, the step may fail again and pause the run, and
@@ -842,20 +848,42 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       yield* store.runUnheld(runId);
       return true;
     }).pipe(Effect.ensuring(Effect.sync(() => resuming.delete(runId))));
-    if (resumed === "queued") return yield* placesFreed;
+    if (resumed === "queued") {
+      yield* placesFreed;
+      return true;
+    }
     // Read once `resuming` is clear, so a wake held back meanwhile is among them.
-    if (!resumed) return;
+    if (!resumed) return false;
     for (const wait of yield* store.waitsClaimed(runId)) {
       yield* send(wait, WorkflowStore.jsonValue(wait.woke_json ?? "null") as typeof Woke.Type);
     }
+    return true;
   });
-  const resume: Workflows["Service"]["resume"] = Effect.fn("Workflows.resume")(function* (runId) {
-    const dispatched = yield* McpWriteProvenance.McpWriteDispatch;
-    if (dispatched !== undefined && Option.isNone(dispatched) && Option.isSome(sql)) {
-      yield* WorkflowRunProvenance.sealWorkflowRunOwner(sql.value, runId);
-    }
-    return yield* resumeRun(runId);
-  });
+  const resume: Workflows["Service"]["resume"] = Effect.fn("Workflows.resume")(
+    function* (runId, options) {
+      const row = yield* requireRun(runId);
+      const caller = options?.caller ?? { kind: "internal" as const };
+      let resumer: string | null = null;
+      if (caller.kind === "member") {
+        const grants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
+        const check = yield* memberMayActOnWorkflow(
+          grants,
+          caller.memberId,
+          projectIdOfRunSubject(row.subject_json),
+        );
+        if (!check.allowed) {
+          return yield* new WorkflowInputError({
+            problem: "The member this action acts for can no longer change this workflow.",
+          });
+        }
+        resumer = caller.memberId;
+      } else if (caller.kind === "owner" && Option.isSome(sql)) {
+        yield* WorkflowRunProvenance.sealWorkflowRunOwner(sql.value, runId);
+      }
+      const resumed = yield* resumeRun(runId);
+      if (resumed) yield* store.runResumedBy(runId, resumer);
+    },
+  );
 
   /** A run the engine holds as failed while its row says it goes on: paused, after all. */
   const reconcile = Effect.fn("WorkflowEngine.reconcile")(function* (row: WorkflowStore.RunRow) {
@@ -1243,6 +1271,33 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     new WorkflowInputError({
       problem: `${name} waits for a place in a pool, and only the pool lets it in.`,
     });
+  const actionRefused = () =>
+    new WorkflowInputError({
+      problem: "The member this action acts for can no longer change this workflow.",
+    });
+  const discardBuffered = Effect.fnUntraced(function* (
+    signalId: string,
+    runId: string | null,
+    waitName: string | null,
+    memberId: string | undefined,
+    reason: string,
+  ) {
+    const stored = yield* store.mailSender(signalId);
+    if (stored === undefined || stored.requestedByMemberId !== memberId) return;
+    yield* Effect.logWarning("Discarded a buffered workflow signal whose sender cannot act", {
+      signalId,
+      runId,
+      wait: waitName,
+      memberId: memberId ?? null,
+      reason,
+    });
+    yield* store.mailDelete(signalId);
+  });
+  const runProjectId = Effect.fnUntraced(function* (runId: string | undefined) {
+    if (runId === undefined) return undefined;
+    const run = yield* store.run(runId);
+    return projectIdOfRunSubject(run?.subject_json ?? null);
+  });
   /** With `grant`, the pool letting a queued step in; nothing else wakes one. */
   const signalWait = Effect.fn("WorkflowEngine.signalWait")(function* (
     address: Parameters<Workflows["Service"]["signal"]>[0],
@@ -1250,6 +1305,21 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     options: Parameters<Workflows["Service"]["signal"]>[2],
     grant = false,
   ): Effect.fn.Return<"delivered" | "buffered" | "already_delivered", WorkflowInputError> {
+    const caller = options.caller ?? { kind: "internal" as const };
+    const grants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
+    const validateMember = Effect.fnUntraced(function* (
+      memberId: string,
+      projectId: ProjectId | undefined,
+    ) {
+      const check = yield* memberMayActOnWorkflow(grants, memberId, projectId);
+      if (!check.allowed) return yield* actionRefused();
+    });
+    if (caller.kind === "member") {
+      yield* validateMember(
+        caller.memberId,
+        "runId" in address ? yield* runProjectId(address.runId) : undefined,
+      );
+    }
     // A sender's retry of a signal that already woke a wait is not a second signal.
     if (yield* store.signalSeen(options.id)) return "already_delivered" as const;
     const valueJson = WorkflowStore.jsonText(value);
@@ -1259,9 +1329,17 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     const arrived: WorkflowStore.SignalSender = {
       answeredBy: options.answeredBy,
       answeredBySession: options.answeredBySession,
+      ...(caller.kind === "member" ? { requestedByMemberId: caller.memberId } : {}),
       answeredAt: DateTime.formatIso(yield* DateTime.now),
     };
-    let sender = (yield* store.mailSender(options.id)) ?? arrived;
+    const senderMismatch = (stored: WorkflowStore.SignalSender | undefined) =>
+      stored !== undefined && stored.requestedByMemberId !== arrived.requestedByMemberId;
+    if (senderMismatch(yield* store.mailSender(options.id))) {
+      return yield* new WorkflowInputError({
+        problem: "This signal id already belongs to another sender.",
+      });
+    }
+    const sender = arrived;
     // One signal per wait: a wait another signal took first sends this one to the next.
     while (true) {
       const wait = yield* store.waitAt(address);
@@ -1271,8 +1349,33 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       if (!grant && (yield* store.queuesForPlace(wait.run_id, wait.name))) {
         return yield* notForQueue(wait.name);
       }
+      const senderCheck = yield* signalSenderMayAct(
+        grants,
+        sender,
+        yield* runProjectId(wait.run_id),
+      );
+      if (!senderCheck.allowed) {
+        if ((yield* store.mailSender(options.id)) !== undefined) {
+          yield* discardBuffered(
+            options.id,
+            wait.run_id,
+            wait.name,
+            sender.requestedByMemberId,
+            senderCheck.reason,
+          );
+        }
+        return yield* actionRefused();
+      }
       const answered = yield* answerWoken(wait, value, sender);
-      const outcome = yield* store.waitSignalled(wait.run_id, wait.name, answered, options.id);
+      const outcome = yield* store.waitSignalled(
+        wait.run_id,
+        wait.name,
+        answered,
+        options.id,
+        undefined,
+        undefined,
+        sender,
+      );
       if (outcome === "claimed") {
         yield* wake(wait, answered);
         return "delivered" as const;
@@ -1295,9 +1398,27 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         ? DateTime.formatIso(now)
         : "9999-12-31T23:59:59.999Z";
     if (yield* store.signalSeen(options.id)) return "already_delivered" as const;
+    const bufferedProject = "runId" in address ? yield* runProjectId(address.runId) : undefined;
+    const bufferedCheck = yield* signalSenderMayAct(grants, sender, bufferedProject);
+    if (!bufferedCheck.allowed) {
+      if ((yield* store.mailSender(options.id)) !== undefined) {
+        yield* discardBuffered(
+          options.id,
+          "runId" in address ? address.runId : null,
+          "wait" in address ? address.wait : null,
+          sender.requestedByMemberId,
+          bufferedCheck.reason,
+        );
+      }
+      return yield* actionRefused();
+    }
     yield* store.mailPut({ signalId: options.id, address, valueJson, expiresAt, sender });
-    // A copy the same signal kept first, while this one looked for a wait, is the one that stays.
-    sender = (yield* store.mailSender(options.id)) ?? sender;
+    // A copy another sender kept first, while this one looked for a wait, is not this call's signal.
+    if (senderMismatch(yield* store.mailSender(options.id))) {
+      return yield* new WorkflowInputError({
+        problem: "This signal id already belongs to another sender.",
+      });
+    }
     // The wait may have opened and looked for mail between the look above and this write.
     while (true) {
       const late = yield* store.waitAt(address);
@@ -1306,6 +1427,17 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       if (yield* store.queuesForPlace(late.run_id, late.name)) {
         yield* store.mailDelete(options.id);
         return yield* notForQueue(late.name);
+      }
+      const lateCheck = yield* signalSenderMayAct(grants, sender, yield* runProjectId(late.run_id));
+      if (!lateCheck.allowed) {
+        yield* discardBuffered(
+          options.id,
+          late.run_id,
+          late.name,
+          sender.requestedByMemberId,
+          lateCheck.reason,
+        );
+        return yield* actionRefused();
       }
       const schema = WorkflowStore.jsonValue(late.schema_json) as Record<string, Schema.Json>;
       // Kept for a wait it fits; this one, the oldest on the channel, is not it.
@@ -1446,6 +1578,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           sha === undefined
             ? undefined
             : { askedAt, session: answeredBy?.sessionId, contentSha: sha },
+          arrived,
         );
         if (outcome === "claimed") {
           yield* wake(wait, woke);

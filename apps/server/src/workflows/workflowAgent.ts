@@ -536,6 +536,8 @@ export type AskAnswer<Choice extends string> = {
   readonly answeredBy?: string;
   /** The client session that sent it, for an answer given in the app. */
   readonly answeredBySession?: string;
+  /** The member whose session sent it, when a member did. */
+  readonly requestedByMemberId?: string;
   /** The asking this answer belongs to, so a retry of it is not taken for an answer to a later one. */
   readonly askedAt?: string;
   readonly answeredAt?: string;
@@ -548,6 +550,7 @@ const ASK_LINK_OPTIONS = ["label", "url"];
 const answeredFields = {
   answeredBy: Schema.optional(Schema.String),
   answeredBySession: Schema.optional(Schema.String),
+  requestedByMemberId: Schema.optional(Schema.String),
   askedAt: Schema.optional(Schema.String),
   answeredAt: Schema.optional(Schema.String),
 };

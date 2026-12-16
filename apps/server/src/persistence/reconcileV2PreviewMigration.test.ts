@@ -117,6 +117,7 @@ describe("V2 preview upgrade", () => {
         [136, "ProjectBots"],
         [137, "WorkflowRunProvenance"],
         [138, "ScheduledTaskProvenance"],
+        [139, "WorkflowActionProvenance"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

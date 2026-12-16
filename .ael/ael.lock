@@ -41,6 +41,19 @@
         }
       }
     },
+    "invariant.workflow_action_provenance_is_rechecked": {
+      "verifier_files": {
+        "apps/server/src/mcp/toolkits/workflow/provenance.test.ts": {
+          "content_hash": "12377860e633d94ad1ff0c265a281242f7b4e1307e3b035404a791bea4e2cc0b"
+        },
+        "apps/server/src/orchestration-v2/DelegatedTaskQuestionReactor.provenance.test.ts": {
+          "content_hash": "70a19f2059a7001ca248d2ad60263ed8217b50c66b09fc817b0619738dd90ddb"
+        },
+        "apps/server/src/workflows/WorkflowActionProvenance.test.ts": {
+          "content_hash": "82056d4c8c6e69fef2ea4abef3a780577566aa9cc45cb42c987a7bb87112e716"
+        }
+      }
+    },
     "interface.mcp_tool_surface": {
       "signatures": {
         "apps::server::src::mcp::McpHttpServer::McpClientAuthenticator": {
@@ -133,7 +146,7 @@
       "signatures": {
         "apps::server::src::workflows::WorkflowStore::WorkflowStore": {
           "file": "apps/server/src/workflows/WorkflowStore.ts",
-          "signature_hash": "18b432b716b6d766e68dafbd45502cbf0ee6d4e62b87b42fcaa4d186f73580bd"
+          "signature_hash": "4a75de0295f195ed69c1bf399579f8518330a86f4e26c39218c4e3937587c223"
         }
       }
     },
@@ -157,11 +170,11 @@
       "signatures": {
         "apps::server::src::workflows::WorkflowStore::WorkflowStore": {
           "file": "apps/server/src/workflows/WorkflowStore.ts",
-          "signature_hash": "18b432b716b6d766e68dafbd45502cbf0ee6d4e62b87b42fcaa4d186f73580bd"
+          "signature_hash": "4a75de0295f195ed69c1bf399579f8518330a86f4e26c39218c4e3937587c223"
         },
         "apps::server::src::workflows::Workflows::Workflows": {
           "file": "apps/server/src/workflows/Workflows.ts",
-          "signature_hash": "6d22c106c6c6ab9f56da1c2a1ee77d2abdb6d341f703a3ece825f82c6d8cc618"
+          "signature_hash": "d39d5ee646dbd2f969f196ce25430b309a3ed3790fe249a19026da86b15ac81d"
         }
       }
     },

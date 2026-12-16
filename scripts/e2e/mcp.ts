@@ -57,18 +57,37 @@ const program = Effect.gen(function* () {
     const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
     const issued = yield* Effect.acquireRelease(
       environmentAuth.issueMcpClientSession({
-        label: "e2e-mcp",
+        label: input.linked === true ? "e2e-mcp-linked" : "e2e-mcp",
         access: "full-access",
-        peerLink: false,
+        peerLink: input.linked === true,
         client: { deviceType: "bot" },
       }),
       (session) =>
         environmentAuth.revokeSession(session.sessionId).pipe(Effect.ignore({ log: true })),
     );
+    const senderThreadHeader =
+      input.senderThread === undefined
+        ? undefined
+        : [
+            input.senderThread.environmentId,
+            input.senderThread.threadId,
+            input.senderThread.title,
+          ]
+            .map((part) => encodeURIComponent(part))
+            .join("/");
+    const fetchImplementation =
+      senderThreadHeader === undefined
+        ? undefined
+        : (url, init) => {
+            const headers = new Headers(init && init.headers);
+            headers.set("t3-sender-thread", senderThreadHeader);
+            return fetch(url, { ...init, headers });
+          };
     const session = yield* mcpToolSession({
       endpoint: new URL("/mcp", input.origin).href,
       authorization: "Bearer " + issued.token,
       clientName: "e2e-mcp",
+      ...(fetchImplementation === undefined ? {} : { fetchImplementation }),
     });
     return yield* session.call(input.tool, input.args);
   }).pipe(
@@ -203,6 +222,12 @@ export async function callMcpTool(input: {
   readonly origin: string;
   readonly tool: string;
   readonly args: Readonly<Record<string, unknown>>;
+  readonly linked?: boolean;
+  readonly senderThread?: {
+    readonly environmentId: string;
+    readonly threadId: string;
+    readonly title: string;
+  };
 }): Promise<McpToolCallResult> {
   const scratchRoot = NodePath.join(REPO_ROOT, "scripts", ".e2e");
   NodeFS.mkdirSync(scratchRoot, { recursive: true });
@@ -218,6 +243,8 @@ export async function callMcpTool(input: {
         origin: input.origin,
         tool: input.tool,
         args: input.args,
+        linked: input.linked === true,
+        ...(input.senderThread === undefined ? {} : { senderThread: input.senderThread }),
       }),
     );
     if (result.code !== 0) {

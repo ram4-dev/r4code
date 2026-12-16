@@ -3089,6 +3089,55 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       assert.lengthOf(afterAnonymous.messages, ownerMessageCount);
       assert.deepEqual(yield* outbox.listByCommandId(anonymousId), []);
 
+      // An owner grant cannot upgrade a command stamped for another member.
+      const ownerStampedId = CommandId.make("runtime-bot-owner-run-owner-stamped");
+      const refusedOwnerStamped = yield* orchestrator
+        .dispatch(
+          {
+            type: "runtime-request.respond",
+            commandId: ownerStampedId,
+            threadId,
+            requestId,
+            answers,
+            requestedByMemberId: "member:beto",
+          },
+          { ownerAnswer: true },
+        )
+        .pipe(Effect.flip);
+      assert.equal(refusedOwnerStamped.cause, BOT_ANSWER_OTHER_MEMBER);
+      const afterOwnerStamped = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(
+        afterOwnerStamped.runtimeRequests.find((request) => request.id === requestId)?.status,
+        "pending",
+      );
+      assert.lengthOf(afterOwnerStamped.messages, ownerMessageCount);
+      assert.deepEqual(yield* outbox.listByCommandId(ownerStampedId), []);
+
+      // Nor an unattributable stamp.
+      const ownerUnattributableId = CommandId.make("runtime-bot-owner-run-owner-unattributable");
+      const refusedOwnerUnattributable = yield* orchestrator
+        .dispatch(
+          {
+            type: "runtime-request.respond",
+            commandId: ownerUnattributableId,
+            threadId,
+            requestId,
+            answers,
+            requestedByMemberId: UNATTRIBUTABLE_MEMBER_ID,
+          },
+          { ownerAnswer: true },
+        )
+        .pipe(Effect.flip);
+      assert.equal(refusedOwnerUnattributable.cause, BOT_ANSWER_OTHER_MEMBER);
+      const afterOwnerUnattributable = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(
+        afterOwnerUnattributable.runtimeRequests.find((request) => request.id === requestId)
+          ?.status,
+        "pending",
+      );
+      assert.lengthOf(afterOwnerUnattributable.messages, ownerMessageCount);
+      assert.deepEqual(yield* outbox.listByCommandId(ownerUnattributableId), []);
+
       // The owner answers their own turn, and the answer steers into it.
       const ownerId = CommandId.make("runtime-bot-owner-run-owner");
       yield* orchestrator.dispatch(

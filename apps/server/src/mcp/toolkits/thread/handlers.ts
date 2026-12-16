@@ -8,6 +8,7 @@ import {
   type OrchestrationV2Command,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
@@ -24,6 +25,7 @@ import {
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import * as ProjectBotRegistry from "../../../bots/ProjectBotRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
@@ -111,6 +113,11 @@ const required = <A>(value: A | undefined, name: string) =>
 const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
 ) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle);
+const answersAsOwner = (scope: McpInvocationContext.McpInvocationScope): boolean =>
+  scope.thread === undefined &&
+  scope.client !== undefined &&
+  scope.client.linked !== true &&
+  scope.client.senderThread === undefined;
 
 export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   run_scheduled_task_now: McpToolAccess.writesEnvironment((input) =>
@@ -288,8 +295,18 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           threadId: input.threadId,
           requestId,
         });
-        // Answering a run is a person's act. An agent's thread never answers, whatever turn it
-        // ran: only a client with no thread of its own is the owner's, so only it says so.
+        // Answering a run is a person's act: only a client with no thread of its own is the owner's,
+        // and a bot's run takes no other MCP answer.
+        const ownerAnswer = answersAsOwner(scope);
+        const bots = yield* Effect.serviceOption(ProjectBotRegistry.ProjectBotRegistry);
+        const onBotThread = Option.isSome(bots)
+          ? yield* bots.value.isBotThread(projection.thread.id)
+          : false;
+        if (onBotThread && !ownerAnswer)
+          return yield* new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: ProjectBotRegistry.BOT_ANSWER_OTHER_MEMBER,
+          });
         const result = yield* threads
           .dispatch(
             {
@@ -299,9 +316,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               requestId,
               answers,
             },
-            scope.thread === undefined && scope.client !== undefined && scope.client.linked !== true
-              ? { ownerAnswer: true }
-              : undefined,
+            ownerAnswer ? { ownerAnswer: true } : undefined,
           )
           .pipe(Effect.mapError(dispatchFailure));
         return { sequence: result.sequence };

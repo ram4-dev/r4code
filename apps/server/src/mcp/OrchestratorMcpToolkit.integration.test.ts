@@ -1609,29 +1609,47 @@ describe("orchestrator MCP toolkit", () => {
       const harness = yield* botQuestionHarness(botThreadId, requestId);
       yield* harness.createThread(botThreadId, "Bot run");
       yield* seedBotQuestion(botThreadId, requestId);
-      const call = yield* harness.invokeAsClient(
-        "t3_pending_request",
-        {
-          action: "respond",
-          threadId: botThreadId,
-          requestId,
-          answers: { color: "Blue", sizes: [], note: "" },
-        },
+      const callers: ReadonlyArray<McpInvocationContext.McpClientCaller> = [
         {
           sessionId: "client:linked",
           label: "Linked environment",
           access: "full-access",
           linked: true,
         },
-      );
-      expect(call.isError).toBe(true);
-      expect(call.content).toEqual([
         {
-          type: "text",
-          text: expect.stringContaining(ProjectBotRegistry.BOT_ANSWER_OTHER_MEMBER),
+          sessionId: "client:linked",
+          label: "Linked environment",
+          access: "full-access",
+          linked: true,
+          senderThread: {
+            environmentId: EnvironmentId.make("environment:peer"),
+            threadId: ThreadId.make("thread:peer"),
+            title: "Peer thread",
+          },
         },
-      ]);
-      expect(yield* harness.requestStatus).toBe("pending");
+      ];
+      for (const caller of callers) {
+        const before = yield* harness.eventSink.latestSequence({ threadId: botThreadId });
+        const call = yield* harness.invokeAsClient(
+          "t3_pending_request",
+          {
+            action: "respond",
+            threadId: botThreadId,
+            requestId,
+            answers: { color: "Blue", sizes: [], note: "" },
+          },
+          caller,
+        );
+        expect(call.isError).toBe(true);
+        expect(call.content).toEqual([
+          {
+            type: "text",
+            text: expect.stringContaining(ProjectBotRegistry.BOT_ANSWER_OTHER_MEMBER),
+          },
+        ]);
+        expect(yield* harness.requestStatus).toBe("pending");
+        expect(yield* harness.eventSink.latestSequence({ threadId: botThreadId })).toBe(before);
+      }
     }).pipe(Effect.provide(botAnswerLayer(botThreadId)));
   });
 

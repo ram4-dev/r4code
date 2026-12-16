@@ -23,6 +23,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as RehearsalPolicy from "../rehearsal/RehearsalPolicy.ts";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -434,6 +435,18 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
     const service: EffectOutboxV2Shape = {
       enqueue: Effect.fn("EffectOutbox.enqueue")(
         function* (effects) {
+          const rehearsalPolicy = yield* RehearsalPolicy.activePolicy;
+          if (rehearsalPolicy !== undefined) {
+            for (const effect of effects) {
+              if (!rehearsalPolicy.allowsOrchestrationEffect(effect.request.type)) {
+                return yield* new EffectOutboxError({
+                  operation: "enqueue",
+                  effectId: effect.id,
+                  cause: "Rehearsal mode refuses to enqueue orchestration effects.",
+                });
+              }
+            }
+          }
           const now = yield* DateTime.now;
           const nowIso = DateTime.formatIso(now);
           yield* Effect.forEach(
@@ -590,6 +603,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         yield* signalSettled([effectId]);
       }),
       reconcileAfterProcessLoss: Effect.gen(function* () {
+        if (yield* RehearsalPolicy.isRehearsalActive) return { requeued: 0, cancelled: 0 };
         const now = DateTime.formatIso(yield* DateTime.now);
         const cancelledRows = yield* sql<{ readonly effect_id: string }>`
           UPDATE orchestration_v2_effect_outbox
@@ -625,6 +639,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       // The worker polls for the next effect even when there is no work to claim.
       claimNext: Effect.fnUntraced(
         function* ({ workerId, excludeRestartContinuations = false, maxRunningTitleGenerations }) {
+          if (yield* RehearsalPolicy.isRehearsalActive) return Option.none();
           const now = yield* DateTime.now;
           const nowIso = DateTime.formatIso(now);
           // Idle claims return empty; tracing their full SQL on every poll overwhelms useful traces.
@@ -796,6 +811,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ),
       ),
       pruneSettled: Effect.gen(function* () {
+        if (yield* RehearsalPolicy.isRehearsalActive) return 0;
         const cutoff = DateTime.formatIso(
           DateTime.subtractDuration(yield* DateTime.now, SETTLED_EFFECT_RETENTION),
         );
@@ -840,6 +856,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
 
 export const layerPruneWorker = Layer.effectDiscard(
   Effect.gen(function* () {
+    if (yield* RehearsalPolicy.isRehearsalActive) return;
     const outbox = yield* EffectOutboxV2;
     yield* forkParked(
       outbox.pruneSettled.pipe(

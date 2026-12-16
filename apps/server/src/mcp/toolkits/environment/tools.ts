@@ -76,6 +76,7 @@ const EnvironmentReadTool = Tool.make("t3_environment_read", {
     serverVersion: Schema.String,
     platform: ExecutionEnvironmentDescriptor.fields.platform,
     preferences: Schema.Struct(PreferenceFields),
+    rehearsal: Schema.Boolean,
     /** Absent from older servers. */
     machine: Schema.optionalKey(Machine),
   }),

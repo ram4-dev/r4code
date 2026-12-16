@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetch:off globalTimers:off globalConsole:off
+// @effect-diagnostics nodeBuiltinImport:off globalFetch:off globalTimers:off globalConsole:off globalDate:off -- Subprocess readiness deadlines use wall-clock time.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeWS from "@effect/platform-node/NodeWS";
 import { ORCHESTRATION_PROTOCOL_VERSION, WS_METHODS, WsRpcGroup } from "@t3tools/contracts";
@@ -7,7 +7,7 @@ import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { pathToFileURL } from "node:url";
+import * as NodeURL from "node:url";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { RpcClient, RpcSerialization } from "effect/rpc";
@@ -77,7 +77,9 @@ async function waitForServer(
   origin: string,
   log: () => string,
 ): Promise<void> {
+  // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- Subprocess readiness deadline, not a timing assertion.
   const deadline = Date.now() + 45_000;
+  // oxlint-disable-next-line t3code/no-polling-loop-in-tests, t3code/no-wall-clock-in-tests -- Polling a child server HTTP readiness probe with a deadline.
   while (Date.now() < deadline) {
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error(`Rehearsal server exited before becoming ready:\n${log()}`);
@@ -92,6 +94,7 @@ async function waitForServer(
       // The server may not be listening yet.
     }
     await new Promise<void>((resolve) => {
+      // oxlint-disable-next-line t3code/no-real-time-wait-in-tests -- Retry delay while the child server starts.
       setTimeout(resolve, 150);
     });
   }
@@ -101,6 +104,7 @@ async function waitForServer(
 async function waitForExit(child: NodeChildProcess.ChildProcess, timeoutMs: number) {
   if (child.exitCode !== null || child.signalCode !== null) return true;
   return await new Promise<boolean>((resolve) => {
+    // oxlint-disable-next-line t3code/no-real-time-wait-in-tests -- Bounded process-exit wait for the child fixture.
     const timer = setTimeout(() => {
       child.off("exit", onExit);
       resolve(false);
@@ -176,6 +180,7 @@ async function attemptProjectWrite(
     yield* client[WS_METHODS.projectsWriteFile](input);
   }).pipe(Effect.scoped, Effect.orDie);
   try {
+    // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- Isolated WS RPC client for the child server fixture.
     await Effect.runPromise(program.pipe(Effect.provide(NodeServices.layer)));
     return { ok: true, message: "" };
   } catch (error) {
@@ -241,7 +246,10 @@ test("serve --rehearsal suppresses external effects, confines writes, and report
     NodeFS.mkdirSync(productionWorktree, { recursive: true });
     NodeFS.mkdirSync(remote, { recursive: true });
 
-    NodeFS.writeFileSync(NodePath.join(userdataDir, "settings.json"), JSON.stringify({ defaultAutoPull: true, workflowsEnabled: true }));
+    NodeFS.writeFileSync(
+      NodePath.join(userdataDir, "settings.json"),
+      JSON.stringify({ defaultAutoPull: true, workflowsEnabled: true }),
+    );
     NodeFS.writeFileSync(
       NodePath.join(workflowsDir, "rehearsal-hook.ts"),
       `const { workflow } = T3;
@@ -276,7 +284,7 @@ workflow(
       writeShim(binDir, provider, markerPath);
     }
 
-    runGit(remote, ["init", "--bare", "-q"]);
+    runGit(remote, ["init", "--bare", "-q", "--initial-branch=main"]);
     runGit(workspace, ["init", "-q", "-b", "main"]);
     NodeFS.writeFileSync(NodePath.join(workspace, "README.md"), "# Rehearsal Project\n");
     runGit(workspace, ["add", "-A"]);
@@ -296,7 +304,7 @@ workflow(
     ]);
 
     const seed = NodePath.join(outside, "seed");
-    runGit(outside, ["clone", "-q", remote, seed]);
+    runGit(outside, ["clone", "-q", "-b", "main", remote, seed]);
     NodeFS.writeFileSync(NodePath.join(seed, "REMOTE.md"), "remote ahead\n");
     runGit(seed, ["add", "-A"]);
     runGit(seed, ["commit", "-q", "-m", "remote ahead"]);
@@ -326,7 +334,7 @@ workflow(
     });
 
     const env = cliEnv(home);
-    env.NODE_OPTIONS = "--allow-child-process --allow-fs-write=*";
+    env.NODE_OPTIONS = "--permission --allow-fs-read=* --allow-child-process --allow-fs-write=*";
     child = NodeChildProcess.spawn(
       process.execPath,
       [
@@ -358,14 +366,17 @@ workflow(
     await waitForServer(child, origin, log);
 
     const environmentIdPath = NodePath.join(userdataDir, "environment-id");
+    // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- Waiting for the child server to write its environment id.
     const deadline = Date.now() + 15_000;
     let environmentId = "";
+    // oxlint-disable-next-line t3code/no-polling-loop-in-tests, t3code/no-wall-clock-in-tests -- Reading the child server's generated environment-id file with a deadline.
     while (Date.now() < deadline) {
       if (NodeFS.existsSync(environmentIdPath)) {
         environmentId = NodeFS.readFileSync(environmentIdPath, "utf8").trim();
         if (environmentId.length > 0) break;
       }
       await new Promise<void>((resolve) => {
+        // oxlint-disable-next-line t3code/no-real-time-wait-in-tests -- Retry delay while the child server writes its environment id.
         setTimeout(resolve, 100);
       });
     }
@@ -400,6 +411,7 @@ workflow(
     expect(NodeFS.existsSync(NodePath.join(workspace, "escape.txt"))).toBe(false);
 
     await new Promise<void>((resolve) => {
+      // oxlint-disable-next-line t3code/no-real-time-wait-in-tests -- Lets background effects run before checking they did nothing.
       setTimeout(resolve, 1_500);
     });
 
@@ -410,9 +422,9 @@ workflow(
     expect(NodeFS.existsSync(NodePath.join(workspace, ".git", "FETCH_HEAD"))).toBe(false);
     expect(runGit(workspace, ["status", "--porcelain"])).toBe("");
     expect(runGit(productionWorktree, ["rev-parse", "HEAD"])).toBe(productionHead);
-    expect(
-      runGit(productionWorktree, ["for-each-ref", "--format=%(refname) %(objectname)"]),
-    ).toBe(productionRefs);
+    expect(runGit(productionWorktree, ["for-each-ref", "--format=%(refname) %(objectname)"])).toBe(
+      productionRefs,
+    );
     expect(readRehearsalFixture(home)).toEqual(seeded);
   } finally {
     if (child !== undefined) {
@@ -425,11 +437,11 @@ workflow(
     }
     NodeFS.rmSync(root, { recursive: true, force: true });
   }
-
+});
 
 test("rehearsal entry refuses launches without a verified sandbox", async () => {
   expect(NodeFS.existsSync(REHEARSAL_PRELOAD)).toBe(true);
-  const preloadUrl = pathToFileURL(REHEARSAL_PRELOAD).href;
+  const preloadUrl = NodeURL.pathToFileURL(REHEARSAL_PRELOAD).href;
   const supervisedArgs = (canonicalHome: string, preloadUrl: string) => [
     "--permission",
     "--allow-fs-read=*",
@@ -518,10 +530,9 @@ test("rehearsal entry refuses launches without a verified sandbox", async () => 
         },
       );
       expect(child.status, `${testCase.name}: ${child.stdout}\n${child.stderr}`).not.toBe(0);
-      expect(
-        `${child.stdout}\n${child.stderr}`,
-        testCase.name,
-      ).toMatch(/rehearsal|permission|sandbox|Node 25|preload|grant|execArgv|NODE_OPTIONS|argv/i);
+      expect(`${child.stdout}\n${child.stderr}`, testCase.name).toMatch(
+        /rehearsal|permission|sandbox|Node 25|preload|grant|execArgv|NODE_OPTIONS|argv/i,
+      );
       const listening = await fetch(origin, { signal: AbortSignal.timeout(1_000) }).then(
         () => true,
         () => false,

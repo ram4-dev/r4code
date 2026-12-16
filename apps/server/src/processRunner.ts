@@ -10,6 +10,8 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import * as RehearsalPolicy from "./rehearsal/RehearsalPolicy.ts";
+import * as RehearsalBoundaries from "./rehearsal/RehearsalBoundaries.ts";
 import {
   collectUint8StreamText,
   decodeUtf8,
@@ -397,9 +399,74 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
 /** @public */
 export const make = Effect.fn("ProcessRunner.make")(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const rehearsalPolicy = yield* RehearsalPolicy.activePolicy;
 
   const run: ProcessRunner["Service"]["run"] = (input) =>
-    finalizeRunProcess(runProcessCore(spawner, input), input);
+    rehearsalPolicy === undefined
+      ? finalizeRunProcess(runProcessCore(spawner, input), input)
+      : Effect.gen(function* () {
+          const command = input.command.replace(/^.*[\\/]/, "");
+          if (command !== "git") {
+            return yield* new ProcessSpawnError({
+              command: input.command,
+              argumentCount: input.args.length,
+              cwd: input.cwd,
+              spawnCwd: input.spawnCwd,
+              cause: new Error("Rehearsal mode refuses spawning external processes."),
+            });
+          }
+          const result = yield* Effect.tryPromise({
+            try: () =>
+              RehearsalBoundaries.runRehearsalGitRead({
+                cwd: input.spawnCwd ?? input.cwd ?? process.cwd(),
+                args: input.args,
+                homeDir: rehearsalPolicy.homeDir,
+                ...(input.maxOutputBytes === undefined
+                  ? {}
+                  : { maxOutputBytes: input.maxOutputBytes }),
+                ...(input.timeout === undefined
+                  ? {}
+                  : { timeoutMs: Duration.toMillis(Duration.fromInputUnsafe(input.timeout)) }),
+              }),
+            catch: (cause) =>
+              new ProcessSpawnError({
+                command: input.command,
+                argumentCount: input.args.length,
+                cwd: input.cwd,
+                spawnCwd: input.spawnCwd,
+                cause,
+              }),
+          });
+          if (result.error !== undefined && result.exitCode !== 0 && result.stdout === "") {
+            const message = result.error;
+            if (
+              /rehearsal/i.test(message) ||
+              message === RehearsalBoundaries.REHEARSAL_GIT_DENIED
+            ) {
+              return yield* new ProcessSpawnError({
+                command: input.command,
+                argumentCount: input.args.length,
+                cwd: input.cwd,
+                spawnCwd: input.spawnCwd,
+                cause: new Error(message),
+              });
+            }
+          }
+          if (input.onSpawn !== undefined) input.onSpawn();
+          if (input.onStdoutChunk !== undefined && result.stdout.length > 0) {
+            input.onStdoutChunk(new TextEncoder().encode(result.stdout));
+          }
+          return {
+            stdout: result.stdout,
+            stderr: result.stderr,
+            code: result.exitCode as ChildProcessSpawner.ExitCode,
+            timedOut: false,
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            stdoutInvalidUtf8: false,
+            stderrInvalidUtf8: false,
+          } satisfies ProcessRunOutput;
+        });
 
   return ProcessRunner.of({
     run,

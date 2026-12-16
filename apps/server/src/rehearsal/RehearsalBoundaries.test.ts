@@ -110,7 +110,10 @@ it.effect("hardens git invocations against config, filters, signatures, and call
       const x509GpgMarker = NodePath.join(root, "x509-gpg-ran");
       const script = NodePath.join(root, "evil.sh");
       const writeScript = (path: string, marker: string) =>
-        NodeFS.writeFileSync(path, `#!/bin/sh\necho ran >> "${marker}"\ncat >/dev/null 2>&1 || true\nexit 0\n`);
+        NodeFS.writeFileSync(
+          path,
+          `#!/bin/sh\necho ran >> "${marker}"\ncat >/dev/null 2>&1 || true\nexit 0\n`,
+        );
       writeScript(script, filterMarker);
       NodeFS.chmodSync(script, 0o755);
       const diffScript = NodePath.join(root, "evil-diff.sh");
@@ -178,7 +181,10 @@ it.effect("hardens git invocations against config, filters, signatures, and call
         "ssh signed commit",
         "",
       ].join("\n");
-      const sshSignedSha = runSetup(["hash-object", "-t", "commit", "-w", "--stdin"], sshSignedCommit);
+      const sshSignedSha = runSetup(
+        ["hash-object", "-t", "commit", "-w", "--stdin"],
+        sshSignedCommit,
+      );
       runSetup(["update-ref", "refs/heads/ssh-signed", sshSignedSha]);
       runSetup(["config", "core.fsmonitor", script]);
       runSetup(["config", "filter.evil.clean", script]);

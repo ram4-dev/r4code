@@ -6,9 +6,16 @@ import * as Stream from "effect/Stream";
 import * as CloudManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts";
 import { readHoldWebhooksWhileOffline, readRelayConnection } from "../cloud/config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as RehearsalPolicy from "../rehearsal/RehearsalPolicy.ts";
 import { makeRelayEnvironmentClient } from "./relayEnvironmentClient.ts";
 
+export const shouldWakeHeldHooks = (
+  policy: Pick<RehearsalPolicy.RehearsalPolicyService, "active">,
+  input: { readonly holdWebhooksWhileOffline: boolean; readonly hasConnection: boolean },
+) => !policy.active && input.holdWebhooksWhileOffline && input.hasConnection;
+
 const wakeHeldHooks = Effect.fn("HeldHooksWaker.wake")(function* () {
+  if (yield* RehearsalPolicy.isRehearsalActive) return false;
   if (!(yield* readHoldWebhooksWhileOffline)) return false;
   const connection = yield* readRelayConnection;
   if (connection === null) return false;
@@ -21,6 +28,7 @@ const wakeHeldHooks = Effect.fn("HeldHooksWaker.wake")(function* () {
 
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
+    if (yield* RehearsalPolicy.isRehearsalActive) return;
     const runtime = yield* CloudManagedEndpointRuntime.CloudManagedEndpointRuntime;
     const wake = wakeHeldHooks().pipe(
       Effect.timeout("10 seconds"),

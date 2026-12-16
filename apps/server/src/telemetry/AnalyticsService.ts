@@ -10,6 +10,7 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as RehearsalPolicy from "../rehearsal/RehearsalPolicy.ts";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -146,6 +147,13 @@ function serverOsFromNodePlatform(platform: string): ClientOs {
 /** @public */
 /** @public */
 export const make = Effect.gen(function* () {
+  if (yield* RehearsalPolicy.isRehearsalActive) {
+    return AnalyticsService.of({
+      record: Effect.fn("AnalyticsService.record")(() => Effect.succeed(false)),
+      flush: Effect.void,
+      recordOwners: Effect.fn("AnalyticsService.recordOwners")(() => Effect.void),
+    });
+  }
   const telemetryConfig = yield* TelemetryEnvConfig;
   const destination =
     Option.isSome(telemetryConfig.ingestKey) && Option.isSome(telemetryConfig.ingestHost)

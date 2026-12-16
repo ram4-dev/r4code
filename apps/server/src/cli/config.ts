@@ -212,6 +212,7 @@ export interface CliServerFlags {
   readonly bootstrapFd: Option.Option<number>;
   readonly autoBootstrapProjectFromCwd: Option.Option<boolean>;
   readonly logWebSocketEvents: Option.Option<boolean>;
+  readonly rehearsal?: Option.Option<boolean>;
   readonly tailscaleServeEnabled: Option.Option<boolean>;
   readonly tailscaleServePort: Option.Option<number>;
   readonly lan: Option.Option<boolean>;
@@ -307,6 +308,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     bootstrapFd: flags.bootstrapFd ?? Option.none(),
     autoBootstrapProjectFromCwd: flags.autoBootstrapProjectFromCwd ?? Option.none(),
     logWebSocketEvents: flags.logWebSocketEvents ?? Option.none(),
+    rehearsal: flags.rehearsal ?? Option.none(),
     tailscaleServeEnabled: flags.tailscaleServeEnabled ?? Option.none(),
     tailscaleServePort: flags.tailscaleServePort ?? Option.none(),
     lan: flags.lan ?? Option.none(),
@@ -374,10 +376,12 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     }
   }
   const serverTracePath = env.traceFile ?? derivedPaths.serverTracePath;
+  const rehearsal = Option.getOrElse(normalizedFlags.rehearsal, () => false);
   if (options?.prepareDirectories !== false) {
-    yield* fs.makeDirectory(cwd, { recursive: true });
+    if (!rehearsal) yield* fs.makeDirectory(cwd, { recursive: true });
     yield* ServerConfig.ensureServerDirectories(derivedPaths);
-    yield* fs.makeDirectory(path.dirname(serverTracePath), { recursive: true });
+    if (rehearsal) yield* fs.makeDirectory(path.join(baseDir, "tmp"), { recursive: true });
+    if (!rehearsal) yield* fs.makeDirectory(path.dirname(serverTracePath), { recursive: true });
   }
   const persistedObservabilitySettings = yield* loadPersistedObservabilitySettings(
     derivedPaths.settingsPath,
@@ -563,6 +567,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     resourceMonitorPath,
     autoBootstrapProjectFromCwd,
     logWebSocketEvents,
+    rehearsal,
     tailscaleServeEnabled,
     tailscaleServePort,
   };

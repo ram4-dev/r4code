@@ -6,7 +6,7 @@ import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { pathToFileURL } from "node:url";
+import * as NodeURL from "node:url";
 import * as Effect from "effect/Effect";
 import {
   REHEARSAL_PRELOAD_PATH,
@@ -279,7 +279,7 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
         `--allow-fs-write=${canonicalHome}`,
         "--allow-net",
         "--import",
-        pathToFileURL(REHEARSAL_PRELOAD_PATH).href,
+        NodeURL.pathToFileURL(REHEARSAL_PRELOAD_PATH).href,
       ]);
 
       const child = NodeChildProcess.spawnSync(process.execPath, [...nodeArgs, probePath], {
@@ -305,7 +305,7 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
         string
       >;
 
-      expect(results.permissionModel).toBe("true");
+      expect(results.permissionModel).toBe(true);
       for (const key of [
         "childProcess.spawnSync",
         "worker.spawn",
@@ -353,7 +353,7 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
         process.execPath,
         [
           "--import",
-          new URL(`file://${REHEARSAL_PRELOAD_PATH}`).href,
+          NodeURL.pathToFileURL(REHEARSAL_PRELOAD_PATH).href,
           "-e",
           `require("node:fs").writeFileSync(${JSON.stringify(NodePath.join(failClosedOutside, "escaped"))}, "no")`,
         ],

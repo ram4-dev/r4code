@@ -30,6 +30,7 @@ import * as Schema from "effect/Schema";
 
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
+import * as RehearsalPolicy from "./rehearsal/RehearsalPolicy.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import { flushCompileCache } from "./compileCache.ts";
 import * as Keybindings from "./keybindings.ts";
@@ -147,6 +148,7 @@ export const makeCommandGate = Effect.gen(function* () {
 });
 
 const recordStartupHeartbeat = Effect.gen(function* () {
+  if (yield* RehearsalPolicy.isRehearsalActive) return;
   const analytics = yield* AnalyticsService.AnalyticsService;
   const projects = yield* ProjectService.ProjectService;
   const threads = yield* ThreadManagement.ThreadManagementService;
@@ -192,6 +194,7 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
   projects: ReadonlyArray<Pick<Project, "id" | "workspaceRoot" | "autoPull">>,
   settings = DEFAULT_SERVER_SETTINGS,
 ) {
+  if (yield* RehearsalPolicy.isRehearsalActive) return;
   const git = yield* GitVcsDriver.GitVcsDriver;
   const workspaceRoots = [
     ...new Set(
@@ -474,6 +477,10 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       if (workerFiber !== null) {
         yield* Fiber.interrupt(workerFiber).pipe(Effect.ignore);
       }
+      if (yield* RehearsalPolicy.isRehearsalActive) {
+        yield* providerSessions.shutdown;
+        return;
+      }
       yield* providerRuntimeRecovery.prepareForShutdown.pipe(
         Effect.ensuring(providerSessions.shutdown),
       );
@@ -547,13 +554,22 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       recover: runStartupPhase("orchestration-v2.recovery", providerRuntimeRecovery.recover),
       recoverDelegatedTasks: runStartupPhase(
         "orchestration-v2.delegated-tasks.recover",
-        orchestrator.recoverDelegatedTasks,
+        Effect.gen(function* () {
+          if (yield* RehearsalPolicy.isRehearsalActive) return;
+          yield* orchestrator.recoverDelegatedTasks;
+        }),
       ),
       startEffectWorker: runStartupPhase(
         "orchestration-v2.effect-worker.start",
         startEffectWorkerWithRelay({
-          runWorker: EffectWorker.runDaemon,
-          startRelay: agentAwarenessRelay.start(),
+          runWorker: Effect.gen(function* () {
+            if (yield* RehearsalPolicy.isRehearsalActive) return;
+            yield* EffectWorker.runDaemon;
+          }),
+          startRelay: Effect.gen(function* () {
+            if (yield* RehearsalPolicy.isRehearsalActive) return;
+            yield* agentAwarenessRelay.start();
+          }),
           workerFiberRef: effectWorkerFiber,
         }),
       ),
@@ -592,10 +608,12 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         yield* autoPullEnabledProjects;
       }
     }).pipe(Effect.forever);
-    yield* runStartupPhase("projects.auto-pull", autoPullEnabledProjects).pipe(
-      Effect.andThen(autoPullOnFetchInterval),
-      forkParked,
-    );
+    yield* Effect.gen(function* () {
+      if (yield* RehearsalPolicy.isRehearsalActive) return;
+      return yield* runStartupPhase("projects.auto-pull", autoPullEnabledProjects).pipe(
+        Effect.andThen(autoPullOnFetchInterval),
+      );
+    }).pipe(forkParked);
 
     const importPendingTranscripts = legacyV1ThreadImporter.importPendingTranscripts.pipe(
       Effect.tap((summary) =>
@@ -645,7 +663,10 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     yield* runStartupPhase("http.wait", Deferred.await(httpListening));
     yield* runStartupPhase("auxiliary-roots.parked", options?.awaitAuxiliaryParked ?? Effect.void);
 
-    const updateOutcome = yield* launcher.prepareTrial({ baseDir: serverConfig.baseDir });
+    const updateOutcome = yield* Effect.gen(function* () {
+      if (yield* RehearsalPolicy.isRehearsalActive) return undefined;
+      return yield* launcher.prepareTrial({ baseDir: serverConfig.baseDir });
+    });
 
     yield* Effect.logDebug("startup phase: publishing welcome event", {
       environmentId: environment.environmentId,

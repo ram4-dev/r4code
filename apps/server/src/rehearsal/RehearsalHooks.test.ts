@@ -37,19 +37,15 @@ const handlerFor = (input: {
     homeDir: "/tmp/r4code-rehearsal-home",
   });
   const workflows = Layer.mock(Workflows.Workflows)({
-    deliver: () =>
-      input.onDeliver?.() ??
-      Effect.die("workflow deliver must not run in rehearsal"),
+    deliver: () => input.onDeliver?.() ?? Effect.die("workflow deliver must not run in rehearsal"),
   });
   const scheduledTasks = Layer.mock(ScheduledTaskService.ScheduledTaskService)({
     triggerWebhook: () =>
-      input.onTrigger?.() ??
-      Effect.die("scheduled task webhook must not run in rehearsal"),
+      input.onTrigger?.() ?? Effect.die("scheduled task webhook must not run in rehearsal"),
   });
   const relayProof = Layer.mock(RelayDeliveryProof.RelayDeliveryProof)({
     verify: () =>
-      input.onVerifyRelay?.() ??
-      Effect.die("relay proof must not be checked in rehearsal"),
+      input.onVerifyRelay?.() ?? Effect.die("relay proof must not be checked in rehearsal"),
   });
   return HttpRouter.toWebHandler(
     HttpApiBuilder.layer(WebhookTestApi).pipe(
@@ -79,39 +75,41 @@ const post = (path: string, body: string, headers: Record<string, string> = {}) 
   new Request(`http://env.local${path}`, { method: "POST", body, headers });
 
 describe("rehearsal webhook and hook routes", () => {
-  it.live("refuses scheduled-task webhook deliveries with 403 before body, relay, or token work", () =>
-    Effect.gen(function* () {
-      let calls = 0;
-      const never = () => {
-        calls += 1;
-        return Effect.die("route work must not run in rehearsal");
-      };
-      const { handler, dispose } = handlerFor({
-        active: true,
-        onTrigger: never,
-        onDeliver: never,
-        onVerifyRelay: never,
-      });
-      const normal = yield* Effect.promise(() =>
-        handler(
-          post("/api/hooks/task-1/token", "{}", {
-            "x-t3-relay-delivery-id": "relay-1",
-            "x-t3-relay-received-at": "2026-10-04T10:00:00.000Z",
-            "x-t3-relay-delivery": "forged",
-          }),
-        ),
-      );
-      expect(normal.status).toBe(403);
-      expect(normal.headers.get("x-t3-hook-outcome")).toBe("rehearsal_mode");
-      expect(yield* Effect.promise(() => normal.json())).toEqual({ error: "rehearsal_mode" });
+  it.live(
+    "refuses scheduled-task webhook deliveries with 403 before body, relay, or token work",
+    () =>
+      Effect.gen(function* () {
+        let calls = 0;
+        const never = () => {
+          calls += 1;
+          return Effect.die("route work must not run in rehearsal");
+        };
+        const { handler, dispose } = handlerFor({
+          active: true,
+          onTrigger: never,
+          onDeliver: never,
+          onVerifyRelay: never,
+        });
+        const normal = yield* Effect.promise(() =>
+          handler(
+            post("/api/hooks/task-1/token", "{}", {
+              "x-t3-relay-delivery-id": "relay-1",
+              "x-t3-relay-received-at": "2026-10-04T10:00:00.000Z",
+              "x-t3-relay-delivery": "forged",
+            }),
+          ),
+        );
+        expect(normal.status).toBe(403);
+        expect(normal.headers.get("x-t3-hook-outcome")).toBe("rehearsal_mode");
+        expect(yield* Effect.promise(() => normal.json())).toEqual({ error: "rehearsal_mode" });
 
-      const oversized = yield* Effect.promise(() =>
-        handler(post("/api/hooks/task-1/token", "x".repeat(WEBHOOK_MAX_BODY_BYTES + 10))),
-      );
-      expect(oversized.status).toBe(403);
-      expect(calls).toBe(0);
-      yield* Effect.promise(() => dispose());
-    }),
+        const oversized = yield* Effect.promise(() =>
+          handler(post("/api/hooks/task-1/token", "x".repeat(WEBHOOK_MAX_BODY_BYTES + 10))),
+        );
+        expect(oversized.status).toBe(403);
+        expect(calls).toBe(0);
+        yield* Effect.promise(() => dispose());
+      }),
   );
 
   it.live("refuses workflow hook deliveries with 403 before relay, signature, or run work", () =>
@@ -150,12 +148,10 @@ describe("rehearsal webhook and hook routes", () => {
         },
         onVerifyRelay: () => {
           proofs += 1;
-          return Effect.succeed(Option.none());
+          return Effect.succeedNone;
         },
       });
-      const response = yield* Effect.promise(() =>
-        handler(post("/api/hooks/task-1/token", "{}")),
-      );
+      const response = yield* Effect.promise(() => handler(post("/api/hooks/task-1/token", "{}")));
       expect(response.status).toBe(404);
       expect(triggers).toBe(1);
       expect(proofs).toBe(1);

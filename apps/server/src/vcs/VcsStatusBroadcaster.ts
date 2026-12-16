@@ -6,6 +6,7 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as RehearsalPolicy from "../rehearsal/RehearsalPolicy.ts";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -628,7 +629,10 @@ export const make = Effect.gen(function* () {
     // GitManager's remote TTL cache is keyed by cwd, not the checked-out branch.
     yield* workflow.invalidateRemoteStatus(cwd);
     const previousRemote = (yield* getCachedStatus(cwd))?.remote;
-    const { statusDetails, ...remoteOptions } = options ?? {};
+    const { statusDetails, ...rawRemoteOptions } = options ?? {};
+    const remoteOptions = (yield* RehearsalPolicy.isRehearsalActive)
+      ? { ...rawRemoteOptions, refreshUpstream: false, refreshMissingPullRequest: false }
+      : rawRemoteOptions;
     const poll = readPollInputs
       ? yield* workflow.readStatusPoll(cwd, branch, remoteOptions.refreshUpstream !== false)
       : null;
@@ -683,6 +687,7 @@ export const make = Effect.gen(function* () {
     remoteRead: CachedRemoteStatus | null,
     policyCwds: ReadonlyArray<string>,
   ) {
+    if (yield* RehearsalPolicy.isRehearsalActive) return null;
     const remote = remoteRead?.value ?? null;
     let pullAttempted = false;
     return yield* Effect.gen(function* () {
@@ -884,6 +889,7 @@ export const make = Effect.gen(function* () {
       const activeInterval = Duration.isZero(configuredInterval)
         ? DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL
         : configuredInterval;
+      if (yield* RehearsalPolicy.isRehearsalActive) return activeInterval;
       const needsInitialRefresh = yield* Ref.get(needsInitialRefreshRef);
       if (Duration.isZero(configuredInterval) && !needsInitialRefresh) {
         return activeInterval;

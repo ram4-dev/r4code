@@ -350,6 +350,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         desktopBootstrapToken: "desktop-token",
         autoBootstrapProjectFromCwd: true,
         logWebSocketEvents: true,
+        rehearsal: false,
         tailscaleServeEnabled: false,
         tailscaleServePort: 443,
       });
@@ -414,6 +415,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         desktopBootstrapToken: undefined,
         autoBootstrapProjectFromCwd: false,
         logWebSocketEvents: false,
+        rehearsal: false,
         tailscaleServeEnabled: false,
         tailscaleServePort: 443,
       });

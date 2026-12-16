@@ -1,0 +1,548 @@
+import * as NodeModule from "node:module";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
+
+const require = NodeModule.createRequire(import.meta.url);
+const preloadFs = require("node:fs");
+const preloadPath = NodePath;
+
+const homeRaw = process.env.R4CODE_REHEARSAL_HOME;
+if (typeof homeRaw !== "string" || homeRaw.length === 0) {
+  throw new Error("Rehearsal mode preload requires R4CODE_REHEARSAL_HOME.");
+}
+
+const canonicalPath = (target) => {
+  const absolute = preloadPath.resolve(target);
+  let current = absolute;
+  const suffix = [];
+  for (;;) {
+    try {
+      const real = preloadFs.realpathSync(current);
+      return preloadPath.resolve(real, ...suffix.reverse());
+    } catch {
+      const parent = preloadPath.dirname(current);
+      if (parent === current) return absolute;
+      suffix.push(preloadPath.basename(current));
+      current = parent;
+    }
+  }
+};
+
+const home = canonicalPath(homeRaw);
+const isInsideHome = (target) => {
+  const resolved = canonicalPath(target);
+  return resolved === home || resolved.startsWith(`${home}${preloadPath.sep}`);
+};
+
+const toPath = (value) => {
+  if (typeof value === "string") return value;
+  if (value instanceof URL) return NodeURL.fileURLToPath(value);
+  if (Buffer.isBuffer(value)) return value.toString("utf8");
+  return undefined;
+};
+
+const boundaryError = (what, target) => {
+  const error = new Error(
+    `Rehearsal mode refused ${what} outside the server home${target === undefined ? "" : `: ${String(target)}`}`,
+  );
+  error.code = "ERR_ACCESS_DENIED";
+  return error;
+};
+
+const assertWritable = (what, value) => {
+  const target = toPath(value);
+  if (target === undefined) throw boundaryError(what, value);
+  if (!isInsideHome(target)) throw boundaryError(what, target);
+  return target;
+};
+
+const originalOpenSync = preloadFs.openSync;
+const trackedFds = new Set();
+const WRITE_FLAGS = /[wa+]/;
+const WRITE_OPEN_BITS = 1 | 2 | 64 | 512 | 1024;
+const isWriteFlags = (flags) =>
+  typeof flags === "string"
+    ? WRITE_FLAGS.test(flags)
+    : typeof flags === "number"
+      ? (flags & WRITE_OPEN_BITS) !== 0
+      : false;
+
+const patchFsModule = (module) => {
+  const pathFirstSync = (name) => (original) =>
+    function (target, ...rest) {
+      assertWritable(name, target);
+      return original.call(this, target, ...rest);
+    };
+
+  const pathFirstCallback = (name) => (original) =>
+    function (target, ...rest) {
+      try {
+        assertWritable(name, target);
+      } catch (error) {
+        const callback = rest[rest.length - 1];
+        if (typeof callback === "function") {
+          process.nextTick(() => callback(error));
+          return undefined;
+        }
+        throw error;
+      }
+      return original.call(this, target, ...rest);
+    };
+
+  for (const name of [
+    "writeFileSync",
+    "appendFileSync",
+    "mkdirSync",
+    "mkdtempSync",
+    "rmSync",
+    "rmdirSync",
+    "unlinkSync",
+    "truncateSync",
+    "chmodSync",
+    "chownSync",
+    "lchownSync",
+    "utimesSync",
+    "lutimesSync",
+  ]) {
+    if (typeof module[name] === "function") module[name] = pathFirstSync(name)(module[name]);
+  }
+  for (const name of [
+    "writeFile",
+    "appendFile",
+    "mkdir",
+    "mkdtemp",
+    "rm",
+    "rmdir",
+    "unlink",
+    "truncate",
+    "chmod",
+    "chown",
+    "lchown",
+    "utimes",
+    "lutimes",
+  ]) {
+    if (typeof module[name] === "function") module[name] = pathFirstCallback(name)(module[name]);
+  }
+  if (typeof module.createWriteStream === "function") {
+    const originalCreateWriteStream = module.createWriteStream;
+    module.createWriteStream = function (target, options) {
+      assertWritable("createWriteStream", target);
+      return originalCreateWriteStream.call(this, target, options);
+    };
+  }
+
+  if (typeof module.openSync === "function") {
+    module.openSync = function (target, flags, ...rest) {
+      const writes = isWriteFlags(flags);
+      if (writes || toPath(target) === undefined) assertWritable("openSync", target);
+      const fd = originalOpenSync.call(this, target, flags, ...rest);
+      if (writes) trackedFds.add(fd);
+      return fd;
+    };
+  }
+
+  if (typeof module.open === "function") {
+    const originalOpen = module.open;
+    module.open = function (target, flags, ...rest) {
+      const callback =
+        typeof rest[rest.length - 1] === "function" ? rest[rest.length - 1] : undefined;
+      const writes = isWriteFlags(flags);
+      if (writes || toPath(target) === undefined) assertWritable("open", target);
+      if (callback !== undefined) {
+        return originalOpen.call(this, target, flags, ...rest.slice(0, -1), function (error, fd) {
+          if (!error && fd !== undefined && writes) trackedFds.add(fd);
+          return callback.call(this, error, fd);
+        });
+      }
+      return originalOpen.call(this, target, flags, ...rest);
+    };
+  }
+
+  for (const name of ["renameSync", "copyFileSync", "cpSync", "symlinkSync", "linkSync"]) {
+    const original = module[name];
+    if (typeof original !== "function") continue;
+    module[name] = function (from, to, ...rest) {
+      if (name === "renameSync" || name === "linkSync") assertWritable(name, from);
+      assertWritable(name, to);
+      return original.call(this, from, to, ...rest);
+    };
+  }
+
+  // Node's permission model disables fsync even for allowed paths; rehearsal writes are disposable.
+  for (const name of ["fsyncSync", "fdatasyncSync"]) {
+    if (typeof module[name] === "function") module[name] = () => undefined;
+  }
+  for (const name of ["fsync", "fdatasync"]) {
+    if (typeof module[name] === "function") {
+      module[name] = function (_fd, callback) {
+        if (typeof callback === "function") process.nextTick(() => callback(null));
+      };
+    }
+  }
+
+  const originalWriteSync = module.writeSync;
+  if (typeof originalWriteSync === "function") {
+    module.writeSync = function (fd, ...rest) {
+      if (typeof fd === "number" && fd > 2 && !trackedFds.has(fd))
+        throw boundaryError("writeSync", fd);
+      return originalWriteSync.call(this, fd, ...rest);
+    };
+  }
+  const originalWrite = module.write;
+  if (typeof originalWrite === "function") {
+    module.write = function (fd, ...rest) {
+      if (typeof fd === "number" && fd > 2 && !trackedFds.has(fd)) throw boundaryError("write", fd);
+      return originalWrite.call(this, fd, ...rest);
+    };
+  }
+
+  if (typeof module.closeSync === "function") {
+    const originalCloseSync = module.closeSync;
+    module.closeSync = function (fd) {
+      trackedFds.delete(fd);
+      return originalCloseSync.call(this, fd);
+    };
+  }
+
+  if (module.promises !== undefined) {
+    patchFsPromises(module.promises);
+  }
+};
+
+const patchFsPromises = (promises) => {
+  const wrapPathFirst = (name) => (original) =>
+    async function (target, ...rest) {
+      assertWritable(name, target);
+      return original.call(this, target, ...rest);
+    };
+
+  for (const name of [
+    "writeFile",
+    "appendFile",
+    "mkdir",
+    "mkdtemp",
+    "rm",
+    "rmdir",
+    "unlink",
+    "truncate",
+    "chmod",
+    "chown",
+    "lchown",
+    "utimes",
+    "lutimes",
+  ]) {
+    if (typeof promises[name] === "function") promises[name] = wrapPathFirst(name)(promises[name]);
+  }
+  for (const name of ["rename", "copyFile", "cp", "symlink", "link"]) {
+    const original = promises[name];
+    if (typeof original !== "function") continue;
+    promises[name] = async function (from, to, ...rest) {
+      if (name === "rename" || name === "link") assertWritable(name, from);
+      assertWritable(name, to);
+      return original.call(this, from, to, ...rest);
+    };
+  }
+  if (typeof promises.open === "function") {
+    const originalOpen = promises.open;
+    promises.open = async function (target, flags, ...rest) {
+      const writes = isWriteFlags(flags);
+      if (writes || toPath(target) === undefined) assertWritable("open", target);
+      return originalOpen.call(this, target, flags, ...rest);
+    };
+  }
+  if (typeof promises.readFile === "function") {
+    // Reads stay allowed anywhere, including copied repository data.
+  }
+};
+
+patchFsModule(preloadFs);
+
+const preloadFsPromises = require("node:fs/promises");
+if (preloadFsPromises !== preloadFs.promises) patchFsPromises(preloadFsPromises);
+
+const sqlite = require("node:sqlite");
+const sqliteConstants = sqlite.constants ?? {};
+const assertSqliteLocation = (location) => {
+  if (typeof location !== "string") return;
+  if (location === ":memory:" || location === "" || location.startsWith("file::memory:")) return;
+  if (location.startsWith("file:")) {
+    const raw = location.slice("file:".length).split("?")[0];
+    assertWritable("sqlite open", raw.length === 0 ? location : raw);
+    return;
+  }
+  assertWritable("sqlite open", location);
+};
+
+const wrapDatabaseClass = (Original) => {
+  if (typeof Original !== "function") return Original;
+  return class RehearsalDatabaseSync extends Original {
+    constructor(location, options) {
+      assertSqliteLocation(location);
+      super(location, { ...options, allowExtension: false });
+      if (typeof this.setAuthorizer === "function") {
+        this.setAuthorizer((action, first, _second) => {
+          if (
+            action === sqliteConstants.SQLITE_ATTACH ||
+            action === sqliteConstants.SQLITE_DETACH
+          ) {
+            return sqliteConstants.SQLITE_DENY;
+          }
+          if (
+            action === sqliteConstants.SQLITE_FUNCTION &&
+            String(first).toLowerCase() === "load_extension"
+          ) {
+            return sqliteConstants.SQLITE_DENY;
+          }
+          return sqliteConstants.SQLITE_OK;
+        });
+      }
+    }
+
+    open(location) {
+      assertSqliteLocation(location);
+      return super.open(location);
+    }
+
+    enableLoadExtension() {
+      throw boundaryError("sqlite extension loading", "load_extension");
+    }
+
+    loadExtension() {
+      throw boundaryError("sqlite extension loading", "load_extension");
+    }
+  };
+};
+
+if (typeof sqlite.DatabaseSync === "function") {
+  sqlite.DatabaseSync = wrapDatabaseClass(sqlite.DatabaseSync);
+}
+if (typeof sqlite.Database === "function") {
+  sqlite.Database = wrapDatabaseClass(sqlite.Database);
+}
+if (typeof sqlite.backup === "function") {
+  const originalBackup = sqlite.backup;
+  sqlite.backup = function (source, destination, ...rest) {
+    assertWritable("sqlite backup", destination);
+    return originalBackup.call(this, source, destination, ...rest);
+  };
+}
+
+const denyNetwork = (what) => {
+  const error = new Error(`Rehearsal mode denies outbound network transport (${what}).`);
+  error.code = "ERR_ACCESS_DENIED";
+  return error;
+};
+
+const nodeNet = require("node:net");
+const listenRaw = process.env.R4CODE_REHEARSAL_LISTEN ?? "";
+const listenSeparator = listenRaw.lastIndexOf(":");
+const ownHost = listenSeparator >= 0 ? listenRaw.slice(0, listenSeparator) : "";
+const ownPort = listenSeparator >= 0 ? Number(listenRaw.slice(listenSeparator + 1)) : Number.NaN;
+
+const parseListenArgs = (args) => {
+  if (args.length === 0) return {};
+  const first = args[0];
+  if (first !== null && typeof first === "object" && !(first instanceof URL)) {
+    return {
+      port:
+        typeof first.port === "number" || typeof first.port === "string"
+          ? Number(first.port)
+          : undefined,
+      host: typeof first.host === "string" ? first.host : undefined,
+      path: typeof first.path === "string" ? first.path : undefined,
+    };
+  }
+  if (typeof first === "number" || (typeof first === "string" && /^\d+$/.test(first))) {
+    return {
+      port: Number(first),
+      host: typeof args[1] === "string" ? args[1] : undefined,
+      path: undefined,
+    };
+  }
+  if (typeof first === "string") return { path: first };
+  return {};
+};
+
+const isWildcardHost = (host) => host === "0.0.0.0" || host === "::" || host === "";
+const normalizedHost = (host) => (host === "localhost" ? "127.0.0.1" : host);
+
+const originalListen = nodeNet.Server.prototype.listen;
+nodeNet.Server.prototype.listen = function (...args) {
+  const parsed = parseListenArgs(args);
+  if (parsed.path !== undefined) throw boundaryError("net.Server.listen", parsed.path);
+  const portMatches = Number.isFinite(ownPort) && parsed.port === ownPort;
+  const host = parsed.host === undefined ? undefined : normalizedHost(parsed.host);
+  const expectedHost = normalizedHost(ownHost);
+  const hostMatches =
+    host !== undefined
+      ? host === expectedHost
+      : isWildcardHost(expectedHost) || isWildcardHost(host ?? "");
+  if (!portMatches || !hostMatches) {
+    throw boundaryError("net.Server.listen", `${parsed.host ?? ""}:${parsed.port ?? ""}`);
+  }
+  return originalListen.apply(this, args);
+};
+
+const denySocketConnect = function () {
+  throw denyNetwork("Socket.connect");
+};
+nodeNet.Socket.prototype.connect = denySocketConnect;
+nodeNet.connect = () => {
+  throw denyNetwork("net.connect");
+};
+nodeNet.createConnection = () => {
+  throw denyNetwork("net.createConnection");
+};
+
+const nodeTls = require("node:tls");
+nodeTls.connect = () => {
+  throw denyNetwork("tls.connect");
+};
+if (nodeTls.TLSSocket?.prototype) {
+  nodeTls.TLSSocket.prototype.connect = denySocketConnect;
+}
+
+const nodeHttp = require("node:http");
+nodeHttp.request = () => {
+  throw denyNetwork("http.request");
+};
+nodeHttp.get = () => {
+  throw denyNetwork("http.get");
+};
+const nodeHttps = require("node:https");
+nodeHttps.request = () => {
+  throw denyNetwork("https.request");
+};
+nodeHttps.get = () => {
+  throw denyNetwork("https.get");
+};
+const nodeHttp2 = require("node:http2");
+nodeHttp2.connect = () => {
+  throw denyNetwork("http2.connect");
+};
+
+const nodeDgram = require("node:dgram");
+const denyDgram = () => {
+  throw denyNetwork("dgram");
+};
+nodeDgram.createSocket = denyDgram;
+if (nodeDgram.Socket?.prototype) {
+  for (const name of ["bind", "connect", "send"]) {
+    nodeDgram.Socket.prototype[name] = denyDgram;
+  }
+}
+
+const nodeDns = require("node:dns");
+const originalLookup = nodeDns.lookup;
+nodeDns.lookup = function (hostname, ...rest) {
+  if (typeof hostname === "string" && hostname === ownHost) {
+    return originalLookup.call(this, hostname, ...rest);
+  }
+  throw denyNetwork("dns.lookup");
+};
+for (const name of [
+  "lookupService",
+  "resolve",
+  "resolve4",
+  "resolve6",
+  "resolveAny",
+  "resolveCaa",
+  "resolveCname",
+  "resolveMx",
+  "resolveNaptr",
+  "resolveNs",
+  "resolvePtr",
+  "resolveSoa",
+  "resolveSrv",
+  "resolveTxt",
+  "reverse",
+]) {
+  if (typeof nodeDns[name] === "function")
+    nodeDns[name] = () => {
+      throw denyNetwork(`dns.${name}`);
+    };
+}
+if (nodeDns.promises !== undefined) {
+  const originalPromisesLookup = nodeDns.promises.lookup;
+  nodeDns.promises.lookup = async function (hostname, ...rest) {
+    if (typeof hostname === "string" && hostname === ownHost) {
+      return originalPromisesLookup.call(this, hostname, ...rest);
+    }
+    throw denyNetwork("dns.promises.lookup");
+  };
+  for (const name of [
+    "lookupService",
+    "resolve",
+    "resolve4",
+    "resolve6",
+    "resolveAny",
+    "resolveCaa",
+    "resolveCname",
+    "resolveMx",
+    "resolveNaptr",
+    "resolveNs",
+    "resolvePtr",
+    "resolveSoa",
+    "resolveSrv",
+    "resolveTxt",
+    "reverse",
+  ]) {
+    if (typeof nodeDns.promises[name] === "function") {
+      nodeDns.promises[name] = async () => {
+        throw denyNetwork(`dns.promises.${name}`);
+      };
+    }
+  }
+}
+
+globalThis.fetch = async () => {
+  throw denyNetwork("fetch");
+};
+globalThis.WebSocket = function RehearsalDeniedWebSocket() {
+  throw denyNetwork("WebSocket");
+};
+
+try {
+  const undici = require("undici");
+  if (typeof undici.setGlobalDispatcher === "function") {
+    undici.setGlobalDispatcher({
+      dispatch() {
+        throw denyNetwork("undici.dispatch");
+      },
+      close() {
+        return Promise.resolve();
+      },
+      destroy() {
+        return Promise.resolve();
+      },
+    });
+  }
+  for (const name of [
+    "fetch",
+    "request",
+    "stream",
+    "Client",
+    "Pool",
+    "Agent",
+    "ProxyAgent",
+    "EnvHttpProxyAgent",
+    "WebSocket",
+  ]) {
+    if (typeof undici[name] === "function") {
+      undici[name] = () => {
+        throw denyNetwork(`undici.${name}`);
+      };
+    }
+  }
+} catch {
+  // Undici is optional in packaged builds; the transport and global guards still apply.
+}
+
+NodeModule.syncBuiltinESMExports();
+
+Object.defineProperty(globalThis, Symbol.for("r4code.rehearsal.preload.sentinel"), {
+  value: true,
+  enumerable: false,
+  configurable: false,
+  writable: false,
+});

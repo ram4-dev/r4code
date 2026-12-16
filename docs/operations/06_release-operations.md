@@ -48,11 +48,15 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   recorded migration ids diverge from its own and skips them by id, not by name. The old build can then
   fail on columns it does not know. Restore the backup instead of pointing an older version at a migrated
   database.
-- **Rehearse on a copy with external effects off.** Run the new build against a copy of the production
-  home in an isolated directory, on a different port, with no credentials and no outbound network if the
-  host allows it. A copy of production otherwise acts on the outside on startup: the server registers
-  scheduled tasks and resumes GitHub recipe deliveries left in `running` or `publishing`, and provider or
-  source-control credentials in the copy could publish reviews or open issues.
+- **Rehearse on a copy with `serve --rehearsal`.** Run the new build against a copy of the production
+  home in an isolated directory, on a different port, with `--rehearsal`. The server then applies an
+  immutable startup policy and re-executes itself as a supervised child under the Node permission model:
+  writes are confined to the canonical home, child processes, worker threads, native addons, WASI, FFI,
+  inspector and VFS are denied, outbound network (including loopback, DNS and Unix sockets) is denied
+  except the copy's own listener, and only a single-verb hardened read-only git helper can spawn through
+  the supervisor. Rehearsal requires Node 25 or newer (the repo builds with Node 26) and refuses
+  single-executable packaging, direct launches without the exact permission flags and preload, and
+  `NODE_*` variables; the supervisor strips every `NODE_*` variable from the child.
 
   ```sh
   SRC=/path/to/configured-home   # $R4CODE_HOME, --base-dir or ~/.r4code
@@ -64,130 +68,32 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   cp -a "$SRC/workflows" "$REH/workflows" 2>/dev/null || true
   ```
 
-  Then neutralise what the copy could do on startup, in its settings and database. A copy of
-  production keeps absolute paths that point at the production checkout and its repositories, so
-  removing remote credentials is not enough: the copy must not run settle scripts, worktree cleanup,
-  auto-settlement, checkpoint captures, auto-pull, provider turns, scheduled tasks or workflows. In
-  `$REH/userdata/settings.json` this turns off workflows and every provider instance, lists `codex`
-  and `claudeAgent` explicitly with `enabled: false` (unconfigured defaults would otherwise be
-  enabled), sets `defaultAutoPull: false` and clears `projectAutoPullOverrides`, and in every project
-  override deletes `providerInstances` (an override could re-enable a disabled provider), sets
-  `defaultAutoPull: false`, sets `worktreeCleanup` to `{ "mode": "off" }`, sets
-  `sidebarAutoSettleOnMerge: false` and `sidebarAutoSettleAfterDays: null`, and empties the project
-  scripts (`defaultProjectScripts: []`); at the top level it also sets `worktreeCleanup` to
-  `{ "mode": "off" }`, clears the `storageCleanup` worktree retention rules, sets
-  `sidebarAutoSettleOnMerge: false` and `sidebarAutoSettleAfterDays: null`, and empties the project
-  scripts (`defaultProjectScripts: []`, `projectSettingsFolded: true`). In the copy's database it
-  disables scheduled tasks, removes the GitHub recipe permissions, retires GitHub versions in
-  `queued`, `running` or `publishing`, clears `scheduled_task_webhook_pending` and
-  `pending_settle_scripts` (a settle script queued before the stop would otherwise run in a production
-  worktree), deletes `checkpoint.capture` effects from `orchestration_v2_effect_outbox` (they would
-  write git refs in a production worktree), clears every project's `auto_pull`, and empties each
-  project's stored `scripts_json`:
+  Do not edit the copied settings or database to neutralise it. With `--rehearsal`, provider probes and
+  overrides, workflows, bots, scheduled tasks, GitHub recipes, webhook and hook routes, relay-held hooks,
+  settlement sweeps and settle scripts, checkpoint capture and rollback, storage cleanup, auto-pull,
+  periodic git fetch, analytics and telemetry identity are all suppressed even when copied rows or
+  settings enable them. Pending provider, checkpoint, settle-script, scheduled-webhook, recipe and bot
+  rows stay untouched. Hook deliveries answer `403` with `rehearsal_mode`. The only writes that proceed
+  are inside the copy's home, including SQLite opens there; ATTACH/DETACH and extension loading fail.
 
-  ```sh
-  REH="$REH" node - <<'JS'
-  const fs = require("node:fs");
-  const { DatabaseSync } = require("node:sqlite");
-  const db = new DatabaseSync(`${process.env.REH}/userdata/statev2.sqlite`);
-  const projectIds = db.prepare("SELECT project_id FROM projection_projects").all();
-  db.exec(`
-    UPDATE scheduled_tasks SET enabled = 0, next_run_at = NULL;
-    UPDATE scheduled_tasks
-      SET github_json = json_set(
-        github_json,
-        '$.permissions.readPullRequest', json('false'),
-        '$.permissions.publishReview', json('false'),
-        '$.permissions.createIssue', json('false')
-      )
-      WHERE github_json IS NOT NULL;
-    UPDATE scheduled_task_github_versions
-      SET state = 'failed', error = 'rehearsal copy: not published'
-      WHERE state IN ('queued', 'running', 'publishing');
-    DELETE FROM scheduled_task_webhook_pending;
-    DELETE FROM pending_settle_scripts;
-    DELETE FROM orchestration_v2_effect_outbox WHERE effect_type = 'checkpoint.capture';
-    UPDATE projection_projects SET auto_pull = 0, scripts_json = '[]';
-  `);
-  db.close();
-  const settingsPath = `${process.env.REH}/userdata/settings.json`;
-  const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
-  settings.workflowsEnabled = false;
-  settings.providerInstances ??= {};
-  for (const instance of Object.values(settings.providerInstances)) {
-    instance.enabled = false;
-  }
-  for (const id of ["codex", "claudeAgent"]) {
-    settings.providerInstances[id] ??= { driver: id, enabled: false };
-  }
-  settings.defaultAutoPull = false;
-  settings.projectAutoPullOverrides = {};
-  settings.worktreeCleanup = { mode: "off" };
-  settings.storageCleanup = {
-    worktreeKeepWhen: "uncommitted-changes",
-    worktreeAfterDays: null,
-    worktreeSettledAfterDays: null,
-    worktreeOnMerge: false,
-    worktreeOnDelete: false,
-    worktreeUnchanged: false,
-    browserArtifactsAfterDays: null,
-    logsAfterDays: null,
-  };
-  settings.sidebarAutoSettleOnMerge = false;
-  settings.sidebarAutoSettleAfterDays = null;
-  settings.projectSettingsFolded = true;
-  settings.defaultProjectScripts = [];
-  settings.projectScriptOverrides = {};
-  settings.projectSettingsOverrides ??= {};
-  const projects = new Set([
-    ...projectIds.map((row) => row.project_id),
-    ...Object.keys(settings.projectSettingsOverrides),
-  ]);
-  for (const projectId of projects) {
-    const entry = (settings.projectSettingsOverrides[projectId] ??= {});
-    delete entry.providerInstances;
-    entry.defaultAutoPull = false;
-    entry.worktreeCleanup = { mode: "off" };
-    entry.sidebarAutoSettleOnMerge = false;
-    entry.sidebarAutoSettleAfterDays = null;
-    entry.defaultProjectScripts = [];
-  }
-  fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
-  JS
-  ```
-
-  With this step a recipe that had `createIssue: true` on a `queued` version, or a delivery row left
-  `dispatching` or `failed` in `scheduled_task_webhook_pending`, stays `failed` with `rehearsal copy:
-  not published`: no run starts and nothing is sent to GitHub. A settle script queued before the stop
-  does not run in production, worktree cleanup has no retention rule to apply, auto-settlement cannot
-  settle or clean up production threads, pending checkpoint captures do not touch production git refs,
-  projects do not auto-pull, project overrides cannot re-enable a provider, and the unconfigured
-  `codex` and `claudeAgent` defaults are listed as disabled, so in this version no workflow or
-  provider turn starts. This is a best-effort neutralisation of the startup paths this runbook knows
-  in the copy's data and settings, not a sandbox: a future startup worker or an unlisted provider
-  default could still act on production. r4code#65 tracks the robust fix, a server-side rehearsal mode
-  that disables the effect workers at startup. Stopping the server and retrying is safe, because the
-  settings and SQL above can be run again before the next start.
-
-  Start the copy with a minimal explicit environment: `env -i` with only `PATH`, the scratch `HOME`
-  and `GH_CONFIG_DIR`, and `R4CODE_HOME`, so no GitHub token, provider key (`ANTHROPIC_API_KEY`,
-  `OPENAI_API_KEY`, and the rest) or other operator variable is inherited. `env -u` alone is not
-  enough, because `gh` keeps its login in the user's home and the GitHub credential lookup falls back
-  to it. The first line stops the block if `REH` is not set in this shell, so `--base-dir` can never
-  fall back to an empty default home:
+  Start the copy with a minimal explicit environment (`env -i` with only `PATH`, the scratch `HOME` and
+  `GH_CONFIG_DIR`, and `R4CODE_HOME`) so no secrets or operator variables are inherited. The first line
+  stops the block if `REH` is not set, so `--base-dir` can never fall back to an empty default home:
 
   ```sh
   : "${REH:?set REH to the rehearsal copy directory}"
   REH_HOME=$(mktemp -d /var/tmp/r4code-rehearsal-home.XXXXXX)
   env -i PATH="$PATH" HOME="$REH_HOME" GH_CONFIG_DIR="$REH_HOME/.config/gh" \
-    R4CODE_HOME="$REH" r4code serve --base-dir "$REH" --port 4999 --no-browser
+    R4CODE_HOME="$REH" r4code serve --rehearsal --base-dir "$REH" --port 4999 --no-browser
   ```
 
   Check the copy with read-only client commands (`r4code board read`, `r4code thread show`, and `r4code
-  workflow list` for run history) or the web client, then stop it. While it runs, the copy's log and
-  database must show no `publishing` version left behind and no attempt to reach GitHub. Do not open
-  thread worktrees or post to the board from the copy: the projects' working directories are the
-  production paths. Never start a second server on the live home: the ownership lock refuses it.
+  workflow list` for run history), the web client, or MCP `t3_environment_read`, which reports
+  `rehearsal: true` only in this mode. While it runs, the copy's log and database must show no
+  `publishing` version left behind, no provider process spawned, no settle marker in a production
+  worktree and no attempt to reach GitHub. Do not open thread worktrees or post to the board from the
+  copy: the projects' working directories are the production paths. Never start a second server on the
+  live home: the ownership lock refuses it.
 
 - **Tell paired clients apart from old data.** A client built before the migration keeps working only while
   the protocol it speaks is the one the new server serves. See [rollback](#roll-back-to-the-last-compatible-release).
@@ -217,13 +123,14 @@ Use the home the server actually runs with (`$R4CODE_HOME`, the `--base-dir` giv
    device and session before pairing clients again.
 5. Start the server with the version that matches the backup's schema, or a newer one that migrates it.
 6. Verify that the definitions load, not only that history reads. `r4code workflow list` only lists runs;
-   to prove a definition is registered, start it on a copy of the restored home that has external
-   effects off as in [rehearsal](#upgrade-and-migration). That copy starts with `workflowsEnabled:
-   false`, which refuses `workflow start`, so set `"workflowsEnabled": true` in the copy's
-   `userdata/settings.json` for this check while providers stay disabled and no credentials or network
-   are available. Then `r4code workflow start <name> --input '<json>' --key restore-check-1 --json` must
-   create a run; cancel it (`r4code workflow cancel <run-id>`) and stop that copy's server when done. Do
-   not run a definition on the live restored deployment unless you know its first steps only ask. After
+   to prove a definition is registered, start it on a separate disposable copy of the restored home
+   that is not started with `--rehearsal` (rehearsal mode refuses workflow execution). In that copy set
+   `"workflowsEnabled": true`, disable every provider instance and project provider override, set
+   `defaultAutoPull: false`, disable worktree cleanup and auto-settlement, and start it with an empty
+   scratch `HOME` and no credentials or network. Then
+   `r4code workflow start <name> --input '<json>' --key restore-check-1 --json` must create a run;
+   cancel it (`r4code workflow cancel <run-id>`) and stop that copy's server when done. Do not run a
+   definition on the live restored deployment unless you know its first steps only ask. After
    restoring only `userdata`, that command exits 1 with `No workflow named <name> is registered`. Then
    run `r4code doctor`, sign in from one paired client, and check that projects, board posts, open
    decisions and bot runs are the ones the backup held.
@@ -320,8 +227,8 @@ For each release that changes the server, in this order:
 1. Start trunk from a fresh home (empty board) with a project and keep its server running on a local
    port (`node apps/server/dist/bin.mjs serve --base-dir <trunk-home> --port <trunk-port> --no-browser`).
 2. Take a backup of the deployment home's `userdata`, `workflows/` (or the `T3CODE_WORKFLOWS` directory)
-   and `worktrees/` when there is unpublished work, and rehearse the upgrade on a copy with external
-   effects off as described under [Upgrade and migration](#upgrade-and-migration).
+   and `worktrees/` when there is unpublished work, and rehearse the upgrade on a copy with
+   `serve --rehearsal` as described under [Upgrade and migration](#upgrade-and-migration).
 3. Start the release the same way from its own fresh home on another local port and compare both live
    servers:
    `node scripts/release-load.ts --origin <release-origin> --home <release-home> --project <release-id> --baseline-origin <trunk-origin> --baseline-home <trunk-home> --baseline-project <trunk-id> --report load-compare.json`.

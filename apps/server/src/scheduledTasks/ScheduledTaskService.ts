@@ -38,6 +38,7 @@ import * as Mac from "effect/crypto/Mac";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as RehearsalPolicy from "../rehearsal/RehearsalPolicy.ts";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Exit from "effect/Exit";
@@ -517,6 +518,7 @@ const decodeRow = Effect.fnUntraced(
 export const listDueTasks = Effect.fn("ScheduledTaskService.listDueTasks")(function* (
   now: DateTime.DateTime,
 ) {
+  if (yield* RehearsalPolicy.isRehearsalActive) return [];
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql<ScheduledTaskRow>`
     SELECT * FROM scheduled_tasks
@@ -1101,6 +1103,7 @@ export const layer = Layer.effect(
       threadId: ThreadId,
       messageId: MessageId,
     ) {
+      if (yield* RehearsalPolicy.isRehearsalActive) return;
       const finished = sql`
         UPDATE scheduled_tasks
         SET pending_outcome_thread_id = NULL, pending_outcome_message_id = NULL
@@ -1683,6 +1686,7 @@ export const layer = Layer.effect(
 
     const runDueTasks = Effect.fn("ScheduledTaskService.runDueTasks", { attributes: routineSpan })(
       function* () {
+        if (yield* RehearsalPolicy.isRehearsalActive) return;
         const now = yield* localNow;
         const nowMs = DateTime.toEpochMillis(now);
         if (yield* dueTasks.isIdle(nowMs)) return;
@@ -1740,6 +1744,7 @@ export const layer = Layer.effect(
 
     // Recover crash-left running rows that the due-task filter would otherwise skip forever.
     yield* Effect.gen(function* () {
+      if (yield* RehearsalPolicy.isRehearsalActive) return;
       const rows = yield* selectAllRows();
       const stuck = rows.filter((row) => row.last_run_status === "running");
       if (stuck.length === 0) return;
@@ -1835,35 +1840,40 @@ export const layer = Layer.effect(
     yield* githubRecipes.start;
 
     // Resume outcome watches for turns a restart left unfinished.
-    yield* sql<{
-      task_id: ScheduledTaskId;
-      last_run_at: string;
-      pending_outcome_thread_id: ThreadId;
-      pending_outcome_message_id: MessageId;
-    }>`
+    yield* Effect.gen(function* () {
+      if (yield* RehearsalPolicy.isRehearsalActive) return;
+      yield* sql<{
+        task_id: ScheduledTaskId;
+        last_run_at: string;
+        pending_outcome_thread_id: ThreadId;
+        pending_outcome_message_id: MessageId;
+      }>`
       SELECT task_id, last_run_at, pending_outcome_thread_id, pending_outcome_message_id
       FROM scheduled_tasks
       WHERE pending_outcome_message_id IS NOT NULL AND last_run_at IS NOT NULL
     `.pipe(
-      Effect.flatMap((rows) =>
-        Effect.forEach(
-          rows,
-          (row) =>
-            watchRunOutcome(
-              row.task_id,
-              row.last_run_at,
-              row.pending_outcome_thread_id,
-              row.pending_outcome_message_id,
-            ),
-          { discard: true },
+        Effect.flatMap((rows) =>
+          Effect.forEach(
+            rows,
+            (row) =>
+              watchRunOutcome(
+                row.task_id,
+                row.last_run_at,
+                row.pending_outcome_thread_id,
+                row.pending_outcome_message_id,
+              ),
+            { discard: true },
+          ),
         ),
-      ),
-      Effect.catch((cause) =>
-        Effect.logWarning("Could not resume scheduled run outcome watches", { cause }),
-      ),
-    );
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not resume scheduled run outcome watches", { cause }),
+        ),
+      );
+    });
 
-    yield* scheduler.register("scheduled-tasks", runDueTasks());
+    if (!(yield* RehearsalPolicy.isRehearsalActive)) {
+      yield* scheduler.register("scheduled-tasks", runDueTasks());
+    }
 
     const list: ScheduledTaskService["Service"]["list"] = () =>
       listRows().pipe(
@@ -2277,6 +2287,11 @@ export const layer = Layer.effect(
     const runNow: ScheduledTaskService["Service"]["runNow"] = Effect.fn(
       "ScheduledTaskService.runNow",
     )(function* (input: ScheduledTaskRunNowInput) {
+      if (yield* RehearsalPolicy.isRehearsalActive) {
+        return yield* taskError("Rehearsal mode disables scheduled task runs.", {
+          taskId: input.id,
+        });
+      }
       const task = yield* loadTask(input.id);
       if (task.schedule.type === "webhook") {
         return yield* taskError("Webhook tasks run when their URL receives a request.", {
@@ -2707,6 +2722,9 @@ export const layer = Layer.effect(
 
     // triggerWebhook owns the operation span and its task-id annotation.
     const triggerWebhookUnobserved = Effect.fnUntraced(function* (request: WebhookTriggerRequest) {
+      if (yield* RehearsalPolicy.isRehearsalActive) {
+        return { _tag: "blocked_by_policy" as const };
+      }
       // Refused before any lookup or log, so a blocked hook neither runs nor records a delivery.
       if (webhookPolicyBlock !== undefined) {
         return yield* observeDelivery(request, "blocked_by_policy", undefined, undefined).pipe(
@@ -3135,6 +3153,7 @@ export const layer = Layer.effect(
     const dispatchPending = Effect.fn("ScheduledTaskService.dispatchPendingWebhooks", {
       attributes: routineSpan,
     })(function* () {
+      if (yield* RehearsalPolicy.isRehearsalActive) return;
       const now = DateTime.toEpochMillis(yield* localNow);
       if (yield* pendingWebhooks.isIdle(now)) return;
       const readVersion = yield* pendingWebhooks.version;
@@ -3254,7 +3273,9 @@ export const layer = Layer.effect(
         { discard: true },
       );
     });
-    yield* scheduler.register("webhook-coalescing", dispatchPending());
+    if (!(yield* RehearsalPolicy.isRehearsalActive)) {
+      yield* scheduler.register("webhook-coalescing", dispatchPending());
+    }
 
     return ScheduledTaskService.of({
       list,

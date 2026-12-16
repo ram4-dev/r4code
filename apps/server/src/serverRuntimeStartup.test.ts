@@ -93,6 +93,7 @@ it.effect.each([
         devAllowedOrigins: [],
         desktopBootstrapToken: undefined,
         logWebSocketEvents: false,
+        rehearsal: false,
         tailscaleServeEnabled: false,
         tailscaleServePort: 443,
         mode: "web",

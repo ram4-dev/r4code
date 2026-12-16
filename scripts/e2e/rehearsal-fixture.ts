@@ -1,7 +1,7 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off -- Fixture timestamps are SQLite wall-clock fields.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import * as NodeSqlite from "node:sqlite";
 
 export interface RehearsalFixtureInput {
   readonly home: string;
@@ -25,7 +25,7 @@ const databasePath = (home: string) => NodePath.join(home, "userdata", "statev2.
 const nowIso = () => new Date().toISOString();
 
 export function seedRehearsalFixture(input: RehearsalFixtureInput): void {
-  const db = new DatabaseSync(databasePath(input.home));
+  const db = new NodeSqlite.DatabaseSync(databasePath(input.home));
   try {
     const project = db
       .prepare("SELECT project_id FROM projection_projects WHERE workspace_root = ? LIMIT 1")
@@ -64,7 +64,8 @@ export function seedRehearsalFixture(input: RehearsalFixtureInput): void {
         ? (settings.providerInstances as Record<string, unknown>)
         : {};
     providerInstances.claudeAgent = {
-      ...(typeof providerInstances.claudeAgent === "object" && providerInstances.claudeAgent !== null
+      ...(typeof providerInstances.claudeAgent === "object" &&
+      providerInstances.claudeAgent !== null
         ? (providerInstances.claudeAgent as Record<string, unknown>)
         : {}),
       driver: "claudeAgent",
@@ -214,15 +215,7 @@ export function seedRehearsalFixture(input: RehearsalFixtureInput): void {
         requested_by_member_id, hop, prompt, notes_version, created_by, status, detail,
         queued_at, started_at, ended_at
       ) VALUES (?, ?, ?, NULL, NULL, ?, ?, NULL, 0, ?, 0, 'user', 'queued', NULL, ?, NULL, NULL)`,
-    ).run(
-      "run:rehearsal-bot",
-      botId,
-      projectId,
-      "owner",
-      "Owner",
-      "Run a rehearsal turn",
-      at,
-    );
+    ).run("run:rehearsal-bot", botId, projectId, "owner", "Owner", "Run a rehearsal turn", at);
 
     const taskId = "task:rehearsal";
     const taskJson = {
@@ -318,7 +311,7 @@ export function seedRehearsalFixture(input: RehearsalFixtureInput): void {
 }
 
 export function readRehearsalFixture(home: string): RehearsalFixtureState {
-  const db = new DatabaseSync(databasePath(home), { readOnly: true });
+  const db = new NodeSqlite.DatabaseSync(databasePath(home), { readOnly: true });
   try {
     const project = db
       .prepare("SELECT project_id FROM projection_projects ORDER BY created_at LIMIT 1")
@@ -333,9 +326,9 @@ export function readRehearsalFixture(home: string): RehearsalFixtureState {
         "SELECT state FROM scheduled_task_webhook_pending WHERE delivery_id = 'delivery:rehearsal'",
       )
       .get() as { readonly state?: string } | undefined;
-    const settle = db
-      .prepare("SELECT COUNT(*) AS count FROM pending_settle_scripts")
-      .get() as { readonly count?: number } | undefined;
+    const settle = db.prepare("SELECT COUNT(*) AS count FROM pending_settle_scripts").get() as
+      | { readonly count?: number }
+      | undefined;
     const botRun = db
       .prepare("SELECT status FROM project_bot_runs WHERE run_id = 'run:rehearsal-bot'")
       .get() as { readonly status?: string } | undefined;

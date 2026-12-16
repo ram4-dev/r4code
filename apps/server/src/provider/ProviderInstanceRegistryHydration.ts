@@ -31,6 +31,7 @@ import * as ProviderHostLive from "./ProviderHostLive.ts";
 import type * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import type * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
+import * as RehearsalPolicy from "../rehearsal/RehearsalPolicy.ts";
 import type * as PortScanner from "../preview/PortScanner.ts";
 
 type ProviderInstanceRegistryHydrationEnv =
@@ -94,6 +95,7 @@ const DEV_REPLAY_INSTANCE_ID = ProviderInstanceId.make("devReplay");
  */
 const seedDevReplayInstance = Effect.fn("ProviderInstanceRegistryHydration.seedDevReplayInstance")(
   function* () {
+    if (yield* RehearsalPolicy.isRehearsalActive) return;
     const config = yield* ServerConfig.ServerConfig;
     if (config.devUrl === undefined) return;
     const path = yield* Path.Path;
@@ -141,6 +143,7 @@ export const layerSettingsWatcher = (
 ) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
+      if (yield* RehearsalPolicy.isRehearsalActive) return;
       const mutator = yield* ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator;
       const serverSettings = yield* Settings.ServerSettingsService;
       let secretProviders = initialSettings && vaultConfigs(initialSettings);
@@ -187,8 +190,9 @@ export const layer: Layer.Layer<
     const initialSettings: ServerSettings | undefined = yield* serverSettings.getSettings.pipe(
       Effect.orElseSucceed(() => undefined),
     );
-    const initialConfigMap =
-      initialSettings === undefined
+    const initialConfigMap = (yield* RehearsalPolicy.isRehearsalActive)
+      ? ({} as ProviderInstanceConfigMap)
+      : initialSettings === undefined
         ? ({} as ProviderInstanceConfigMap)
         : deriveProviderInstanceConfigMap(initialSettings);
 

@@ -12,6 +12,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { hasPendingMigrations, runMigrations } from "./Migrations.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
 import * as ServerConfig from "../config.ts";
+import * as RehearsalPolicy from "../rehearsal/RehearsalPolicy.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 
 const WAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
@@ -105,15 +106,16 @@ const makeLayerFromPath = <E, R>(makeSetup: (dbPath: string) => Layer.Layer<neve
   Effect.fn("makeSqlitePersistenceLive")(function* (dbPath: string) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const rehearsalPolicy = yield* RehearsalPolicy.activePolicy;
     yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true });
 
     return Layer.provideMerge(
       makeSetup(dbPath),
       NodeSqliteClient.layer({
         filename: dbPath,
-        readerWorker: true,
+        readerWorker: rehearsalPolicy === undefined,
         // A slow disk then delays writes instead of freezing every client.
-        writerWorker: true,
+        writerWorker: rehearsalPolicy === undefined,
         spanAttributes: {
           "db.name": path.basename(dbPath),
           "service.name": "t3code-server",

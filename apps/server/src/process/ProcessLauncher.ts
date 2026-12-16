@@ -7,6 +7,7 @@ import * as Option from "effect/Option";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
+import * as RehearsalPolicy from "../rehearsal/RehearsalPolicy.ts";
 import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
 
 /**
@@ -69,6 +70,18 @@ const make = Effect.fn("ProcessLauncher.make")(function* (responseTimeout?: Dura
  * The server's one spawner: memoized, so every build site shares a single launcher. The provided
  * spawner stays the fallback when the launcher cannot start.
  */
-export const layerServer = Layer.effectContext(make()).pipe(
-  Layer.provide(NonBlockingSpawner.layer),
+export const layerServer = Layer.unwrap(
+  Effect.gen(function* () {
+    if (yield* RehearsalPolicy.isRehearsalActive) {
+      return Layer.effectContext(
+        Effect.gen(function* () {
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+          return Context.make(ChildProcessSpawner.ChildProcessSpawner, spawner).pipe(
+            Context.add(ProcessLauncher, { currentPid: Effect.undefined }),
+          );
+        }),
+      );
+    }
+    return Layer.effectContext(make()).pipe(Layer.provide(NonBlockingSpawner.layer));
+  }),
 );

@@ -1,10 +1,12 @@
 // @effect-diagnostics nodeBuiltinImport:off - a build step script, not app code.
-// Builds apps/mobile's browser preview viewer (preview-stream.browser.ts) and device stream viewer
-// (device-stream.browser.ts) into IIFEs their WebViews run, like apps/mobile's metro config does,
-// and writes them as string modules. The outputs are git-ignored; `start`, `bundle:check` and
-// `prepare:native` run this first, so run it by hand before an Xcode build of a fresh checkout:
+// Builds packages/client-runtime's browser preview viewer (previewStream.browser.ts) and device
+// stream viewer (deviceStream.browser.ts) into IIFEs their WebViews run, like apps/mobile's metro
+// config does, and writes them as string modules. The outputs are git-ignored; `start`,
+// `bundle:check` and `prepare:native` run this first, so run it by hand before an Xcode build of a
+// fresh checkout:
 //   vp run preview-stream
 import * as NodeFSP from "node:fs/promises";
+import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { build } from "vite-plus";
@@ -12,15 +14,16 @@ import { build } from "vite-plus";
 const nitroRoot = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 const nitroImporter = NodePath.join(nitroRoot, "package.json");
 const nitroTsconfig = NodePath.join(nitroRoot, "tsconfig.json");
+const requireFromNitro = NodeModule.createRequire(nitroImporter);
 
 const targets = [
   {
-    entry: NodePath.resolve(nitroRoot, "../mobile/src/features/browser/preview-stream.browser.ts"),
+    entry: requireFromNitro.resolve("@t3tools/client-runtime/preview/stream-browser"),
     name: "T3PreviewStream",
     destination: NodePath.join(nitroRoot, "src/features/browser/previewStream.generated.ts"),
   },
   {
-    entry: NodePath.resolve(nitroRoot, "../mobile/src/features/devices/device-stream.browser.ts"),
+    entry: requireFromNitro.resolve("@t3tools/client-runtime/device/stream-browser"),
     name: "T3DeviceStream",
     destination: NodePath.join(nitroRoot, "src/features/devices/deviceStream.generated.ts"),
   },

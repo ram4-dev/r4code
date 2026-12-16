@@ -15,12 +15,9 @@ on:
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
-      - apps/mobile/gt.config.json
-      - apps/mobile/src/i18n/translations/**
-      - apps/mobile/assets/**
+      - apps/mobile/assets/link-icons/**
+      - apps/mobile/assets/file-icons/**
       - apps/mobile/deps/**
-      - apps/mobile/src/features/browser/preview-stream.browser.ts
-      - apps/mobile/src/features/devices/device-stream.browser.ts
       - apps/mobile/modules/t3-highlights/**
       - apps/mobile/modules/t3-terminal/**
       - apps/mobile/modules/t3-preview-tunnel/ios/T3SocksListener.swift

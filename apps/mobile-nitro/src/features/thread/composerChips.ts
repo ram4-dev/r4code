@@ -31,7 +31,7 @@ import type { Theme } from "../../ui/theme.ts";
 
 /**
  * apps/mobile's composer chip presentations (lib/composerChipPresentation.ts), the sRGB form of
- * web's OKLCH set. `icon` names its chip glyph (apps/mobile/assets/context-chip-icons), or null
+ * web's OKLCH set. `icon` names its chip glyph (packages/client-runtime/assets/context-chip-icons), or null
  * for the file's own icon; `symbol` is the SF Symbol drawn where the asset is not bundled (dev).
  */
 interface Look {

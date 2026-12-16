@@ -98,7 +98,7 @@ for (const [driver, icon] of [...icons].toSorted(([a], [b]) => a.localeCompare(b
 }
 // Antigravity ships a bitmap mark rather than path data.
 NodeFS.copyFileSync(
-  NodePath.join(import.meta.dirname, "../../mobile/assets/antigravity.png"),
+  NodePath.join(import.meta.dirname, "../../../packages/client-runtime/assets/antigravity.png"),
   NodePath.join(directory, "antigravity.png"),
 );
 imports.push('import antigravity from "./antigravity.png";');

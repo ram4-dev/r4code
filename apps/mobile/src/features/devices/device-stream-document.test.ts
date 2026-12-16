@@ -1,7 +1,7 @@
 import * as NodeVM from "node:vm";
 import { describe, expect, it } from "vite-plus/test";
 
-import { deviceStreamDocument } from "./device-stream-document";
+import { deviceStreamDocument } from "@t3tools/client-runtime/device/stream-document";
 
 describe("native device stream document", () => {
   it("keeps ticket and device values from terminating the embedded script", () => {

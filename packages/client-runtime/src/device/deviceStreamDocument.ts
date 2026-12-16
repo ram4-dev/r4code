@@ -1,7 +1,7 @@
-import type { DeviceHubAccess } from "@t3tools/client-runtime/device/hub-access";
-import { isMarked } from "@t3tools/client-runtime/errors";
 import type { DevicePlatform } from "@t3tools/contracts";
-import type { PlatformOSType } from "react-native";
+
+import { isMarked } from "../errors/index.ts";
+import type { DeviceHubAccess } from "./hubAccess.ts";
 
 export interface DeviceStreamConfiguration {
   readonly access: DeviceHubAccess;
@@ -17,7 +17,7 @@ export interface DeviceStreamConfiguration {
     readonly buttonForeground: string;
     readonly buttonBorder: string;
   };
-  /** Translated in React Native: the WebView cannot load the catalogs. */
+  /** Translated by the host app: the WebView cannot load the catalogs. */
   readonly labels: {
     readonly screen: string;
     readonly reconnectingControls: string;
@@ -25,7 +25,7 @@ export interface DeviceStreamConfiguration {
 }
 
 export function deviceStreamBaseUrl(
-  viewerPlatform: PlatformOSType,
+  viewerPlatform: string,
   devicePlatform: DevicePlatform,
   httpBase: string,
 ) {

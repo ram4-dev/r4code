@@ -11,7 +11,7 @@
   ],
   "files": {
     "gt": {
-      "output": "src/i18n/translations/[locale].json"
+      "output": "../../packages/client-runtime/src/i18n/translations/[locale].json"
     }
   }
 }

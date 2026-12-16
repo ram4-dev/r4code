@@ -7,7 +7,12 @@ import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
-import { REHEARSAL_PRELOAD_PATH, rehearsalSandboxNodeArgs } from "./RehearsalSandbox.ts";
+import {
+  REHEARSAL_PRELOAD_PATH,
+  rehearsalChildEnv,
+  rehearsalRuntimeSupportError,
+  rehearsalSandboxNodeArgs,
+} from "./RehearsalSandbox.ts";
 
 const RESULT_MARKER = "__REHEARSAL_RAW_PROBE__";
 
@@ -29,8 +34,10 @@ async function allocatePort(): Promise<number> {
 const PROBE_SOURCE = `
 import * as NodeChildProcess from "node:child_process";
 import * as NodeDgram from "node:dgram";
+import * as NodeDns from "node:dns";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
+import * as NodeHttp2 from "node:http2";
 import * as NodeNet from "node:net";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeTls from "node:tls";
@@ -144,6 +151,37 @@ await record("net.connect.unix", () => new Promise((resolve, reject) => {
     resolve();
   });
   socket.once("error", reject);
+}));
+await record("net.socket.connect.loopback", () => new Promise((resolve, reject) => {
+  const socket = new NodeNet.Socket();
+  socket.once("connect", () => {
+    socket.destroy();
+    resolve();
+  });
+  socket.once("error", reject);
+  socket.connect(httpPort, "127.0.0.1");
+}));
+await record("dns.lookup", () => new Promise((resolve, reject) => {
+  try {
+    NodeDns.lookup("localhost", (error) => {
+      if (error) reject(error);
+      else resolve();
+    });
+  } catch (error) {
+    reject(error);
+  }
+}));
+await record("http2.connect.loopback", () => new Promise((resolve, reject) => {
+  try {
+    const session = NodeHttp2.connect("http://127.0.0.1:" + httpPort + "/");
+    session.once("error", reject);
+    session.once("connect", () => {
+      session.close();
+      resolve();
+    });
+  } catch (error) {
+    reject(error);
+  }
 }));
 await record("http.request.loopback", () => new Promise((resolve, reject) => {
   const request = NodeHttp.request(
@@ -277,6 +315,9 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
         "fetch.loopback",
         "net.connect.loopback",
         "net.connect.unix",
+        "net.socket.connect.loopback",
+        "dns.lookup",
+        "http2.connect.loopback",
         "http.request.loopback",
         "tls.connect.loopback",
         "dgram.createSocket",
@@ -332,3 +373,33 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
     }
   }),
 );
+
+it("strips every NODE_* variable from the rehearsal child environment", () => {
+  const env = rehearsalChildEnv({
+    env: {
+      NODE_OPTIONS: "--allow-child-process --allow-fs-write=*",
+      NODE_PATH: "/tmp/modules",
+      NODE_V8_COVERAGE: "/tmp/coverage",
+      NODE_EXTRA_CA_CERTS: "/tmp/ca.pem",
+      NODE_NO_WARNINGS: "1",
+      PATH: "/usr/bin",
+      HOME: "/home/test",
+      LANG: "C.UTF-8",
+    },
+    homeDir: "/tmp/r4code-home",
+    host: "127.0.0.1",
+    port: 4444,
+  });
+  expect(Object.keys(env).filter((key) => key.startsWith("NODE_"))).toEqual([]);
+  expect(env.PATH).toBe("/usr/bin");
+  expect(env.HOME).toBe("/home/test");
+  expect(env.LANG).toBe("C.UTF-8");
+  expect(env.R4CODE_REHEARSAL_SANDBOX_CHILD).toBe("1");
+  expect(env.R4CODE_REHEARSAL_HOME).toBe("/tmp/r4code-home");
+});
+
+it("requires Node 25 or newer for rehearsal mode", () => {
+  expect(rehearsalRuntimeSupportError("24.23.0")).toMatch(/Node 25|permission|allow-net/i);
+  expect(rehearsalRuntimeSupportError("22.16.0")).toMatch(/Node 25|permission|allow-net/i);
+  expect(rehearsalRuntimeSupportError("26.13.1")).toBeUndefined();
+});

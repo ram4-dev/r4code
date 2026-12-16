@@ -7,6 +7,7 @@ import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { pathToFileURL } from "node:url";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { RpcClient, RpcSerialization } from "effect/rpc";
@@ -18,6 +19,7 @@ import { cliEnv, runServerCli } from "./server-api.ts";
 import { REPO_ROOT, SERVER_BIN } from "./state.ts";
 
 const LOG_LIMIT = 40_000;
+const REHEARSAL_PRELOAD = NodePath.join(REPO_ROOT, "apps/server/dist/rehearsal-preload.mjs");
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -324,6 +326,7 @@ workflow(
     });
 
     const env = cliEnv(home);
+    env.NODE_OPTIONS = "--allow-child-process --allow-fs-write=*";
     child = NodeChildProcess.spawn(
       process.execPath,
       [
@@ -421,5 +424,94 @@ workflow(
       }
     }
     NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+
+
+test("rehearsal entry refuses launches without a verified sandbox", async () => {
+  expect(NodeFS.existsSync(REHEARSAL_PRELOAD)).toBe(true);
+  const preloadUrl = pathToFileURL(REHEARSAL_PRELOAD).href;
+  const cases = [
+    { name: "no permission flags or preload", nodeArgs: [] as ReadonlyArray<string>, extraEnv: {} },
+    {
+      name: "hostile NODE_OPTIONS widening grants",
+      nodeArgs: [] as ReadonlyArray<string>,
+      extraEnv: { NODE_OPTIONS: "--allow-child-process --allow-fs-write=*" },
+    },
+    { name: "missing preload", nodeArgs: [] as ReadonlyArray<string>, extraEnv: {} },
+    { name: "missing net grant", nodeArgs: [] as ReadonlyArray<string>, extraEnv: {} },
+  ];
+
+  for (const [index, testCase] of cases.entries()) {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "r4code-rehearsal-deny-"));
+    const home = NodePath.join(root, "home");
+    const outside = NodePath.join(root, "outside");
+    NodeFS.mkdirSync(home, { recursive: true });
+    NodeFS.mkdirSync(outside, { recursive: true });
+    const canonicalHome = NodeFS.realpathSync(home);
+    const port = await allocatePort();
+    const origin = `http://127.0.0.1:${port}`;
+    const baseFlags = [
+      "--permission",
+      "--allow-fs-read=*",
+      `--allow-fs-write=${canonicalHome}`,
+    ];
+    let nodeArgs: ReadonlyArray<string>;
+    if (index === 0) {
+      nodeArgs = [];
+    } else if (index === 1) {
+      nodeArgs = [
+        "--permission",
+        "--allow-fs-read=*",
+        `--allow-fs-write=${canonicalHome}`,
+        "--allow-net",
+        "--import",
+        preloadUrl,
+      ];
+    } else if (index === 2) {
+      nodeArgs = [...baseFlags, "--allow-net"];
+    } else {
+      nodeArgs = [...baseFlags, "--import", preloadUrl];
+    }
+    try {
+      const child = NodeChildProcess.spawnSync(
+        process.execPath,
+        [
+          ...nodeArgs,
+          SERVER_BIN,
+          "serve",
+          "--base-dir",
+          home,
+          "--host",
+          "127.0.0.1",
+          "--port",
+          String(port),
+          "--rehearsal",
+        ],
+        {
+          cwd: REPO_ROOT,
+          env: {
+            ...cliEnv(home),
+            R4CODE_REHEARSAL_SANDBOX_CHILD: "1",
+            ...testCase.extraEnv,
+          },
+          encoding: "utf8",
+          timeout: 15_000,
+        },
+      );
+      expect(child.status, `${testCase.name}: ${child.stdout}\n${child.stderr}`).not.toBe(0);
+      expect(
+        `${child.stdout}\n${child.stderr}`,
+        testCase.name,
+      ).toMatch(/rehearsal|permission|sandbox|Node 25|preload|grant/i);
+      const listening = await fetch(origin, { signal: AbortSignal.timeout(1_000) }).then(
+        () => true,
+        () => false,
+      );
+      expect(listening, testCase.name).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(home, "userdata")), testCase.name).toBe(false);
+      expect(NodeFS.readdirSync(outside), testCase.name).toEqual([]);
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
   }
 });

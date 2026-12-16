@@ -260,7 +260,6 @@ export default workflow(
   );
 
   const settings = {
-    workflowsEnabled: true,
     defaultModelSelection: { instanceId: "devReplay", model: "showcase" },
     linkedEnvironmentsEnabled: true,
     workflowsEnabled: true,

@@ -124,8 +124,8 @@ export const rehearsalSelfCheckError = (
   if (supportError !== undefined) return supportError;
 
   const nodeVariables = Object.keys(env).filter((key) => key.startsWith("NODE_"));
-  if (nodeVariables.length > 0 || (env.NODE_OPTIONS !== undefined && env.NODE_OPTIONS !== "")) {
-    return `Rehearsal mode refuses NODE_* environment variables (${[...new Set([...nodeVariables, "NODE_OPTIONS"])].join(", ")}).`;
+  if (nodeVariables.length > 0) {
+    return `Rehearsal mode refuses NODE_* environment variables (${nodeVariables.sort().join(", ")}).`;
   }
 
   const homeDir = input.homeDir ?? env.R4CODE_REHEARSAL_HOME;

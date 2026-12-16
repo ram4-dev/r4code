@@ -485,6 +485,11 @@ test("rehearsal entry refuses launches without a verified sandbox", async () => 
       extraEnv: (): Record<string, string> => ({}),
     },
     {
+      name: "plain NODE_* variable on supervised flags",
+      nodeArgs: supervisedArgs,
+      extraEnv: (): Record<string, string> => ({ NODE_NO_WARNINGS: "1" }),
+    },
+    {
       name: "extra write grant via NODE_OPTIONS on supervised flags without supervisor",
       nodeArgs: supervisedArgs,
       extraEnv: (_canonicalHome: string, outside: string): Record<string, string> => ({

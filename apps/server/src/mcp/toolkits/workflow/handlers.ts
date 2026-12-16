@@ -96,9 +96,7 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
             }
             const workflow = yield* required(input.workflow, "workflow");
             const name = yield* required(input.name, "name");
-            const hook = yield* workflows
-              .rotateHook(workflow, name)
-              .pipe(Effect.mapError(refused));
+            const hook = yield* workflows.rotateHook(workflow, name).pipe(Effect.mapError(refused));
             return { hooks: [hook] };
           }
           if (input.action === "start") {

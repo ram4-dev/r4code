@@ -6,7 +6,6 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import { McpSchema, McpServer } from "effect/ai";
 
-import * as ProjectBotRegistry from "../../../bots/ProjectBotRegistry.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as Workflows from "../../../workflows/Workflows.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
@@ -39,9 +38,6 @@ const handlersWith = (
           ...scope,
         }),
         Layer.mock(Workflows.Workflows)(workflows),
-        Layer.mock(ProjectBotRegistry.ProjectBotRegistry)({
-          isBotThread: () => Effect.succeed(false),
-        }),
       ),
     ),
   );
@@ -283,11 +279,6 @@ it.effect(
               Layer.mock(Workflows.Workflows)({
                 signal: (_address, _value, options) =>
                   Effect.sync(() => (named.push(options.answeredBy), "delivered" as const)),
-              }),
-            ),
-            Layer.provide(
-              Layer.mock(ProjectBotRegistry.ProjectBotRegistry)({
-                isBotThread: () => Effect.succeed(false),
               }),
             ),
           ),

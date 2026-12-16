@@ -204,6 +204,10 @@ workflow(
 
   NodeFS.writeFileSync(NodePath.join(workspace, "README.md"), "# E2E Project\n");
   NodeFS.writeFileSync(NodePath.join(emptyWorkspace, "README.md"), "# E2E Empty Project\n");
+  NodeFS.writeFileSync(
+    NodePath.join(home, "workflows", "e2e-answer.ts"),
+    'const { workflow, ask } = T3;\n\nexport default workflow(\n  "e2e-answer",\n  { version: 1, payload: Schema.Struct({}), returns: Schema.String },\n  Effect.fn(function* () {\n    const answer = yield* ask("ship", {\n      title: "Ship E2E?",\n      choices: ["Ship", "Hold"],\n    });\n    return Option.isNone(answer) ? "nobody answered" : answer.value.choice;\n  }),\n);\n',
+  );
   const env = cliEnv(home);
   for (const directory of [workspace, emptyWorkspace]) {
     runGit(directory, env, [

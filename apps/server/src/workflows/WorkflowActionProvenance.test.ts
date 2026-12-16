@@ -52,19 +52,22 @@ const makeGrants = (
   return {
     service,
     layer: Layer.succeed(ProjectMemberGrants.ProjectMemberGrants, service),
-    remove: (memberId: string) => service.write(memberId, undefined),
+    remove: (memberId: string) => service.write(memberId, undefined).pipe(Effect.orDie),
   };
 };
 
 const makeStore = (
   wrap?: (
     inner: WorkflowStore.WorkflowStore["Service"],
+    sql: SqlClient.SqlClient,
   ) => Partial<WorkflowStore.WorkflowStore["Service"]>,
 ) =>
   Layer.effect(
     WorkflowStore.WorkflowStore,
-    Effect.map(WorkflowStore.make, (inner) => {
-      const wrapped = wrap?.(inner);
+    Effect.gen(function* () {
+      const inner = yield* WorkflowStore.make;
+      const sql = yield* SqlClient.SqlClient;
+      const wrapped = wrap?.(inner, sql);
       return WorkflowStore.WorkflowStore.of(
         wrapped === undefined ? inner : { ...inner, ...wrapped },
       );
@@ -89,19 +92,23 @@ const runWorkflows = <A, E>(
 ) =>
   Effect.gen(function* () {
     const database = SqlitePersistence.layerMemory;
-    const base = WorkflowEngine.layer(definitions, options.store ?? makeStore()).pipe(
+    const engine = WorkflowEngine.layer(definitions, options.store ?? makeStore()).pipe(
       Layer.provide(Layer.mock(WorkflowAgents)({})),
       Layer.provide(database),
       Layer.provide(NodeCrypto.layer),
-      ...(grants === undefined ? [] : [Layer.provide(grants.layer)]),
-      ...(options.logger === undefined
-        ? []
-        : [Layer.provideMerge(Logger.layer([options.logger], { mergeWithExisting: false }))]),
     );
-    const callerUse =
+    const withGrants = grants === undefined ? engine : engine.pipe(Layer.provide(grants.layer));
+    const base =
+      options.logger === undefined
+        ? withGrants
+        : withGrants.pipe(
+            Layer.provideMerge(Logger.layer([options.logger], { mergeWithExisting: false })),
+          );
+    const callerLayers =
       grants === undefined || options.callerGrants === false
-        ? use.pipe(Effect.provide(database))
-        : use.pipe(Effect.provide(database), Effect.provide(grants.layer));
+        ? database
+        : Layer.merge(database, grants.layer);
+    const callerUse = use.pipe(Effect.provide(callerLayers));
     const clock = yield* Latch.make(true);
     return yield* Effect.raceFirst(
       Effect.scoped(Effect.provide(callerUse, base)),
@@ -224,17 +231,15 @@ it.effect(
     Effect.gen(function* () {
       const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
       const captured: Array<string | null> = [];
-      const store = makeStore((inner) => ({
+      const store = makeStore((inner, sql) => ({
         waitClosed: (runId, name) =>
-          Effect.flatMap(SqlClient.SqlClient, (sql) => {
-            return Effect.gen(function* () {
-              const rows = yield* sql<{ readonly sender_json: string | null }>`
+          Effect.gen(function* () {
+            const rows = yield* sql<{ readonly sender_json: string | null }>`
               SELECT sender_json FROM workflow_waits WHERE run_id = ${runId} AND name = ${name}
             `;
-              captured.push(rows[0]?.sender_json ?? null);
-              yield* inner.waitClosed(runId, name);
-            });
-          }),
+            captured.push(rows[0]?.sender_json ?? null);
+            yield* inner.waitClosed(runId, name);
+          }).pipe(Effect.orDie),
       }));
       yield* runWorkflows(
         [gate, asker],
@@ -367,17 +372,15 @@ it.effect("a buffered member signal stores its member on the wait it later claim
     const entered = yield* Deferred.make<void>();
     const release = yield* Deferred.make<void>();
     const captured: Array<string | null> = [];
-    const store = makeStore((inner) => ({
+    const store = makeStore((inner, sql) => ({
       waitClosed: (runId, name) =>
-        Effect.flatMap(SqlClient.SqlClient, (sql) =>
-          Effect.gen(function* () {
-            const rows = yield* sql<{ readonly sender_json: string | null }>`
-              SELECT sender_json FROM workflow_waits WHERE run_id = ${runId} AND name = ${name}
-            `;
-            captured.push(rows[0]?.sender_json ?? null);
-            yield* inner.waitClosed(runId, name);
-          }),
-        ),
+        Effect.gen(function* () {
+          const rows = yield* sql<{ readonly sender_json: string | null }>`
+            SELECT sender_json FROM workflow_waits WHERE run_id = ${runId} AND name = ${name}
+          `;
+          captured.push(rows[0]?.sender_json ?? null);
+          yield* inner.waitClosed(runId, name);
+        }).pipe(Effect.orDie),
     }));
     yield* runWorkflows(
       [delayed(entered, release)],
@@ -652,26 +655,24 @@ it.effect(
 );
 
 it.effect("member signal validation fails closed when grants are unavailable", () =>
-  Effect.gen(function* () {
-    yield* runWorkflows(
-      [gate],
-      undefined,
-      Effect.gen(function* () {
-        const workflows = yield* Workflows.Workflows;
-        const run = yield* workflows.start("gate", {}, { idempotencyKey: "no-grants" });
-        yield* workflows.waitFor(
-          run.runId,
-          (running) => running.status === "waiting" && running.detail === "go",
-        );
-        const refused = yield* workflows
-          .signal({ runId: run.runId, wait: "go" }, "x", {
-            id: "s-no-grants",
-            caller: { kind: "member", memberId: "member:bea" },
-          })
-          .pipe(Effect.flip);
-        assert.equal(refused._tag, "WorkflowInputError");
-        assert.equal((yield* workflows.get(run.runId)).run.status, "waiting");
-      }),
-    );
-  }),
+  runWorkflows(
+    [gate],
+    undefined,
+    Effect.gen(function* () {
+      const workflows = yield* Workflows.Workflows;
+      const run = yield* workflows.start("gate", {}, { idempotencyKey: "no-grants" });
+      yield* workflows.waitFor(
+        run.runId,
+        (running) => running.status === "waiting" && running.detail === "go",
+      );
+      const refused = yield* workflows
+        .signal({ runId: run.runId, wait: "go" }, "x", {
+          id: "s-no-grants",
+          caller: { kind: "member", memberId: "member:bea" },
+        })
+        .pipe(Effect.flip);
+      assert.equal(refused._tag, "WorkflowInputError");
+      assert.equal((yield* workflows.get(run.runId)).run.status, "waiting");
+    }),
+  ),
 );

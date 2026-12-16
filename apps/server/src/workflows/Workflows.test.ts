@@ -1169,7 +1169,7 @@ const harness = Effect.fnUntraced(function* (
     registered: ReadonlyArray<WorkflowDefinition> = all,
   ) =>
     Effect.raceFirst(
-      Effect.scoped(Effect.provide(use.pipe(Effect.provide(grants)), engineOf(registered))),
+      Effect.scoped(Effect.provide(use, Layer.merge(engineOf(registered), grants))),
       Effect.forever(Effect.andThen(clock.await, TestClock.adjust("1 second"))),
     );
   return { counts, failures, latch, boot, agents, forge, clock, database };

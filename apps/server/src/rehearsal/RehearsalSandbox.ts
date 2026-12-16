@@ -82,7 +82,7 @@ export interface RehearsalSelfCheckInput {
   readonly env?: NodeJS.ProcessEnv;
   readonly execArgv?: ReadonlyArray<string>;
   readonly version?: string;
-  readonly permission?: RehearsalPermissionLike;
+  readonly permission?: RehearsalPermissionLike | undefined;
   readonly homeDir?: string;
   readonly preloadUrl?: string;
   readonly hasSentinel?: boolean;

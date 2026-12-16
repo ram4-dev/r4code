@@ -15,8 +15,6 @@ on:
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
-      - apps/mobile/gt.config.json
-      - apps/mobile/src/i18n/translations/**
       - apps/mobile/assets/**
       - apps/mobile/deps/**
       - apps/mobile/src/features/browser/preview-stream.browser.ts

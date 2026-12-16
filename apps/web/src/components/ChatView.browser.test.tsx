@@ -502,14 +502,18 @@ it("a mounted thread view lets go of the thread structures it has replaced", asy
     await open(other.id, "Answer 2 for other.");
   }
   // The thread keeps its latest structure, and the timeline may remember the one before it.
-  // Pending work can hold an old structure briefly on a slow machine, so collect until it settles.
-  await vi.waitFor(async () => {
+  // A forced collection can take longer than waitFor's timeout on a loaded runner and can still
+  // see pending work's references, so settle and collect a bounded number of times before failing.
+  const retained = () =>
+    shown.slice(0, -2).flatMap((structure, round) => (structure.deref() ? [round] : []));
+  let kept: Array<number> = [];
+  for (let attempt = 0; attempt < 5; attempt++) {
+    await act(async () => {});
     await cdp().send("HeapProfiler.collectGarbage");
-    const kept = shown
-      .slice(0, -2)
-      .flatMap((structure, round) => (structure.deref() ? [round] : []));
-    expect(kept).toEqual([]);
-  });
+    kept = retained();
+    if (kept.length === 0) break;
+  }
+  expect(kept).toEqual([]);
 });
 
 it("/side sends the draft's attachments and context, and keeps them when it does not start", async () => {

@@ -3,7 +3,7 @@
     "invariant.bot_answer_requires_human": {
       "verifier_files": {
         "apps/server/src/mcp/toolkits/thread/handlers.test.ts": {
-          "content_hash": "9a9e19901ea62b6ac35ac7044418692ae7b7191eba2e927814df5a66b048b4c6"
+          "content_hash": "29fdd5643c2020cd710ae29109f8a4ae54afa3851194c180e8bca4d89917ae95"
         }
       }
     },

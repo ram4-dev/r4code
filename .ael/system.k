@@ -536,13 +536,16 @@ ael.Decision("bot_runs_admit_turns_by_run_window") {
 
 ael.Decision("bot_answers_are_human_acts") {
     title = "Bot answers are human acts"
-    statement = "Only a live run's mentioner, the owner's session, or an owner-approved threadless MCP client answers a bot run."
-    description = "Introduced by r4code#13 and implemented in PR #40; the owner-answer path follows the member answer rules from r4code#24 and #34. Answering a bot run's runtime request is refused unless the run is open and the actor is the member the run acts for or a verified owner session; an outside MCP client with no thread of its own answers as the owner. No agent thread answers a run, and a linked environment's agent call is not a human owner answer; that divergence is tracked in r4code#55 and is not legitimized here."
-    rationale = "A bot runs in a thread the owner cannot type into, so its questions and approvals still need a person; letting an agent answer its own run would turn an approval or question into self-authorization and let a mention escape the person who started it."
+    statement = "Only a live run's mentioner, the owner's session, or an unlinked, sender-thread-free, threadless owner-approved MCP client answers a bot run."
+    description = "Introduced by r4code#13 and implemented in PR #40; the owner-answer path follows the member answer rules from r4code#24 and #34, and r4code#55 closes the peer-link gap. Answering a bot run's runtime request is refused unless the run is open and the actor is the member the run acts for or a verified owner session. An outside MCP client answers as the owner only when it has no thread of its own, is present as a client, is not linked (linked !== true) and carries no sender thread; a linked environment's agent call, even at full access or forwarded by a peer, is not a human owner answer and is refused before dispatch with no runtime-request.respond emitted. The owner grant is the internal ownerAnswer option emitted only by the owner's WebSocket session or that single MCP predicate, and the same predicate decides the pre-dispatch refusal on a bot run; the orchestrator never derives owner from command fields, an absent requestedByMemberId, or an MCP write stamp. No agent thread answers a run, and an absent or unattributable caller never counts as the owner: the MCP handler and WebSocket refusal fail closed and the orchestrator refuses by default unless the member identity matches positively."
+    rationale = "A bot runs in a thread the owner cannot type into, so its questions and approvals still need a person; letting an agent answer its own run would turn an approval or question into self-authorization and let a mention escape the person who started it. A peer link carries another environment's agent, not a person at this environment, so full access on the link cannot make its tool call an owner approval. Deriving owner from the MCP write stamp would repeat the same gap because writeProvenanceOf reads every threadless client, linked included, as owner."
     rejected_alternatives = {
         any_editor_answers = "Letting any project editor answer a run would let a different member speak for the mentioner and change work started on another person's behalf."
         agent_threads_answer = "A thread or agent turn answering a run would let the agent approve or answer its own question without a human, so every agent-thread answer is refused."
-        any_mcp_client_answers = "Treating every MCP client as the owner would let a peer-linked environment's agent answer a run; only a threadless owner-approved client qualifies (r4code#55)."
+        any_mcp_client_answers = "Treating every MCP client as the owner would let a peer-linked environment's agent answer a run; only a threadless, unlinked, sender-thread-free owner-approved client qualifies (r4code#55)."
+        peer_link_full_access_is_owner = "Accepting a full-access peer link as the owner would let an agent in another environment answer a bot run for this environment's owner; a link is another environment's agent, not a person (r4code#55)."
+        absent_or_unattributable_is_owner = "Reading an absent or unattributable caller as the owner would let a lost identity approve or answer a run; permissions fail closed."
+        owner_from_mcp_write_stamp = "Deriving owner from the MCP write stamp would let a linked threadless client pass as owner, because writeProvenanceOf returns owner for every client with no thread."
     }
     governs = [ref.component("server"), ref.component("contracts")]
 }
@@ -668,10 +671,10 @@ ael.Invariant("board_deliveries_converge_once") {
 
 ael.Invariant("bot_answer_requires_human") {
     title = "Bot answers require a human"
-    statement = "A bot run's runtime request is answered only by its mentioner's session, the owner's session, or a threadless owner-approved MCP client."
+    statement = "A bot run's runtime request is answered only by its mentioner's session, the owner's session, or a threadless MCP client that is neither linked nor carries a sender thread and was approved by the owner; absent or unattributable callers never count as the owner."
     category = "security"
     scope = [ref.component("server")]
-    description = "The answer path requires an open run and a verified member or owner session; agent threads are refused. A peer-linked environment's agent call qualifying as an owner answer is a known divergence tracked in r4code#55 and is not part of this guarantee."
+    description = "The owner answer is granted only by the internal ownerAnswer option. That grant is emitted only by the owner's WebSocket session (memberAccess === undefined) and a single MCP predicate: no thread, a client present, linked !== true and no senderThread; the same predicate decides the pre-dispatch refusal on a bot run (isBotThread), so a linked or sender-thread caller emits no runtime-request.respond. The orchestrator has no link fields in the command and never derives owner from command fields, an absent requestedByMemberId, or the MCP write stamp (McpWriteProvenance or McpWriteDispatch), which reads every threadless client, linked included, as owner; its own defense is refusal by default plus positive member identity, accepting only the run's member or the ownerAnswer grant, while a missing, unattributable or mismatched identity fails closed. Agent threads are refused, and the external threadless OAuth client approved by the owner remains allowed (r4code#13, #24, #34, #40, #55)."
 }
 
 ael.Invariant("bot_management_requires_owner_attribution") {
@@ -821,7 +824,7 @@ ael.Operation(ref.component("server"), "manage_project_bots") {
 ael.Operation(ref.component("server"), "respond_runtime_request") {
     title = "Respond to a runtime request"
     statement = "Records one answer to a pending thread request, enforces bot-run human answerers, and tracks delivery to the harness."
-    description = "The orchestrator requires a pending, resumable request and one winning answer; on a bot run it also requires the open run window and either the run's member or a verified owner answer, and it stamps requestedByMemberId from the transport. The worker confirms delivery or startup recovery marks it not_applied (r4code#8/PR #35, r4code#13/PR #40; divergence r4code#55)."
+    description = "The orchestrator requires a pending, resumable request and one winning answer; on a bot run it also requires the open run window and either the run's member's positive identity or the internal ownerAnswer grant, refusing absent, unattributable or mismatched identities by default and never deriving owner from command fields, an absent requestedByMemberId, a link or sender thread (which the command does not carry), or the MCP write stamp. That grant is emitted only by the owner's WebSocket session (memberAccess === undefined) and one MCP predicate: no thread, a client present, linked !== true and no senderThread; the same predicate rejects a linked or sender-thread caller to a bot run before dispatch, so no runtime-request.respond is emitted. The worker confirms delivery or startup recovery marks it not_applied (r4code#8/PR #35, r4code#13/PR #40, r4code#55)."
     reads = [ref.component("server").state("bot_run_window"), ref.component("server").state("bot_store")]
     preserves = [ref.invariant("bot_answer_requires_human"), ref.invariant("runtime_answer_delivery_tracked")]
 }

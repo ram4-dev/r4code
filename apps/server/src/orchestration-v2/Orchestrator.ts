@@ -12542,13 +12542,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause: BOT_ANSWER_RUN_ENDED,
           });
         }
-        // The actor is identified positively: the member the run acts for, or a verified owner answer.
+        // The actor is identified positively: the member the run acts for, or an unstamped owner
+        // answer.
         const byRunMember =
           command.requestedByMemberId !== undefined &&
           !isUnattributableMemberId(command.requestedByMemberId) &&
           !isUnattributableMemberId(botAnswerer.value.requestedByMemberId) &&
           command.requestedByMemberId === botAnswerer.value.requestedByMemberId;
-        if (!byRunMember && ownerAnswer !== true) {
+        const ownerGranted = ownerAnswer === true && command.requestedByMemberId === undefined;
+        if (!byRunMember && !ownerGranted) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
             commandType: command.type,

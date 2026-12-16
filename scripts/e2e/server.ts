@@ -218,6 +218,7 @@ async function main(): Promise<void> {
 
   const settings = {
     defaultModelSelection: { instanceId: "devReplay", model: "showcase" },
+    linkedEnvironmentsEnabled: true,
     cloudSpeechCredentials: {
       openai: realRealtime ? (realApiKey ?? "") : "sk-e2e-fake-key",
       xai: "",

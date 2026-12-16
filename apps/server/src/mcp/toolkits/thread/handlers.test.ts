@@ -17,6 +17,7 @@ import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementSer
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
+import * as ProjectBotRegistry from "../../../bots/ProjectBotRegistry.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
@@ -116,6 +117,12 @@ const layerToolkit = (
     Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
     Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
     Layer.provide(
+      Layer.mock(ProjectBotRegistry.ProjectBotRegistry)({
+        isBotThread: (threadId) =>
+          Effect.succeed(threadId === botThreadId || threadId === clientlessBotThreadId),
+      }),
+    ),
+    Layer.provide(
       Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
     ),
     Layer.provide(
@@ -150,32 +157,21 @@ it.effect("t3_pending_request lets no agent thread answer a run", () => {
           Effect.provideService(McpSchema.McpServerClient, client),
         );
 
-    // Answering a run is a person's act, so no agent thread claims it: not the member's, not the
-    // owner's, not another agent's. The dispatch says nobody and the orchestrator refuses it.
-    // The member's own agent thread is the mention author's when the run is theirs; a thread is
-    // still no person, so it claims neither the member nor the owner.
-    const authored = yield* respond(memberThreadId);
-    expect(authored.isError).not.toBe(true);
-    expect(dispatched.at(-1)).toMatchObject({
-      type: "runtime-request.respond",
-      threadId: botThreadId,
-      requestId,
-      answers,
-    });
-    expect(dispatched.at(-1)).not.toHaveProperty("requestedByMemberId");
-    expect(dispatchOptions.at(-1)).toBeUndefined();
-
-    for (const callingThreadId of [ownerThreadId, agentThreadId]) {
+    // Answering a run is a person's act: no agent thread claims it, so on a bot's run each is
+    // refused before dispatch. The member's own agent thread is the mention author's when the run
+    // is theirs; a thread is still no person, so it claims neither the member nor the owner.
+    for (const callingThreadId of [memberThreadId, ownerThreadId, agentThreadId]) {
+      const before = dispatched.length;
       const call = yield* respond(callingThreadId);
-      expect(call.isError).not.toBe(true);
-      expect(dispatched.at(-1)).toMatchObject({
-        type: "runtime-request.respond",
-        threadId: botThreadId,
-        requestId,
-        answers,
-      });
-      expect(dispatched.at(-1)).not.toHaveProperty("requestedByMemberId");
-      expect(dispatchOptions.at(-1)).toBeUndefined();
+      expect(call.isError).toBe(true);
+      expect(call.content).toEqual([
+        {
+          type: "text",
+          text: expect.stringContaining(ProjectBotRegistry.BOT_ANSWER_OTHER_MEMBER),
+        },
+      ]);
+      expect(dispatched).toHaveLength(before);
+      expect(dispatchOptions).toHaveLength(before);
     }
 
     // A session with no thread is the owner's client token, so it answers as the owner.
@@ -189,7 +185,7 @@ it.effect("t3_pending_request lets no agent thread answer a run", () => {
     expect(dispatched.at(-1)).not.toHaveProperty("requestedByMemberId");
     expect(dispatchOptions.at(-1)).toEqual({ ownerAnswer: true });
 
-    expect(dispatched).toHaveLength(4);
+    expect(dispatched).toHaveLength(1);
   }).pipe(Effect.provide(layerToolkit(dispatched, dispatchOptions)));
 });
 
@@ -224,31 +220,80 @@ it.effect("t3_pending_request answers as the owner only for a client token", () 
     expect(dispatchOptions.at(-1)).toEqual({ ownerAnswer: true });
     expect(dispatched.at(-1)).not.toHaveProperty("requestedByMemberId");
 
-    // With neither a thread nor a client there is no actor, so nothing claims the owner.
+    // With neither a thread nor a client there is no actor, so a bot's run refuses it before
+    // dispatch.
+    const nobodyBefore = dispatched.length;
     const asNobody = yield* respond(
       { ...scope(undefined), client: undefined },
       clientlessBotThreadId,
       clientlessRequestId,
     );
-    expect(asNobody.isError).not.toBe(true);
-    expect(dispatched.at(-1)).toMatchObject({
-      type: "runtime-request.respond",
-      threadId: clientlessBotThreadId,
-      requestId: clientlessRequestId,
-    });
-    expect(dispatched.at(-1)).not.toHaveProperty("requestedByMemberId");
-    expect(dispatchOptions.at(-1)).toBeUndefined();
+    expect(asNobody.isError).toBe(true);
+    expect(asNobody.content).toEqual([
+      {
+        type: "text",
+        text: expect.stringContaining(ProjectBotRegistry.BOT_ANSWER_OTHER_MEMBER),
+      },
+    ]);
+    expect(dispatched).toHaveLength(nobodyBefore);
+    expect(dispatchOptions).toHaveLength(nobodyBefore);
 
     // A thread with no client of its own is an agent's, and no agent thread answers a run.
-    yield* respond(scope(agentThreadId));
-    expect(dispatched.at(-1)).toMatchObject({
-      type: "runtime-request.respond",
-      requestId,
-      answers,
-    });
-    expect(dispatched.at(-1)).not.toHaveProperty("requestedByMemberId");
-    expect(dispatchOptions.at(-1)).toBeUndefined();
+    const agentBefore = dispatched.length;
+    const asAgentThread = yield* respond(scope(agentThreadId));
+    expect(asAgentThread.isError).toBe(true);
+    expect(asAgentThread.content).toEqual([
+      {
+        type: "text",
+        text: expect.stringContaining(ProjectBotRegistry.BOT_ANSWER_OTHER_MEMBER),
+      },
+    ]);
+    expect(dispatched).toHaveLength(agentBefore);
+    expect(dispatchOptions).toHaveLength(agentBefore);
 
-    expect(dispatched).toHaveLength(3);
+    expect(dispatched).toHaveLength(1);
+  }).pipe(Effect.provide(layerToolkit(dispatched, dispatchOptions)));
+});
+
+it.effect("t3_pending_request refuses linked clients on a bot run before dispatch", () => {
+  const dispatched: Array<OrchestrationV2ServerCommand> = [];
+  const dispatchOptions: Array<OrchestratorV2DispatchOptions | undefined> = [];
+  const senderThread = {
+    environmentId: EnvironmentId.make("environment:peer"),
+    threadId: ThreadId.make("thread:peer"),
+    title: "Peer thread",
+  } as const;
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const respond = (invocation: McpInvocationContext.McpInvocationScope) =>
+      server
+        .callTool({
+          name: "t3_pending_request",
+          arguments: { action: "respond", threadId: botThreadId, requestId, answers },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+
+    const cases: ReadonlyArray<McpInvocationContext.McpInvocationScope> = [
+      { ...scope(undefined), client: { ...clientToken, linked: true } },
+      { ...scope(undefined), client: { ...clientToken, linked: true, senderThread } },
+      { ...scope(undefined), client: { ...clientToken, senderThread } },
+    ];
+    for (const invocation of cases) {
+      const before = dispatched.length;
+      const call = yield* respond(invocation);
+      expect(call.isError).toBe(true);
+      expect(call.content).toEqual([
+        {
+          type: "text",
+          text: expect.stringContaining(ProjectBotRegistry.BOT_ANSWER_OTHER_MEMBER),
+        },
+      ]);
+      expect(dispatched).toHaveLength(before);
+      expect(dispatchOptions).toHaveLength(before);
+    }
+    expect(dispatched).toHaveLength(0);
   }).pipe(Effect.provide(layerToolkit(dispatched, dispatchOptions)));
 });

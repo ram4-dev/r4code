@@ -10,8 +10,11 @@ import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-const mobile = NodePath.join(import.meta.dirname, "../../mobile");
-const requireFromMobile = NodeModule.createRequire(NodePath.join(mobile, "package.json"));
+const pierreTrees = NodePath.join(
+  import.meta.dirname,
+  "../../mobile/node_modules/@pierre/trees/dist/index.js",
+);
+const requireFromMobile = NodeModule.createRequire(pierreTrees);
 
 // apps/mobile/src/components/ui/AppSymbol.tsx's CUSTOM_ICONS, plus the glyph names this app
 // already used for them.
@@ -106,16 +109,19 @@ function fileSvg(symbol: { body: string; viewBox: string }, color: string): stri
 }
 
 const pierreScript = NodeFS.readFileSync(
-  NodePath.join(mobile, "scripts/sync-pierre-file-icons.mjs"),
+  NodePath.join(import.meta.dirname, "../../mobile/scripts/sync-pierre-file-icons.mjs"),
   "utf8",
 );
 const colors = scriptObject(pierreScript, "colors");
 const customIcons = scriptObject(pierreScript, "customIcons");
-const webIcons = NodeFS.readFileSync(NodePath.join(mobile, "../web/src/pierre-icons.ts"), "utf8");
+const webIcons = NodeFS.readFileSync(
+  NodePath.join(import.meta.dirname, "../../web/src/pierre-icons.ts"),
+  "utf8",
+);
 const customSprite = webIcons.match(/const T3_FILE_ICON_SPRITE = `([\s\S]*?)`;/)?.[1];
 if (customSprite === undefined) throw new Error("Could not read T3_FILE_ICON_SPRITE");
 const trees: { getBuiltInSpriteSheet: (set: string) => string } = await import(
-  NodeURL.pathToFileURL(NodePath.join(mobile, "node_modules/@pierre/trees/dist/index.js")).href
+  NodeURL.pathToFileURL(pierreTrees).href
 );
 const builtInSprite = trees.getBuiltInSpriteSheet("complete");
 
@@ -172,7 +178,7 @@ const ANDROID_EXTRA_SYMBOLS: ReadonlyArray<readonly [string, string]> = [
 
 // Android SF Symbol fallbacks from apps/mobile/src/components/ui/AppSymbol.android.tsx.
 const androidSymbolSource = NodeFS.readFileSync(
-  NodePath.join(mobile, "src/components/ui/AppSymbol.android.tsx"),
+  NodePath.join(import.meta.dirname, "../../mobile/src/components/ui/AppSymbol.android.tsx"),
   "utf8",
 );
 const androidSymbolBlock =

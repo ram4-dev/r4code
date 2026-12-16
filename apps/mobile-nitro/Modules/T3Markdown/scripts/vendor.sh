@@ -6,11 +6,13 @@
 # on react-native, which this app does not have.
 set -euo pipefail
 module="$(cd "$(dirname "$0")/.." && pwd)"
-tarball="$module/../../../mobile/deps/react-native-enriched-markdown-1.2.0-t3.20-f770272a.tgz"
+repo="$(cd "$module/../../../.." && pwd)"
+tarball="$repo/apps/mobile/deps/react-native-enriched-markdown-1.2.0-t3.20-f770272a.tgz"
 destination="$module/vendor/enrm"
 stamp="$destination/.tarball"
-icons="$module/../../../mobile/assets"
-sharedIcons="$module/../../../../packages/client-runtime/assets"
+linkIcons="$repo/apps/mobile/assets/link-icons"
+fileIcons="$repo/apps/mobile/assets/file-icons"
+sharedIcons="$repo/packages/client-runtime/assets/context-chip-icons"
 fingerprint="$(basename "$tarball") highlight math icons chips"
 if [[ -f "$stamp" && -d "$module/vendor/icons/link-icons" && -d "$module/vendor/icons/file-icons" && -d "$module/vendor/icons/context-chip-icons" && "$(cat "$stamp")" == "$fingerprint" ]]; then
   exit 0
@@ -27,5 +29,5 @@ node "$destination/vendor-ratex.mjs" \
   --output "$destination/ios/vendor"
 mkdir -p "$module/vendor/icons"
 rm -rf "$module/vendor/icons/link-icons" "$module/vendor/icons/file-icons" "$module/vendor/icons/context-chip-icons"
-cp -R "$icons/link-icons" "$icons/file-icons" "$sharedIcons/context-chip-icons" "$module/vendor/icons/"
+cp -R "$linkIcons" "$fileIcons" "$sharedIcons" "$module/vendor/icons/"
 echo "$fingerprint" > "$stamp"

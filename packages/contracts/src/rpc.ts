@@ -498,6 +498,8 @@ import {
   WorkflowRunsAbout,
   WorkflowRunsAboutInput,
   WorkflowCounts,
+  WorkflowHook,
+  WorkflowHookRotateInput,
   WorkflowRunsUpdate,
   WorkflowRunsSubscribeInput,
 } from "./workflow.ts";
@@ -723,6 +725,8 @@ export const WS_METHODS = {
   workflowsGetDefinition: "workflows.getDefinition",
   workflowsSaveDefinition: "workflows.saveDefinition",
   workflowsDeleteDefinition: "workflows.deleteDefinition",
+  workflowsHooks: "workflows.hooks",
+  workflowsRotateHook: "workflows.rotateHook",
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   scheduledTasksUpsert: "scheduledTasks.upsert",
@@ -2622,6 +2626,18 @@ const WsWorkflowsDeleteDefinitionRpc = Rpc.make(WS_METHODS.workflowsDeleteDefini
   error: EnvironmentAuthorizationError,
 });
 
+const WsWorkflowsHooksRpc = Rpc.make(WS_METHODS.workflowsHooks, {
+  payload: Schema.Struct({}),
+  success: Schema.Array(WorkflowHook),
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsRotateHookRpc = Rpc.make(WS_METHODS.workflowsRotateHook, {
+  payload: WorkflowHookRotateInput,
+  success: WorkflowHook,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksSubscribeRpc = Rpc.make(WS_METHODS.scheduledTasksSubscribe, {
   payload: ScheduledTaskListInput,
   success: ScheduledTaskListResult,
@@ -2922,6 +2938,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsGetDefinitionRpc,
   WsWorkflowsSaveDefinitionRpc,
   WsWorkflowsDeleteDefinitionRpc,
+  WsWorkflowsHooksRpc,
+  WsWorkflowsRotateHookRpc,
   WsScheduledTasksSubscribeRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,

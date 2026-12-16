@@ -54,6 +54,19 @@
         }
       }
     },
+    "invariant.workflow_hook_tokens_rotate": {
+      "verifier_files": {
+        "apps/server/src/workflows/WorkflowHookAccess.test.ts": {
+          "content_hash": "2fc9e4be205d7c9dd1e6aefe41e3294b51b600538bb33d7366bc3ca9ececb0d9"
+        },
+        "apps/server/src/workflows/WorkflowHookRotation.test.ts": {
+          "content_hash": "bfc4429f106296497a5a20ca4a9a66ab0a22ba3540bbbc457f495cea7db58ea7"
+        },
+        "scripts/e2e/workflow-hooks.spec.ts": {
+          "content_hash": "c1a96c50bdb1184c08296ec7e852a1346169454f7c856518b031ec2fa0cf1b13"
+        }
+      }
+    },
     "interface.mcp_tool_surface": {
       "signatures": {
         "apps::server::src::mcp::McpHttpServer::McpClientAuthenticator": {
@@ -102,11 +115,11 @@
       "signatures": {
         "packages::contracts::src::clientRpcPermissions::CLIENT_GUARDED_RPC_SCOPES": {
           "file": "packages/contracts/src/clientRpcPermissions.ts",
-          "signature_hash": "61dd5e564f410b0488d2bc89eab59e728cfcb4b689a53071997ebe5bd91da5c5"
+          "signature_hash": "26f420c50e3f8d5c231b8d745fc67b571039dc04627a93e1acb27098308e7b2d"
         },
         "packages::contracts::src::rpc::WS_METHODS": {
           "file": "packages/contracts/src/rpc.ts",
-          "signature_hash": "16f6d9222ba47d7b8459a7a98f2ab9f3afa9c339c58625eb249f05af20866982"
+          "signature_hash": "13ab5084e5d8fb75fc40543bfe2d5a17cdb544fffdc16c78caa1049a7a50a7d1"
         }
       }
     },
@@ -146,7 +159,15 @@
       "signatures": {
         "apps::server::src::workflows::WorkflowStore::WorkflowStore": {
           "file": "apps/server/src/workflows/WorkflowStore.ts",
-          "signature_hash": "4a75de0295f195ed69c1bf399579f8518330a86f4e26c39218c4e3937587c223"
+          "signature_hash": "68ede96225c270ed9fa076d2f80b2372c575d8c0effeadc52e59d1b7a2500a3d"
+        }
+      }
+    },
+    "state.server::workflow_hooks": {
+      "signatures": {
+        "apps::server::src::workflows::WorkflowHookTokens::WorkflowHookTokens": {
+          "file": "apps/server/src/workflows/WorkflowHookTokens.ts",
+          "signature_hash": "b57642ca1b264ff2b83d2c3f0e7aad18b17c0420e25218a009313a33413b5adf"
         }
       }
     },
@@ -170,11 +191,11 @@
       "signatures": {
         "apps::server::src::workflows::WorkflowStore::WorkflowStore": {
           "file": "apps/server/src/workflows/WorkflowStore.ts",
-          "signature_hash": "4a75de0295f195ed69c1bf399579f8518330a86f4e26c39218c4e3937587c223"
+          "signature_hash": "68ede96225c270ed9fa076d2f80b2372c575d8c0effeadc52e59d1b7a2500a3d"
         },
         "apps::server::src::workflows::Workflows::Workflows": {
           "file": "apps/server/src/workflows/Workflows.ts",
-          "signature_hash": "d39d5ee646dbd2f969f196ce25430b309a3ed3790fe249a19026da86b15ac81d"
+          "signature_hash": "1ef8cd562645fdf82ef176fe5b0ba3923afc5d7c2f541ac7cb4d2cca0007bdc6"
         }
       }
     },
@@ -226,6 +247,22 @@
         }
       }
     },
+    "operation.server::rotate_workflow_hook": {
+      "signatures": {
+        "apps::server::src::auth::ProjectMembers::ProjectMembersAdmin": {
+          "file": "apps/server/src/auth/ProjectMembers.ts",
+          "signature_hash": "0d45d785081ceb599cf6567c5d25d7cbbbf55abf810aa2111edd88304f500514"
+        },
+        "apps::server::src::workflows::WorkflowHookTokens::WorkflowHookTokens": {
+          "file": "apps/server/src/workflows/WorkflowHookTokens.ts",
+          "signature_hash": "b57642ca1b264ff2b83d2c3f0e7aad18b17c0420e25218a009313a33413b5adf"
+        },
+        "apps::server::src::workflows::Workflows::Workflows": {
+          "file": "apps/server/src/workflows/Workflows.ts",
+          "signature_hash": "1ef8cd562645fdf82ef176fe5b0ba3923afc5d7c2f541ac7cb4d2cca0007bdc6"
+        }
+      }
+    },
     "operation.server::run_voice_task": {
       "signatures": {
         "apps::server::src::threadCall::OpenAiRealtimeVoice::OpenAiRealtimeVoice": {
@@ -255,6 +292,14 @@
         "apps::web::src::components::notch::NotchPanel::NotchPanel": {
           "file": "apps/web/src/components/notch/NotchPanel.tsx",
           "signature_hash": "577cfbdb3ea0dbd41aaba5e016593eb1d2869237fdb210ccb51f4ed586eb9ce5"
+        }
+      }
+    },
+    "operation.web::manage_workflow_hooks": {
+      "signatures": {
+        "apps::web::src::components::workflows::WorkflowHooksSection::WorkflowHooksSection": {
+          "file": "apps/web/src/components/workflows/WorkflowHooksSection.tsx",
+          "signature_hash": "6f2b4ec77f5b32627ea3541b36d7bd4018b3ecb6f80143c3afdf1343dbddf58c"
         }
       }
     }

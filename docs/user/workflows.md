@@ -77,7 +77,7 @@ t3 workflow store set <key> '<json>'
 ## Triggers
 
 - **Schedules**: `every` runs on an interval; `daily` runs at a local time of day (skipped if missed by >10 minutes while offline).
-- **Webhooks**: Run `t3 workflow hooks` to get each hook's secret path (prepend your server URL). Deduplicates retries by delivery header (e.g. `X-GitHub-Delivery`), rejects bodies >1 MiB, and rate-limits to 60 runs/min (`429`). Blocked if managed policy disables webhooks.
+- **Webhooks**: Only the environment owner can see or rotate hook paths. Open **Open workflows** from the command palette, choose **Definitions**, and use the **Hooks** section to copy a path or rotate its token; the previous path stops working at once. Agents and scripts with owner full-access can use the `t3_workflow` MCP tool's `hooks` and `rotate_hook` actions, and `t3 workflow hooks` lists the current paths. Removing a member, downgrading them from editor to viewer, or taking away a shared project rotates every workflow hook token before the change is saved. Paths are bearer secrets, so treat them like passwords. Deduplicates retries by delivery header (e.g. `X-GitHub-Delivery`), rejects bodies >1 MiB, and rate-limits to 60 runs/min (`429`). Blocked if managed policy disables webhooks.
 - **Issues & PRs**: Triggers automatically on new issues or PRs via **Settings → Source control & issues** (polled ~every minute; only items opened after the workflow first loads).
 
 ## Follow runs, agent threads, and failures

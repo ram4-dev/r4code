@@ -1104,6 +1104,19 @@ export function createEnvironmentRpcSubscriptionAtomFamily<
   });
 }
 
+export const guardedEnvironmentRequest =
+  <R, ER>(runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, ER>) =>
+  <TTag extends EnvironmentUnaryRpcTag>(tag: TTag, input: EnvironmentRpcInput<TTag>) =>
+    Effect.gen(function* () {
+      const registry = yield* AtomRegistry.AtomRegistry;
+      return yield* requestGuarded(tag, input).pipe(
+        Effect.provideService(RpcPermissionGuard, {
+          authorize: (environmentId, method, payload) =>
+            createCommandPermissions(runtime, method).authorize(registry, environmentId, payload),
+        }),
+      );
+    });
+
 export function createEnvironmentRpcCommand<
   R,
   ER,

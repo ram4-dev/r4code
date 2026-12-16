@@ -247,6 +247,59 @@ export async function updateServerSettings(
   await Effect.runPromise(program.pipe(Effect.provide(NodeServices.layer)));
 }
 
+export async function upsertProjectMember(
+  home: string,
+  origin: string,
+  input: {
+    readonly name: string;
+    readonly grants: ReadonlyArray<{
+      readonly projectId: string;
+      readonly role: "editor" | "viewer";
+    }>;
+  },
+): Promise<string> {
+  const ticket = await mintWebSocketTicket(home, origin);
+  const protocolLayer = makeProtocolLayer(origin, ticket);
+
+  const program = Effect.gen(function* () {
+    const protocol = yield* Layer.build(protocolLayer);
+    const client = yield* RpcClient.make(WsRpcGroup).pipe(Effect.provideContext(protocol));
+    const result: unknown = yield* client[WS_METHODS.projectMembersUpsert]({
+      name: input.name,
+      grants: input.grants.map((grant) => ({
+        projectId: ProjectId.make(grant.projectId),
+        role: grant.role,
+      })),
+    });
+    const member = findMember(result, input.name);
+    if (!member) {
+      throw new Error("Could not find the member in projectMembersUpsert response");
+    }
+    return member.memberId;
+  }).pipe(Effect.scoped, Effect.orDie);
+
+  return Effect.runPromise(program.pipe(Effect.provide(NodeServices.layer)));
+}
+
+export async function removeProjectMember(
+  home: string,
+  origin: string,
+  memberId: string,
+): Promise<void> {
+  const ticket = await mintWebSocketTicket(home, origin);
+  const protocolLayer = makeProtocolLayer(origin, ticket);
+
+  const program = Effect.gen(function* () {
+    const protocol = yield* Layer.build(protocolLayer);
+    const client = yield* RpcClient.make(WsRpcGroup).pipe(Effect.provideContext(protocol));
+    yield* client[WS_METHODS.projectMembersRemove]({
+      memberId: ProjectMemberId.make(memberId),
+    });
+  }).pipe(Effect.scoped, Effect.orDie);
+
+  await Effect.runPromise(program.pipe(Effect.provide(NodeServices.layer)));
+}
+
 export async function mintMemberPairingUrl(
   home: string,
   origin: string,

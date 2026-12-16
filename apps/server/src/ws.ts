@@ -2733,6 +2733,12 @@ export const layerWsRpc = (
         [WS_METHODS.workflowsSaveDefinition]: (input) =>
           workflowDefinitions.save(input.name, input.source),
         [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
+        [WS_METHODS.workflowsHooks]: (_input) =>
+          workflows.hooks.pipe(Effect.mapError(toWorkflowRequestError)),
+        [WS_METHODS.workflowsRotateHook]: (input) =>
+          workflows
+            .rotateHook(input.workflow, input.name)
+            .pipe(Effect.mapError(toWorkflowRequestError)),
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
           scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
         [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),

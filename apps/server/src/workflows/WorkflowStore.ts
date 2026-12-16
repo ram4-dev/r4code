@@ -544,8 +544,6 @@ export class WorkflowStore extends Context.Service<
     /** Forgets every trigger but these, so one that comes back starts over. */
     readonly triggerIds: Effect.Effect<ReadonlyArray<string>>;
     readonly triggersKeep: (triggerIds: ReadonlyArray<string>) => Effect.Effect<void>;
-    /** The hook's token: the one kept for it, or `fresh` from now on. */
-    readonly hookToken: (hookId: string, fresh: string) => Effect.Effect<string>;
     readonly steps: (runId: string) => Effect.Effect<ReadonlyArray<StepRow>>;
     /** Whether the run's step of that name waits for a place in a pool. */
     readonly queuesForPlace: (runId: string, name: string) => Effect.Effect<boolean>;
@@ -1936,16 +1934,6 @@ export const make = Effect.gen(function* () {
         if (triggerIds.includes(trigger_id)) continue;
         yield* sql`DELETE FROM workflow_triggers WHERE trigger_id = ${trigger_id}`;
       }
-    }, Effect.orDie),
-    hookToken: Effect.fn("WorkflowStore.hookToken")(function* (hookId, fresh) {
-      yield* sql`
-        INSERT INTO workflow_hooks (hook_id, token) VALUES (${hookId}, ${fresh})
-        ON CONFLICT (hook_id) DO NOTHING
-      `;
-      const rows = yield* sql<{ token: string }>`
-        SELECT token FROM workflow_hooks WHERE hook_id = ${hookId}
-      `;
-      return rows[0]?.token ?? fresh;
     }, Effect.orDie),
     queuesForPlace: Effect.fn("WorkflowStore.queuesForPlace")(function* (runId, name) {
       const rows = yield* sql`

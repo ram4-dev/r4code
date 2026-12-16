@@ -174,6 +174,23 @@ async function main(): Promise<void> {
   const emptyWorkspace = NodePath.join(E2E_DIR, "workspace", "e2e-empty-project");
   NodeFS.mkdirSync(NodePath.join(home, "userdata"), { recursive: true });
   NodeFS.mkdirSync(NodePath.join(home, "bin"), { recursive: true });
+  const workflowsDir = NodePath.join(home, "workflows");
+  NodeFS.mkdirSync(workflowsDir, { recursive: true });
+  NodeFS.writeFileSync(
+    NodePath.join(workflowsDir, "e2e-hook.ts"),
+    `const { workflow } = T3;
+workflow(
+  "e2e-hook",
+  {
+    version: 1,
+    payload: T3.WebhookRequest,
+    returns: Schema.String,
+    triggers: [T3.webhook("incoming")],
+  },
+  (request) => Effect.succeed(request.body),
+);
+`,
+  );
   NodeFS.mkdirSync(userHome, { recursive: true });
   NodeFS.mkdirSync(workspace, { recursive: true });
   NodeFS.mkdirSync(emptyWorkspace, { recursive: true });
@@ -219,6 +236,7 @@ async function main(): Promise<void> {
   const settings = {
     defaultModelSelection: { instanceId: "devReplay", model: "showcase" },
     linkedEnvironmentsEnabled: true,
+    workflowsEnabled: true,
     cloudSpeechCredentials: {
       openai: realRealtime ? (realApiKey ?? "") : "sk-e2e-fake-key",
       xai: "",

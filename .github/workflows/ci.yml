@@ -688,7 +688,7 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.mobile_native != 'false' }}
     # Hosted macOS arm64 runners often go unassigned for lack of capacity; the Intel pool is separate.
     runs-on: macos-26-intel
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -707,8 +707,47 @@ jobs:
             args:
               - --filter=@t3tools/scripts...
 
+      # Pinned releases avoid brew building SwiftLint and installing two JDKs.
+      - name: Setup Java
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Cache mobile native static analysis tools
+        id: static_tools_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/mobile-native-static-tools
+          key: mobile-native-static-tools-${{ runner.os }}-${{ runner.arch }}-swiftlint-0.65.1-ktlint-2.0.0-detekt-1.23.8
+
       - name: Install mobile native static analysis tools
-        run: brew bundle install --file apps/mobile/Brewfile
+        if: steps.static_tools_cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          bin="$HOME/.cache/mobile-native-static-tools/bin"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          mkdir -p "$bin"
+          cd "$tmp"
+
+          curl -fsSL -o swiftlint.zip https://github.com/realm/SwiftLint/releases/download/0.65.1/portable_swiftlint.zip
+          echo "c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0  swiftlint.zip" | shasum -a 256 -c -
+          unzip -q swiftlint.zip swiftlint -d swiftlint
+          install -m 0755 swiftlint/swiftlint "$bin/swiftlint"
+
+          curl -fsSL -o ktlint.zip https://github.com/ktlint/ktlint/releases/download/2.0.0/ktlint-2.0.0.zip
+          echo "e3d007d6140127f5323a9c8ddc619ce95ababab3868f87998371cef75ee3b1f6  ktlint.zip" | shasum -a 256 -c -
+          unzip -q ktlint.zip -d ktlint
+          install -m 0755 ktlint/ktlint-2.0.0/bin/ktlint "$bin/ktlint"
+
+          curl -fsSL -o "$bin/detekt-cli-1.23.8-all.jar" https://github.com/detekt/detekt/releases/download/v1.23.8/detekt-cli-1.23.8-all.jar
+          echo "2ce2ff952e150baf28a29cda70a363b0340b3e81a55f43e51ec5edffc3d066c1  $bin/detekt-cli-1.23.8-all.jar" | shasum -a 256 -c -
+          printf '%s\n' '#!/bin/sh' 'exec java -jar "$(dirname "$0")/detekt-cli-1.23.8-all.jar" "$@"' > "$bin/detekt"
+          chmod +x "$bin/detekt"
+
+      - name: Add mobile native static analysis tools to PATH
+        run: echo "$HOME/.cache/mobile-native-static-tools/bin" >> "$GITHUB_PATH"
 
       - name: Lint mobile native sources
         run: vp run lint:mobile

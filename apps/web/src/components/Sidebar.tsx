@@ -302,6 +302,7 @@ import {
   SidebarSectionHeader,
   SidebarSectionPlaceholder,
 } from "./sidebar/SidebarListMarkers";
+import { SidebarBotsPanel, SidebarProjectBots } from "./sidebar/SidebarBots";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -1253,6 +1254,31 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const scopedProjectGroups = revealWidensScope ? [] : chosenProjectGroups;
   const scopedProjectRefs = scopedProjectGroups.flatMap((project) => project.memberProjectRefs);
   const scopedProjectKeys = revealWidensScope ? null : chosenScopeProjectKeys;
+  const activeRouteProjectRef: ScopedProjectRef | null = (() => {
+    const activeThread = newThreadContext.activeThread;
+    if (activeThread !== null && activeThread !== undefined) {
+      return scopeProjectRef(activeThread.environmentId, activeThread.projectId);
+    }
+    const activeDraft = newThreadContext.activeDraftThread;
+    if (activeDraft !== null && activeDraft !== undefined) {
+      return scopeProjectRef(activeDraft.environmentId, activeDraft.projectId);
+    }
+    if (routeThreadRef !== null) {
+      const routeThread = threads.find(
+        (thread) =>
+          thread.environmentId === routeThreadRef.environmentId &&
+          thread.id === routeThreadRef.threadId,
+      );
+      if (routeThread !== undefined) {
+        return scopeProjectRef(routeThread.environmentId, routeThread.projectId);
+      }
+    }
+    if (routeDraftThread !== null) {
+      return scopeProjectRef(routeDraftThread.environmentId, routeDraftThread.projectId);
+    }
+    return null;
+  })();
+  const visibleBotGroups = scopedProjectGroups.length > 0 ? scopedProjectGroups : scopeGroups;
   const searchEnvironmentLabels =
     environmentLabelById.size > 1
       ? Object.fromEntries(
@@ -3673,6 +3699,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               </p>
             )
           ) : null}
+          {!isSearchingThreads && !boringSidebarEnabled ? (
+            <SidebarBotsPanel groups={visibleBotGroups} activeProjectRef={activeRouteProjectRef} />
+          ) : null}
           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
           {!isSearchingThreads &&
           !hasProjectFolders &&
@@ -3899,6 +3928,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               onToggle={toggleProjectFolder}
                               onNewThread={startThreadInProjectFolder}
                               onContextMenu={handleProjectFolderContextMenu}
+                            />,
+                          );
+                          items.push(
+                            <SidebarProjectBots
+                              key={`project-bots:${folder.group.projectKey}`}
+                              variant="folder"
+                              environmentId={folder.group.environmentId}
+                              projectId={folder.group.id}
+                              expanded={!folder.collapsed}
                             />,
                           );
                           for (const thread of folder.threads) {

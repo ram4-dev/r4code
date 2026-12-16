@@ -52,6 +52,7 @@ import {
   createEnvironmentRpcSubscriptionAtomFamily,
   createEnvironmentSubscriptionAtomFamily,
   createRuntimeCommand,
+  guardedEnvironmentRequest,
 } from "./runtime.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
@@ -1858,6 +1859,11 @@ export function createServerEnvironmentAtoms<R, E>(
         return Atom.make((get) => snapshot(get)?.definition?.revision);
       },
     }),
+    workflowHooks: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:server:workflows:hooks",
+      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.workflowsHooks>) =>
+        guardedEnvironmentRequest(runtime)(WS_METHODS.workflowsHooks, input),
+    }),
     scheduledTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:scheduled-tasks:live",
       tag: WS_METHODS.scheduledTasksSubscribe,
@@ -2213,6 +2219,15 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.workflowsDeleteDefinition,
       scheduler: workflowDefinitionScheduler,
       concurrency: workflowDefinitionConcurrency,
+    }),
+    rotateWorkflowHook: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:workflows:rotate-hook",
+      tag: WS_METHODS.workflowsRotateHook,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.workflow, input.name]),
+      },
     }),
     createGuestShare: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:guest-share:create",

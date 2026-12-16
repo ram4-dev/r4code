@@ -84,6 +84,12 @@ import {
   WorkflowRunNotFoundError,
   Workflows,
 } from "./Workflows.ts";
+import {
+  layer as workflowHookTokensLayer,
+  WorkflowHookNotFoundError,
+  WorkflowHookRotationFailedError,
+  WorkflowHookTokens,
+} from "./WorkflowHookTokens.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import * as WorkflowRunProvenance from "./WorkflowRunProvenance.ts";
 import {
@@ -140,6 +146,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   registered: ReadonlyArray<readonly [WorkflowDefinition, EngineWorkflow]>,
 ) {
   const store = yield* WorkflowStore.WorkflowStore;
+  const hookTokens = yield* WorkflowHookTokens;
   const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
   const keyValues = yield* KeyValues;
   const link = yield* EngineLink;
@@ -728,25 +735,34 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     ),
     Effect.fnUntraced(function* ({ definition, trigger }) {
       const hookId = hookIdOf(definition.name, trigger.name);
-      const token = yield* store.hookToken(hookId, yield* random.uuidV4());
+      yield* hookTokens.ensure(hookId);
       return {
         hookId,
-        token,
         trigger,
         workflow: definition.name,
         name: trigger.name,
-        path: `/api/hooks/${encodeURIComponent(hookId)}/${token}`,
       };
     }),
   );
+  const hookPath = (hookId: string, token: string) =>
+    `/api/hooks/${encodeURIComponent(hookId)}/${token}`;
   const hookStarts = new Map<string, ReadonlyArray<number>>();
   const deliver: Workflows["Service"]["deliver"] = Effect.fn("Workflows.deliver")(
     function* (delivery) {
       const hook = hooks.find((candidate) => candidate.hookId === delivery.hookId);
+      if (hook === undefined) return Option.none();
+      const stored = yield* hookTokens.current(hook.hookId).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Could not read a workflow hook token", {
+            hookId: hook.hookId,
+            error,
+          }).pipe(Effect.as(Option.none<string>())),
+        ),
+      );
       // A wrong token reads the same as an unknown hook, so the URL does not say which exist.
       const known =
-        hook !== undefined &&
-        (yield* constantTimeEquals(delivery.token, hook.token).pipe(
+        Option.isSome(stored) &&
+        (yield* constantTimeEquals(delivery.token, stored.value).pipe(
           Effect.provideService(Digest.Digest, digest),
           Effect.orElseSucceed(() => false),
         ));
@@ -780,6 +796,24 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           Effect.provideService(WorkflowRunProvenance.WorkflowTriggerOrigin, true),
         ),
       );
+    },
+  );
+  const rotateHook: Workflows["Service"]["rotateHook"] = Effect.fn("Workflows.rotateHook")(
+    function* (workflow, name) {
+      const id = hookIdOf(workflow, name);
+      const hook = hooks.find(
+        (candidate) =>
+          candidate.hookId === id && candidate.workflow === workflow && candidate.name === name,
+      );
+      if (hook === undefined) return yield* new WorkflowHookNotFoundError({ workflow, hook: name });
+      const existing = yield* hookTokens.current(id);
+      if (Option.isNone(existing)) return yield* new WorkflowHookRotationFailedError();
+      let token = yield* hookTokens.fresh;
+      while (token === existing.value) token = yield* hookTokens.fresh;
+      if (!(yield* hookTokens.replace(id, token))) {
+        return yield* new WorkflowHookRotationFailedError();
+      }
+      return { workflow: hook.workflow, name: hook.name, path: hookPath(id, token) };
     },
   );
 
@@ -1801,7 +1835,22 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
 
   return Workflows.of({
     start,
-    hooks: Effect.succeed(hooks.map(({ workflow, name, path }) => ({ workflow, name, path }))),
+    hooks: Effect.forEach(hooks, (hook) =>
+      hookTokens.current(hook.hookId).pipe(
+        Effect.flatMap((token) =>
+          Option.match(token, {
+            onNone: () => Effect.fail(new WorkflowHookRotationFailedError()),
+            onSome: (current) =>
+              Effect.succeed({
+                workflow: hook.workflow,
+                name: hook.name,
+                path: hookPath(hook.hookId, current),
+              }),
+          }),
+        ),
+      ),
+    ),
+    rotateHook,
     // A cancelled run whose cleanup has not worked yet still needs its version to run it.
     unfinished: Effect.map(
       Effect.all([store.unfinished, store.runsToEnd(END_STEP, END_TRIES)]),
@@ -1950,6 +1999,7 @@ export const layer = (
   return Layer.effect(Workflows, make(registered)).pipe(
     Layer.provide(layerDefinitions),
     Layer.provide(store),
+    Layer.provide(workflowHookTokensLayer),
     Layer.provide(Layer.merge(layerKeyValues, layerEngineLink)),
     Layer.provide(
       registered.length === 0

@@ -15,8 +15,16 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import {
+  layer as workflowHookTokensLayer,
+  WorkflowHookTokens,
+} from "../workflows/WorkflowHookTokens.ts";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
-import { PROJECT_MEMBER_SCOPES, ProjectMemberGrants } from "./ProjectMemberGrants.ts";
+import {
+  type MemberEntry,
+  PROJECT_MEMBER_SCOPES,
+  ProjectMemberGrants,
+} from "./ProjectMemberGrants.ts";
 
 /** Settings' member management: who the members are, what they reach and how they pair. */
 export class ProjectMembersAdmin extends Context.Service<
@@ -42,22 +50,47 @@ export const makeAdmin = Effect.gen(function* () {
   const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const hookTokens = yield* WorkflowHookTokens;
   const random = yield* SecureRandom.SecureRandom;
   const failed = () => new ProjectMemberError({ reason: "failed" });
+  const losesSharedProjectAccess = Effect.fn("ProjectMembersAdmin.losesSharedProjectAccess")(
+    function* (previous: MemberEntry, entry: MemberEntry | undefined) {
+      for (const [projectId, previousRole] of previous.roles) {
+        const nextRole = entry?.roles.get(projectId);
+        if (nextRole === previousRole) continue;
+        const lost = nextRole === undefined || (previousRole === "editor" && nextRole === "viewer");
+        if (!lost) continue;
+        if (yield* grants.isSharedProject(projectId)) return true;
+      }
+      return false;
+    },
+  );
   // Work the member can no longer run is settled with the change, not left for its start check.
-  const writeGrants = (memberId: string, entry: Parameters<typeof grants.write>[1]) =>
-    grants.write(memberId, entry).pipe(
-      Effect.andThen(
-        orchestrator.cancelRevokedMemberRuns(memberId).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Failed to settle a member's runs after a grant change", {
-              memberId,
-              cause,
-            }),
-          ),
+  const writeGrants = Effect.fn("ProjectMembersAdmin.writeGrants")(function* (
+    memberId: string,
+    entry: Parameters<typeof grants.write>[1],
+  ) {
+    const previous = yield* grants.member(memberId);
+    if (Option.isSome(previous) && (yield* losesSharedProjectAccess(previous.value, entry))) {
+      yield* hookTokens.rotateAll.pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Failed to rotate workflow hook tokens before changing member grants", {
+            memberId,
+            error,
+          }).pipe(Effect.andThen(Effect.fail(failed()))),
         ),
+      );
+    }
+    yield* grants.write(memberId, entry);
+    yield* orchestrator.cancelRevokedMemberRuns(memberId).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Failed to settle a member's runs after a grant change", {
+          memberId,
+          cause,
+        }),
       ),
     );
+  });
 
   const list: ProjectMembersAdmin["Service"]["list"] = Effect.fn("ProjectMembersAdmin.list")(
     function* () {
@@ -156,4 +189,6 @@ export const makeAdmin = Effect.gen(function* () {
   return ProjectMembersAdmin.of({ list, upsert, remove, createPairing });
 });
 
-export const layerAdmin = Layer.effect(ProjectMembersAdmin, makeAdmin);
+export const layerAdmin = Layer.effect(ProjectMembersAdmin, makeAdmin).pipe(
+  Layer.provide(workflowHookTokensLayer),
+);

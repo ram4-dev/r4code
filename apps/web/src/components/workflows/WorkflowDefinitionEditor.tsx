@@ -31,6 +31,7 @@ import {
   isSaveChord,
   staleAfterSave,
 } from "./WorkflowDefinitionEditor.logic";
+import { WorkflowHooksSection } from "./WorkflowHooksSection";
 import { WorkflowsEmpty } from "./WorkflowsEmpty";
 
 type DefinitionEditor = Editor<"file", undefined, undefined>;
@@ -585,6 +586,7 @@ export default function WorkflowDefinitionEditor({
               ))}
             </ul>
           )}
+          <WorkflowHooksSection environmentId={environmentId} />
         </div>
       </div>
     </div>

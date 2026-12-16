@@ -18,6 +18,10 @@ import * as Stream from "effect/Stream";
 
 import type { WebhookRequest } from "./triggers.ts";
 import type { WorkflowActionCaller } from "./WorkflowActionProvenance.ts";
+import {
+  WorkflowHookNotFoundError,
+  WorkflowHookRotationFailedError,
+} from "./WorkflowHookTokens.ts";
 import type * as WorkflowStore from "./WorkflowStore.ts";
 
 export type { WorkflowActionCaller } from "./WorkflowActionProvenance.ts";
@@ -76,7 +80,9 @@ export type WorkflowError =
   | WorkflowNotRegisteredError
   | WorkflowRunNotFoundError
   | WorkflowInputError
-  | WorkflowHookBusyError;
+  | WorkflowHookBusyError
+  | WorkflowHookNotFoundError
+  | WorkflowHookRotationFailedError;
 
 export class Workflows extends Context.Service<
   Workflows,
@@ -184,7 +190,12 @@ export class Workflows extends Context.Service<
       ReadonlyArray<{ readonly workflow: string; readonly version: number }>
     >;
     /** The hook URLs of the registered workflows. */
-    readonly hooks: Effect.Effect<ReadonlyArray<WorkflowHook>, WorkflowInputError>;
+    readonly hooks: Effect.Effect<ReadonlyArray<WorkflowHook>, WorkflowError>;
+    /** Replace one registered hook's token and return its new path. */
+    readonly rotateHook: (
+      workflow: string,
+      name: string,
+    ) => Effect.Effect<WorkflowHook, WorkflowError>;
     /**
      * Start the run a request to a hook asks for. Nothing, for a hook or token that is not known.
      * `deliveryId` names the delivery when its carrier vouches for one, so its retry is one run.
@@ -248,6 +259,9 @@ export const disabled = Workflows.of({
   questions: Effect.succeed([]),
   unfinished: Effect.succeed([]),
   hooks: Effect.succeed([]),
+  rotateHook: Effect.fn("Workflows.disabled.rotateHook")(function* (workflow, name) {
+    return yield* new WorkflowHookNotFoundError({ workflow, hook: name });
+  }),
   deliver: Effect.fn("Workflows.deliver")(function* () {
     return yield* Effect.succeed(Option.none<{ readonly runId: string }>());
   }),
@@ -298,6 +312,7 @@ export const off = Workflows.of({
   about: refuseOff,
   questions: refuseOff(),
   hooks: refuseOff(),
+  rotateHook: refuseOff,
   stored: refuseOff,
   storeSet: refuseOff,
   storeDelete: refuseOff,

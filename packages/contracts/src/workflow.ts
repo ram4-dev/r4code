@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 
+import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { IssueRef } from "./issue.ts";
 import { PullRequestRef } from "./pullRequest.ts";
 
@@ -127,6 +128,13 @@ export const WorkflowHook = Schema.Struct({
   path: Schema.String,
 });
 export type WorkflowHook = typeof WorkflowHook.Type;
+
+/** The registered webhook hook whose bearer token the owner rotates. */
+export const WorkflowHookRotateInput = Schema.Struct({
+  workflow: TrimmedNonEmptyString,
+  name: TrimmedNonEmptyString,
+});
+export type WorkflowHookRotateInput = typeof WorkflowHookRotateInput.Type;
 
 /** What a client shows of workflows: recent runs, newest first, and the questions still open. */
 /** A workflow this server has registered, at its newest version, and what starts it. */

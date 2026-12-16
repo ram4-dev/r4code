@@ -430,18 +430,58 @@ workflow(
 test("rehearsal entry refuses launches without a verified sandbox", async () => {
   expect(NodeFS.existsSync(REHEARSAL_PRELOAD)).toBe(true);
   const preloadUrl = pathToFileURL(REHEARSAL_PRELOAD).href;
+  const supervisedArgs = (canonicalHome: string, preloadUrl: string) => [
+    "--permission",
+    "--allow-fs-read=*",
+    `--allow-fs-write=${canonicalHome}`,
+    "--allow-net",
+    "--import",
+    preloadUrl,
+  ];
   const cases = [
-    { name: "no permission flags or preload", nodeArgs: [] as ReadonlyArray<string>, extraEnv: {} },
     {
-      name: "hostile NODE_OPTIONS widening grants",
-      nodeArgs: [] as ReadonlyArray<string>,
-      extraEnv: { NODE_OPTIONS: "--allow-child-process --allow-fs-write=*" },
+      name: "no permission flags or preload",
+      nodeArgs: (_canonicalHome: string, _preloadUrl: string): ReadonlyArray<string> => [],
+      extraEnv: (_canonicalHome: string, _outside: string): Record<string, string> => ({}),
     },
-    { name: "missing preload", nodeArgs: [] as ReadonlyArray<string>, extraEnv: {} },
-    { name: "missing net grant", nodeArgs: [] as ReadonlyArray<string>, extraEnv: {} },
+    {
+      name: "hostile NODE_OPTIONS widening grants with supervised flags",
+      nodeArgs: supervisedArgs,
+      extraEnv: (): Record<string, string> => ({
+        NODE_OPTIONS: "--allow-child-process --allow-fs-write=*",
+      }),
+    },
+    {
+      name: "missing preload",
+      nodeArgs: (canonicalHome: string): ReadonlyArray<string> => [
+        "--permission",
+        "--allow-fs-read=*",
+        `--allow-fs-write=${canonicalHome}`,
+        "--allow-net",
+      ],
+      extraEnv: (): Record<string, string> => ({}),
+    },
+    {
+      name: "missing net grant",
+      nodeArgs: (canonicalHome: string, preloadUrl: string): ReadonlyArray<string> => [
+        "--permission",
+        "--allow-fs-read=*",
+        `--allow-fs-write=${canonicalHome}`,
+        "--import",
+        preloadUrl,
+      ],
+      extraEnv: (): Record<string, string> => ({}),
+    },
+    {
+      name: "extra write grant via NODE_OPTIONS on supervised flags without supervisor",
+      nodeArgs: supervisedArgs,
+      extraEnv: (_canonicalHome: string, outside: string): Record<string, string> => ({
+        NODE_OPTIONS: `--allow-fs-write=${outside}`,
+      }),
+    },
   ];
 
-  for (const [index, testCase] of cases.entries()) {
+  for (const testCase of cases) {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "r4code-rehearsal-deny-"));
     const home = NodePath.join(root, "home");
     const outside = NodePath.join(root, "outside");
@@ -450,28 +490,7 @@ test("rehearsal entry refuses launches without a verified sandbox", async () => 
     const canonicalHome = NodeFS.realpathSync(home);
     const port = await allocatePort();
     const origin = `http://127.0.0.1:${port}`;
-    const baseFlags = [
-      "--permission",
-      "--allow-fs-read=*",
-      `--allow-fs-write=${canonicalHome}`,
-    ];
-    let nodeArgs: ReadonlyArray<string>;
-    if (index === 0) {
-      nodeArgs = [];
-    } else if (index === 1) {
-      nodeArgs = [
-        "--permission",
-        "--allow-fs-read=*",
-        `--allow-fs-write=${canonicalHome}`,
-        "--allow-net",
-        "--import",
-        preloadUrl,
-      ];
-    } else if (index === 2) {
-      nodeArgs = [...baseFlags, "--allow-net"];
-    } else {
-      nodeArgs = [...baseFlags, "--import", preloadUrl];
-    }
+    const nodeArgs = testCase.nodeArgs(canonicalHome, preloadUrl);
     try {
       const child = NodeChildProcess.spawnSync(
         process.execPath,
@@ -492,7 +511,7 @@ test("rehearsal entry refuses launches without a verified sandbox", async () => 
           env: {
             ...cliEnv(home),
             R4CODE_REHEARSAL_SANDBOX_CHILD: "1",
-            ...testCase.extraEnv,
+            ...testCase.extraEnv(canonicalHome, outside),
           },
           encoding: "utf8",
           timeout: 15_000,
@@ -502,7 +521,7 @@ test("rehearsal entry refuses launches without a verified sandbox", async () => 
       expect(
         `${child.stdout}\n${child.stderr}`,
         testCase.name,
-      ).toMatch(/rehearsal|permission|sandbox|Node 25|preload|grant/i);
+      ).toMatch(/rehearsal|permission|sandbox|Node 25|preload|grant|execArgv|NODE_OPTIONS|argv/i);
       const listening = await fetch(origin, { signal: AbortSignal.timeout(1_000) }).then(
         () => true,
         () => false,

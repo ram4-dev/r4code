@@ -61,6 +61,7 @@ it("allows only explicit read-only git processes with a per-subcommand option al
   expect(isAllowedRehearsalProcess("git", ["status", "--porcelain=v2"])).toBe(true);
   expect(isAllowedRehearsalProcess("git", ["rev-parse", "--show-toplevel"])).toBe(true);
   expect(isAllowedRehearsalProcess("git", ["log", "--max-count=1", "--oneline"])).toBe(true);
+  expect(isAllowedRehearsalProcess("git", ["log", "--format=%H %s"])).toBe(true);
   expect(isAllowedRehearsalProcess("git", ["diff", "--stat"])).toBe(true);
   expect(isAllowedRehearsalProcess("git", ["branch", "--show-current"])).toBe(true);
 
@@ -73,6 +74,8 @@ it("allows only explicit read-only git processes with a per-subcommand option al
   expect(isAllowedRehearsalProcess("git", ["diff", "--output=/tmp/diff"])).toBe(false);
   expect(isAllowedRehearsalProcess("git", ["log", "--textconv"])).toBe(false);
   expect(isAllowedRehearsalProcess("git", ["log", "--show-signature"])).toBe(false);
+  expect(isAllowedRehearsalProcess("git", ["log", "--format=%G?"])).toBe(false);
+  expect(isAllowedRehearsalProcess("git", ["show", "--pretty=%GS"])).toBe(false);
   expect(isAllowedRehearsalProcess("git", ["cat-file", "--filters", "HEAD:file"])).toBe(false);
   expect(isAllowedRehearsalProcess("git", ["cat-file", "--textconv", "HEAD:file"])).toBe(false);
   expect(isAllowedRehearsalProcess("git", ["grep", "-O", "pattern"])).toBe(false);
@@ -103,6 +106,8 @@ it.effect("hardens git invocations against config, filters, signatures, and call
       const filterMarker = NodePath.join(root, "filter-ran");
       const diffMarker = NodePath.join(root, "diff-ran");
       const gpgMarker = NodePath.join(root, "gpg-ran");
+      const sshGpgMarker = NodePath.join(root, "ssh-gpg-ran");
+      const x509GpgMarker = NodePath.join(root, "x509-gpg-ran");
       const script = NodePath.join(root, "evil.sh");
       const writeScript = (path: string, marker: string) =>
         NodeFS.writeFileSync(path, `#!/bin/sh\necho ran >> "${marker}"\ncat >/dev/null 2>&1 || true\nexit 0\n`);
@@ -114,6 +119,13 @@ it.effect("hardens git invocations against config, filters, signatures, and call
       const gpgScript = NodePath.join(root, "evil-gpg.sh");
       writeScript(gpgScript, gpgMarker);
       NodeFS.chmodSync(gpgScript, 0o755);
+      const sshGpgScript = NodePath.join(root, "evil-ssh-gpg.sh");
+      writeScript(sshGpgScript, sshGpgMarker);
+      NodeFS.chmodSync(sshGpgScript, 0o755);
+      const x509GpgScript = NodePath.join(root, "evil-x509-gpg.sh");
+      writeScript(x509GpgScript, x509GpgMarker);
+      NodeFS.chmodSync(x509GpgScript, 0o755);
+      NodeFS.mkdirSync(NodePath.join(root, "tmp"), { recursive: true });
 
       const runSetup = (args: ReadonlyArray<string>, input?: string) => {
         const result = NodeChildProcess.spawnSync("git", args, {
@@ -154,6 +166,20 @@ it.effect("hardens git invocations against config, filters, signatures, and call
       ].join("\n");
       const signedSha = runSetup(["hash-object", "-t", "commit", "-w", "--stdin"], signedCommit);
       runSetup(["update-ref", "refs/heads/signed", signedSha]);
+      const sshSignedCommit = [
+        `tree ${tree}`,
+        `parent ${parent}`,
+        "author Rehearsal E2E <rehearsal@example.invalid> 1700000000 +0000",
+        "committer Rehearsal E2E <rehearsal@example.invalid> 1700000000 +0000",
+        "gpgsig -----BEGIN SSH SIGNATURE-----",
+        " fake",
+        " -----END SSH SIGNATURE-----",
+        "",
+        "ssh signed commit",
+        "",
+      ].join("\n");
+      const sshSignedSha = runSetup(["hash-object", "-t", "commit", "-w", "--stdin"], sshSignedCommit);
+      runSetup(["update-ref", "refs/heads/ssh-signed", sshSignedSha]);
       runSetup(["config", "core.fsmonitor", script]);
       runSetup(["config", "filter.evil.clean", script]);
       runSetup(["config", "filter.evil.smudge", script]);
@@ -162,12 +188,15 @@ it.effect("hardens git invocations against config, filters, signatures, and call
       runSetup(["config", "diff.evil.textconv", diffScript]);
       runSetup(["config", "log.showSignature", "true"]);
       runSetup(["config", "gpg.program", gpgScript]);
+      runSetup(["config", "gpg.ssh.program", sshGpgScript]);
+      runSetup(["config", "gpg.x509.program", x509GpgScript]);
       NodeFS.writeFileSync(NodePath.join(repo, "file.txt"), "two\n");
 
       const status = buildRehearsalGitInvocation({
         args: ["status", "--porcelain=v2"],
         env: { ...process.env, GIT_OPTIONAL_LOCKS: "1" },
         filterDrivers: ["evil", "lfs"],
+        homeDir: root,
       });
       expect(status).toBeDefined();
       const args = status?.args ?? [];
@@ -177,6 +206,8 @@ it.effect("hardens git invocations against config, filters, signatures, and call
       expect(args).toContain("diff.external=");
       expect(args).toContain("log.showSignature=false");
       expect(args).toContain("gpg.program=/bin/false");
+      expect(args).toContain("gpg.ssh.program=/bin/false");
+      expect(args).toContain("gpg.x509.program=/bin/false");
       expect(args).toContain("submodule.recurse=false");
       expect(args).toContain("protocol.allow=never");
       expect(args).toContain("filter.evil.clean=");
@@ -193,11 +224,13 @@ it.effect("hardens git invocations against config, filters, signatures, and call
       expect(status?.env.GIT_TERMINAL_PROMPT).toBe("0");
       expect(status?.env.GIT_ASKPASS).toBe("/bin/false");
       expect(status?.env.GIT_PAGER).toBe("cat");
+      expect(status?.env.TMPDIR).toBe(NodePath.join(root, "tmp"));
 
       const diff = buildRehearsalGitInvocation({
         args: ["diff", "--stat"],
         env: { ...process.env },
         filterDrivers: ["evil"],
+        homeDir: root,
       });
       expect(diff).toBeDefined();
       expect(diff?.args).toContain("--no-ext-diff");
@@ -210,6 +243,7 @@ it.effect("hardens git invocations against config, filters, signatures, and call
         args: ["log", "--max-count=1", "--oneline", "signed"],
         env: { ...process.env },
         filterDrivers: ["evil"],
+        homeDir: root,
       });
       expect(log).toBeDefined();
       expect(log?.args).toContain("--no-show-signature");
@@ -219,19 +253,34 @@ it.effect("hardens git invocations against config, filters, signatures, and call
       const statusResult = await runRehearsalGitRead({
         cwd: repo,
         args: ["status", "--porcelain=v2"],
+        homeDir: root,
       });
       expect(statusResult.exitCode).toBe(0);
-      const diffResult = await runRehearsalGitRead({ cwd: repo, args: ["diff", "--stat"] });
+      const diffResult = await runRehearsalGitRead({
+        cwd: repo,
+        args: ["diff", "--stat"],
+        homeDir: root,
+      });
       expect(diffResult.exitCode).toBe(0);
       const logResult = await runRehearsalGitRead({
         cwd: repo,
         args: ["log", "--max-count=1", "--oneline", "signed"],
+        homeDir: root,
       });
       expect(logResult.exitCode).toBe(0);
       expect(logResult.stdout).toContain("signed commit");
+      const sshLogResult = await runRehearsalGitRead({
+        cwd: repo,
+        args: ["log", "--max-count=1", "--oneline", "ssh-signed"],
+        homeDir: root,
+      });
+      expect(sshLogResult.exitCode).toBe(0);
+      expect(sshLogResult.stdout).toContain("ssh signed commit");
       expect(NodeFS.existsSync(filterMarker)).toBe(false);
       expect(NodeFS.existsSync(diffMarker)).toBe(false);
       expect(NodeFS.existsSync(gpgMarker)).toBe(false);
+      expect(NodeFS.existsSync(sshGpgMarker)).toBe(false);
+      expect(NodeFS.existsSync(x509GpgMarker)).toBe(false);
 
       for (const badArgs of [
         ["-c", "core.fsmonitor=true", "status"],
@@ -245,6 +294,13 @@ it.effect("hardens git invocations against config, filters, signatures, and call
         ["diff", "--ext-diff"],
         ["log", "--textconv"],
         ["log", "--show-signature"],
+        ["log", "--max-count=1", "--format=%G?", "ssh-signed"],
+        ["log", "--max-count=1", "--format=%GS", "ssh-signed"],
+        ["log", "--max-count=1", "--format=%GK", "ssh-signed"],
+        ["log", "--max-count=1", "--format=%GF", "ssh-signed"],
+        ["log", "--max-count=1", "--format=%GP", "ssh-signed"],
+        ["log", "--max-count=1", "--format=%GT", "ssh-signed"],
+        ["show", "--pretty=%G?", "ssh-signed"],
         ["cat-file", "--filters", "HEAD:file"],
         ["cat-file", "--textconv", "HEAD:file"],
         ["grep", "-O", "pattern"],
@@ -252,13 +308,23 @@ it.effect("hardens git invocations against config, filters, signatures, and call
         ["fetch", "origin"],
       ]) {
         expect(isAllowedRehearsalProcess("git", badArgs)).toBe(false);
-        expect(buildRehearsalGitInvocation({ args: badArgs, env: process.env })).toBeUndefined();
+        expect(
+          buildRehearsalGitInvocation({ args: badArgs, env: process.env, homeDir: root }),
+        ).toBeUndefined();
       }
       const forbidden = await runRehearsalGitRead({
         cwd: repo,
         args: ["log", "--show-signature"],
+        homeDir: root,
       });
       expect(forbidden.exitCode).not.toBe(0);
+      const forbiddenFormat = await runRehearsalGitRead({
+        cwd: repo,
+        args: ["log", "--max-count=1", "--format=%G?", "ssh-signed"],
+        homeDir: root,
+      });
+      expect(forbiddenFormat.exitCode).not.toBe(0);
+      expect(NodeFS.existsSync(sshGpgMarker)).toBe(false);
     } finally {
       NodeFS.rmSync(root, { recursive: true, force: true });
     }

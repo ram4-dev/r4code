@@ -6,6 +6,7 @@ import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { pathToFileURL } from "node:url";
 import * as Effect from "effect/Effect";
 import {
   REHEARSAL_PRELOAD_PATH,
@@ -271,13 +272,15 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
         host: "127.0.0.1",
         port: ownPort,
       });
-      expect(nodeArgs).toContain("--permission");
-      expect(nodeArgs).toContain(`--allow-fs-write=${canonicalHome}`);
-      expect(nodeArgs).toContain("--allow-net");
-      expect(nodeArgs).not.toContain("--allow-child-process");
-      expect(nodeArgs).not.toContain("--allow-worker");
-      expect(nodeArgs).not.toContain("--allow-addons");
       expect(REHEARSAL_PRELOAD_PATH.endsWith(".mjs")).toBe(true);
+      expect(nodeArgs).toEqual([
+        "--permission",
+        "--allow-fs-read=*",
+        `--allow-fs-write=${canonicalHome}`,
+        "--allow-net",
+        "--import",
+        pathToFileURL(REHEARSAL_PRELOAD_PATH).href,
+      ]);
 
       const child = NodeChildProcess.spawnSync(process.execPath, [...nodeArgs, probePath], {
         cwd: home,
@@ -391,6 +394,7 @@ it("strips every NODE_* variable from the rehearsal child environment", () => {
     port: 4444,
   });
   expect(Object.keys(env).filter((key) => key.startsWith("NODE_"))).toEqual([]);
+  expect(env.NODE_OPTIONS).toBeUndefined();
   expect(env.PATH).toBe("/usr/bin");
   expect(env.HOME).toBe("/home/test");
   expect(env.LANG).toBe("C.UTF-8");

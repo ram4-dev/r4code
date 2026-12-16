@@ -56,6 +56,7 @@ it("bounds supervisor output and never runs a disallowed git command", async () 
   const repo = NodePath.join(root, "repo");
   try {
     NodeFS.mkdirSync(repo, { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(root, "tmp"), { recursive: true });
     runGit(repo, ["init", "-q", "-b", "main"]);
     NodeFS.writeFileSync(NodePath.join(repo, "README.md"), "# rehearsal\n");
     runGit(repo, ["add", "-A"]);
@@ -75,26 +76,32 @@ it("bounds supervisor output and never runs a disallowed git command", async () 
     expect(REHEARSAL_SUPERVISOR_LIMITS.timeoutMs).toBeGreaterThan(0);
     expect(REHEARSAL_SUPERVISOR_LIMITS.timeoutMs).toBeLessThanOrEqual(60_000);
 
-    const ok = await handleRehearsalSupervisorMessage({
-      type: "git",
-      args: ["status", "--porcelain=v2"],
-      cwd: repo,
-    });
+    const ok = await handleRehearsalSupervisorMessage(
+      {
+        type: "git",
+        args: ["status", "--porcelain=v2"],
+        cwd: repo,
+      },
+      { homeDir: root },
+    );
     expect(ok.ok).toBe(true);
     expect(ok.exitCode).toBe(0);
 
     const oversized = await handleRehearsalSupervisorMessage(
       { type: "git", args: ["rev-parse", "--show-toplevel"], cwd: repo },
-      { maxOutputBytes: 4 },
+      { maxOutputBytes: 4, homeDir: root },
     );
     expect(oversized.ok).toBe(false);
     expect(oversized.error).toMatch(/output|size|large|limit/i);
 
-    const disallowed = await handleRehearsalSupervisorMessage({
-      type: "git",
-      args: ["fetch", "origin"],
-      cwd: repo,
-    });
+    const disallowed = await handleRehearsalSupervisorMessage(
+      {
+        type: "git",
+        args: ["fetch", "origin"],
+        cwd: repo,
+      },
+      { homeDir: root },
+    );
     expect(disallowed.ok).toBe(false);
     expect(disallowed.error).toMatch(/allow|denied|rejected|git/i);
   } finally {

@@ -818,7 +818,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     if (engine === undefined) {
       return yield* new WorkflowNotRegisteredError({ workflow: row.engine_tag });
     }
-    if (row.ended_at !== null) return;
+    if (row.ended_at !== null) return false;
     resuming.add(runId);
     const resumed = yield* Effect.gen(function* () {
       // Marked first: once the engine is resumed, the step may fail again and pause the run, and
@@ -848,12 +848,16 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       yield* store.runUnheld(runId);
       return true;
     }).pipe(Effect.ensuring(Effect.sync(() => resuming.delete(runId))));
-    if (resumed === "queued") return yield* placesFreed;
+    if (resumed === "queued") {
+      yield* placesFreed;
+      return true;
+    }
     // Read once `resuming` is clear, so a wake held back meanwhile is among them.
-    if (!resumed) return;
+    if (!resumed) return false;
     for (const wait of yield* store.waitsClaimed(runId)) {
       yield* send(wait, WorkflowStore.jsonValue(wait.woke_json ?? "null") as typeof Woke.Type);
     }
+    return true;
   });
   const resume: Workflows["Service"]["resume"] = Effect.fn("Workflows.resume")(
     function* (runId, options) {
@@ -876,8 +880,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       } else if (caller.kind === "owner" && Option.isSome(sql)) {
         yield* WorkflowRunProvenance.sealWorkflowRunOwner(sql.value, runId);
       }
-      yield* store.runResumedBy(runId, resumer);
-      return yield* resumeRun(runId);
+      const resumed = yield* resumeRun(runId);
+      if (resumed) yield* store.runResumedBy(runId, resumer);
     },
   );
 
@@ -1326,7 +1330,14 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       ...(caller.kind === "member" ? { requestedByMemberId: caller.memberId } : {}),
       answeredAt: DateTime.formatIso(yield* DateTime.now),
     };
-    let sender = (yield* store.mailSender(options.id)) ?? arrived;
+    const senderMismatch = (stored: WorkflowStore.SignalSender | undefined) =>
+      stored !== undefined && stored.requestedByMemberId !== arrived.requestedByMemberId;
+    if (senderMismatch(yield* store.mailSender(options.id))) {
+      return yield* new WorkflowInputError({
+        problem: "This signal id already belongs to another sender.",
+      });
+    }
+    const sender = arrived;
     // One signal per wait: a wait another signal took first sends this one to the next.
     while (true) {
       const wait = yield* store.waitAt(address);
@@ -1400,8 +1411,12 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       return yield* actionRefused();
     }
     yield* store.mailPut({ signalId: options.id, address, valueJson, expiresAt, sender });
-    // A copy the same signal kept first, while this one looked for a wait, is the one that stays.
-    sender = (yield* store.mailSender(options.id)) ?? sender;
+    // A copy another sender kept first, while this one looked for a wait, is not this call's signal.
+    if (senderMismatch(yield* store.mailSender(options.id))) {
+      return yield* new WorkflowInputError({
+        problem: "This signal id already belongs to another sender.",
+      });
+    }
     // The wait may have opened and looked for mail between the look above and this write.
     while (true) {
       const late = yield* store.waitAt(address);

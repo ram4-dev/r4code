@@ -676,3 +676,87 @@ it.effect("member signal validation fails closed when grants are unavailable", (
     }),
   ),
 );
+
+it.effect("a member cannot reuse a buffered owner signal id to wake a destination run", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({ "member:bea": [["p2", "editor"]] });
+    yield* runWorkflows(
+      [channelGate],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const address = { workflow: "channelGate", channel: "shared" };
+        assert.equal(
+          yield* workflows.signal(address, 123, { id: "dup", caller: { kind: "owner" } }),
+          "buffered",
+        );
+        const run = yield* workflows.start(
+          "channelGate",
+          {},
+          { idempotencyKey: "dup-channel", subject: subjectOn("p1") },
+        );
+        yield* workflows.waitFor(
+          run.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        const refused = yield* workflows
+          .signal(address, "bea-value", {
+            id: "dup",
+            caller: { kind: "member", memberId: "member:bea" },
+          })
+          .pipe(Effect.flip);
+        assert.equal(refused._tag, "WorkflowInputError");
+        assert.equal((yield* workflows.get(run.runId)).run.status, "waiting");
+        assert.equal(
+          yield* workflows.signal(address, "owner-value", {
+            id: "dup",
+            caller: { kind: "owner" },
+          }),
+          "delivered",
+        );
+        const done = yield* workflows.waitFor(run.runId, status("completed"));
+        assert.equal(done.result, "owner-value");
+      }),
+    );
+  }),
+);
+
+it.effect("a resume on a run that does not resume leaves the last resumer alone", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+    const flaky = makeFlaky();
+    yield* runWorkflows(
+      [flaky.definition],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        flaky.failures.count = 0;
+        const completed = yield* workflows.start(
+          "flaky",
+          {},
+          { idempotencyKey: "resume-completed" },
+        );
+        yield* workflows.waitFor(completed.runId, status("completed"));
+        yield* workflows.resume(completed.runId, {
+          caller: { kind: "member", memberId: "member:bea" },
+        });
+        assert.isNull((yield* rowOf(completed.runId)).resumed_by_member_id);
+
+        flaky.failures.count = 1;
+        const paused = yield* workflows.start(
+          "flaky",
+          {},
+          { idempotencyKey: "resume-then-finish" },
+        );
+        yield* workflows.waitFor(paused.runId, status("paused"));
+        yield* workflows.resume(paused.runId, {
+          caller: { kind: "member", memberId: "member:bea" },
+        });
+        yield* workflows.waitFor(paused.runId, status("completed"));
+        assert.equal((yield* rowOf(paused.runId)).resumed_by_member_id, "member:bea");
+        yield* workflows.resume(paused.runId, { caller: { kind: "owner" } });
+        assert.equal((yield* rowOf(paused.runId)).resumed_by_member_id, "member:bea");
+      }),
+    );
+  }),
+);

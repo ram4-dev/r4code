@@ -27,6 +27,22 @@
         }
       }
     },
+    "invariant.rehearsal_blocks_external_effects": {
+      "verifier_files": {
+        "apps/server/src/rehearsal/RehearsalBoundaries.test.ts": {
+          "content_hash": "bf76f534d28804ec00d77a13f0dafc64b2cd4dd51e3d5b21fbb268a141b57067"
+        },
+        "apps/server/src/rehearsal/RehearsalMcpStatus.test.ts": {
+          "content_hash": "2e60cbfd1223be0be4d1764ada84824f8cfe15f6e1630380e4e097243f715a6a"
+        },
+        "apps/server/src/rehearsal/RehearsalPolicy.test.ts": {
+          "content_hash": "423f51196a57577366f5edbcf0f31d980b38bce1fd2de9d4131442de83d3fa6f"
+        },
+        "scripts/e2e/rehearsal-server.spec.ts": {
+          "content_hash": "8501161e22c3afb73e98ab387f8fd6cf3add35feceaea69074c84291c9b70154"
+        }
+      }
+    },
     "invariant.thread_call_ends_once": {
       "verifier_files": {
         "apps/server/src/threadCall/OpenAiRealtimeVoice.test.ts": {

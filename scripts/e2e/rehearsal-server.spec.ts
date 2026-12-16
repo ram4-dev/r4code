@@ -1,0 +1,394 @@
+// @effect-diagnostics nodeBuiltinImport:off globalFetch:off globalTimers:off globalConsole:off
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeWS from "@effect/platform-node/NodeWS";
+import { ORCHESTRATION_PROTOCOL_VERSION, WS_METHODS, WsRpcGroup } from "@t3tools/contracts";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import { RpcClient, RpcSerialization } from "effect/rpc";
+import { Socket } from "effect/socket";
+import { expect, test } from "./fixtures.ts";
+import { callMcpTool, type McpToolCallResult } from "./mcp.ts";
+import { cliEnv, runServerCli } from "./server-api.ts";
+import { REPO_ROOT, SERVER_BIN } from "./state.ts";
+
+const LOG_LIMIT = 40_000;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function redact(text: string): string {
+  return text
+    .replace(/(Pairing URL:\s*)\S+/g, "$1<redacted>")
+    .replace(/(App link:\s*)\S+/g, "$1<redacted>")
+    .replace(/(Token:\s*)\S+/g, "$1<redacted>")
+    .replace(/(pair#token=)\S+/g, "$1<redacted>")
+    .replace(/([?&]token=)[^&\s]+/g, "$1<redacted>")
+    .replace(/Bearer\s+\S+/gi, "Bearer <redacted>");
+}
+
+function runGit(cwd: string, args: ReadonlyArray<string>): string {
+  const result = NodeChildProcess.spawnSync("git", args, {
+    cwd,
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "Rehearsal E2E",
+      GIT_AUTHOR_EMAIL: "rehearsal@example.invalid",
+      GIT_COMMITTER_NAME: "Rehearsal E2E",
+      GIT_COMMITTER_EMAIL: "rehearsal@example.invalid",
+    },
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(
+      `git ${args.join(" ")} failed (status ${result.status ?? "null"}):\n${result.stderr ?? ""}`,
+    );
+  }
+  return (result.stdout ?? "").trim();
+}
+
+async function allocatePort(): Promise<number> {
+  return await new Promise<number>((resolve, reject) => {
+    const server = NodeNet.createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      server.close((error) => {
+        if (error) reject(error);
+        else resolve(port);
+      });
+    });
+  });
+}
+
+async function waitForServer(
+  child: NodeChildProcess.ChildProcess,
+  origin: string,
+  log: () => string,
+): Promise<void> {
+  const deadline = Date.now() + 45_000;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`Rehearsal server exited before becoming ready:\n${log()}`);
+    }
+    try {
+      const response = await fetch(`${origin}/`);
+      if (response.ok) {
+        const html = await response.text();
+        if (html.includes('id="root"')) return;
+      }
+    } catch {
+      // The server may not be listening yet.
+    }
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 150);
+    });
+  }
+  throw new Error(`Timed out waiting for rehearsal server at ${origin}:\n${log()}`);
+}
+
+async function waitForExit(child: NodeChildProcess.ChildProcess, timeoutMs: number) {
+  if (child.exitCode !== null || child.signalCode !== null) return true;
+  return await new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => {
+      child.off("exit", onExit);
+      resolve(false);
+    }, timeoutMs);
+    const onExit = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    child.once("exit", onExit);
+  });
+}
+
+function issueOwnerToken(home: string): string {
+  return runServerCli(home, [
+    "auth",
+    "session",
+    "issue",
+    "--base-dir",
+    home,
+    "--token-only",
+    "--label",
+    "e2e-rehearsal",
+  ]).trim();
+}
+
+async function mintWebSocketTicket(home: string, origin: string): Promise<string> {
+  const token = issueOwnerToken(home);
+  const response = await fetch(`${origin}/api/auth/websocket-ticket`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) {
+    throw new Error(`Failed to mint websocket ticket: ${response.status}`);
+  }
+  const bodyText = await response.text();
+  let body: unknown = bodyText.trim();
+  if (bodyText.trim().startsWith("{")) {
+    try {
+      body = JSON.parse(bodyText);
+    } catch {
+      body = bodyText.trim();
+    }
+  }
+  const ticket =
+    typeof body === "string"
+      ? body
+      : isRecord(body)
+        ? [body.ticket, body.wsTicket, body.token].find(
+            (value): value is string => typeof value === "string" && value.length > 0,
+          )
+        : undefined;
+  if (!ticket) {
+    throw new Error("Websocket ticket response did not include a ticket");
+  }
+  return ticket;
+}
+
+async function attemptProjectWrite(
+  home: string,
+  origin: string,
+  input: { readonly cwd: string; readonly relativePath: string; readonly contents: string },
+): Promise<{ readonly ok: boolean; readonly message: string }> {
+  const ticket = await mintWebSocketTicket(home, origin);
+  const wsUrl = `${origin.replace(/^http/, "ws")}/ws?orchestrationProtocol=${ORCHESTRATION_PROTOCOL_VERSION}&wsTicket=${encodeURIComponent(ticket)}`;
+  const protocolLayer = RpcClient.layerProtocolSocket().pipe(
+    Layer.provide(Socket.layerWebSocket(wsUrl)),
+    Layer.provide(RpcSerialization.layerJson),
+    Layer.provide(NodeWS.layerWebSocketConstructor),
+  );
+  const program = Effect.gen(function* () {
+    const protocol = yield* Layer.build(protocolLayer);
+    const client = yield* RpcClient.make(WsRpcGroup).pipe(Effect.provideContext(protocol));
+    yield* client[WS_METHODS.projectsWriteFile](input);
+  }).pipe(Effect.scoped, Effect.orDie);
+  try {
+    await Effect.runPromise(program.pipe(Effect.provide(NodeServices.layer)));
+    return { ok: true, message: "" };
+  } catch (error) {
+    return {
+      ok: false,
+      message: error instanceof Error ? (error.stack ?? error.message) : String(error),
+    };
+  }
+}
+
+function toolText(result: McpToolCallResult): string {
+  return result.content
+    .map((part) => part.text)
+    .filter((text): text is string => text !== undefined)
+    .join(" ");
+}
+
+function structured(result: McpToolCallResult, label: string): Record<string, unknown> {
+  if (result.isError) {
+    throw new Error(`${label} failed: ${toolText(result) || "no content"}`);
+  }
+  if (isRecord(result.structuredContent)) return result.structuredContent;
+  const parsed: unknown = JSON.parse(toolText(result));
+  if (!isRecord(parsed)) throw new Error(`${label} returned a non-object result`);
+  return parsed;
+}
+
+function writeShim(binDir: string, name: string, markerPath: string): void {
+  const path = NodePath.join(binDir, name);
+  NodeFS.writeFileSync(
+    path,
+    `#!/bin/sh\nprintf '%s %s\\n' "${name}" "$*" >> '${markerPath}'\nexit 1\n`,
+  );
+  NodeFS.chmodSync(path, 0o755);
+}
+
+test("serve --rehearsal suppresses external effects, confines writes, and reports rehearsal over MCP", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "r4code-rehearsal-"));
+  const home = NodePath.join(root, "home");
+  const userHome = NodePath.join(root, "user-home");
+  const workspace = NodePath.join(root, "workspace", "rehearsal-project");
+  const outside = NodePath.join(root, "outside");
+  const remote = NodePath.join(outside, "remote.git");
+  const markerPath = NodePath.join(outside, "spawned-markers");
+  const binDir = NodePath.join(home, "bin");
+  const workflowsDir = NodePath.join(home, "workflows");
+  const userdataDir = NodePath.join(home, "userdata");
+  const port = await allocatePort();
+  const origin = `http://127.0.0.1:${port}`;
+
+  let child: NodeChildProcess.ChildProcess | undefined;
+  let rawLog = "";
+  const log = () => redact(rawLog.slice(-4000));
+  try {
+    NodeFS.mkdirSync(binDir, { recursive: true });
+    NodeFS.mkdirSync(workflowsDir, { recursive: true });
+    NodeFS.mkdirSync(userdataDir, { recursive: true });
+    NodeFS.mkdirSync(userHome, { recursive: true });
+    NodeFS.mkdirSync(workspace, { recursive: true });
+    NodeFS.mkdirSync(outside, { recursive: true });
+    NodeFS.mkdirSync(remote, { recursive: true });
+
+    NodeFS.writeFileSync(NodePath.join(userdataDir, "settings.json"), JSON.stringify({ defaultAutoPull: true, workflowsEnabled: true }));
+    NodeFS.writeFileSync(
+      NodePath.join(workflowsDir, "rehearsal-hook.ts"),
+      `const { workflow } = T3;
+workflow(
+  "rehearsal-hook",
+  {
+    version: 1,
+    payload: T3.WebhookRequest,
+    returns: Schema.String,
+    triggers: [T3.webhook("incoming")],
+  },
+  (request) => Effect.succeed(request.body),
+);
+`,
+    );
+    for (const provider of [
+      "codex",
+      "claude",
+      "cursor-agent",
+      "grok",
+      "opencode",
+      "antigravity",
+      "kiro",
+      "pi",
+      "muse-code",
+      "fx",
+      "gh",
+      "curl",
+      "wget",
+      "ssh",
+    ]) {
+      writeShim(binDir, provider, markerPath);
+    }
+
+    runGit(remote, ["init", "--bare", "-q"]);
+    runGit(workspace, ["init", "-q", "-b", "main"]);
+    NodeFS.writeFileSync(NodePath.join(workspace, "README.md"), "# Rehearsal Project\n");
+    runGit(workspace, ["add", "-A"]);
+    runGit(workspace, ["commit", "-q", "-m", "initial"]);
+    runGit(workspace, ["remote", "add", "origin", remote]);
+    runGit(workspace, ["push", "-q", "-u", "origin", "main"]);
+    const localHead = runGit(workspace, ["rev-parse", "HEAD"]);
+
+    runServerCli(home, [
+      "project",
+      "add",
+      workspace,
+      "--title",
+      "Rehearsal Project",
+      "--base-dir",
+      home,
+    ]);
+
+    const seed = NodePath.join(outside, "seed");
+    runGit(outside, ["clone", "-q", remote, seed]);
+    NodeFS.writeFileSync(NodePath.join(seed, "REMOTE.md"), "remote ahead\n");
+    runGit(seed, ["add", "-A"]);
+    runGit(seed, ["commit", "-q", "-m", "remote ahead"]);
+    runGit(seed, ["push", "-q", "origin", "main"]);
+    const remoteHead = runGit(seed, ["rev-parse", "HEAD"]);
+    expect(remoteHead).not.toBe(localHead);
+
+    const env = cliEnv(home);
+    child = NodeChildProcess.spawn(
+      process.execPath,
+      [
+        SERVER_BIN,
+        "serve",
+        "--base-dir",
+        home,
+        "--host",
+        "127.0.0.1",
+        "--port",
+        String(port),
+        "--rehearsal",
+      ],
+      {
+        cwd: REPO_ROOT,
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      rawLog += chunk.toString();
+      if (rawLog.length > LOG_LIMIT) rawLog = rawLog.slice(-LOG_LIMIT);
+    });
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      rawLog += chunk.toString();
+      if (rawLog.length > LOG_LIMIT) rawLog = rawLog.slice(-LOG_LIMIT);
+    });
+
+    await waitForServer(child, origin, log);
+
+    const environmentIdPath = NodePath.join(userdataDir, "environment-id");
+    const deadline = Date.now() + 15_000;
+    let environmentId = "";
+    while (Date.now() < deadline) {
+      if (NodeFS.existsSync(environmentIdPath)) {
+        environmentId = NodeFS.readFileSync(environmentIdPath, "utf8").trim();
+        if (environmentId.length > 0) break;
+      }
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 100);
+      });
+    }
+    expect(environmentId).not.toBe("");
+
+    const read = await callMcpTool({
+      home,
+      origin,
+      tool: "t3_environment_read",
+      args: { environmentId },
+    });
+    expect(structured(read, "t3_environment_read")).toMatchObject({
+      environmentId,
+      rehearsal: true,
+    });
+
+    const hook = await fetch(`${origin}/api/hooks/rehearsal-hook/invalid-token`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(hook.status).toBe(403);
+    expect(await hook.json()).toMatchObject({ error: "rehearsal_mode" });
+
+    const write = await attemptProjectWrite(home, origin, {
+      cwd: workspace,
+      relativePath: "escape.txt",
+      contents: "must not reach the workspace\n",
+    });
+    expect(write.ok).toBe(false);
+    expect(write.message).toMatch(/rehearsal/i);
+    expect(NodeFS.existsSync(NodePath.join(workspace, "escape.txt"))).toBe(false);
+
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 1_500);
+    });
+
+    expect(NodeFS.existsSync(markerPath)).toBe(false);
+    expect(runGit(workspace, ["rev-parse", "HEAD"])).toBe(localHead);
+    expect(runGit(workspace, ["rev-parse", "refs/remotes/origin/main"])).toBe(localHead);
+    expect(NodeFS.existsSync(NodePath.join(workspace, ".git", "FETCH_HEAD"))).toBe(false);
+    expect(runGit(workspace, ["status", "--porcelain"])).toBe("");
+  } finally {
+    if (child !== undefined) {
+      child.kill("SIGTERM");
+      const exited = await waitForExit(child, 5_000);
+      if (!exited) {
+        child.kill("SIGKILL");
+        await waitForExit(child, 2_000);
+      }
+    }
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});

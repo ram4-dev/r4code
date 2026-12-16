@@ -353,6 +353,15 @@ ael.Requirement("bring_your_own_subscription") {
     statement = "Users drive the coding agents they already pay for; the server wraps provider CLIs and agents instead of replacing their auth."
 }
 
+ael.Config(ref.component("server"), "rehearsal") {
+    title = "Rehearsal mode"
+    statement = "Selects whether the server boots normally or in deny-by-default rehearsal mode, which suppresses external effects and confines writes to the server home."
+    description = "Set only by the serve --rehearsal startup flag (r4code#65). The default is off; no environment variable, settings field, UI control, RPC, or MCP call turns it on, and the value is immutable for the process lifetime. An absent or unknown flag reads as off."
+    set_at = "boot"
+    values = ["off", "on"]
+    default = "off"
+}
+
 # ---------------------------------------------------------------------------
 # Ownership.
 # ---------------------------------------------------------------------------
@@ -488,11 +497,11 @@ ael.Interface("t3_wire_protocol") {
 
 ael.Interface("mcp_tool_surface") {
     title = "MCP tool surface"
-    statement = "Exposes thread, board, project, bot, and workflow tools to agent sessions and outside MCP clients under per-tool access declarations."
+    statement = "Exposes thread, board, project, bot, workflow, and environment tools to agent sessions and outside MCP clients under per-tool access declarations, including read-only server rehearsal status."
     mechanism = "api"
     compatibility = "Every tool declares its access level statically and tools added without a declaration are refused; a tool whose declaration writes a thread, the board, or project bots also declares that it writes there, and one declared without that stamping requirement is refused just as a tool without an access declaration is. Every such call is stamped at the MCP dispatch edge with the calling run's member provenance or the unattributable marker, so a tool added later cannot bypass provenance by omitting a stamp. Every MCP tool that writes project bots, present or future, is owner-only and refuses member, unattributable, linked (including a call forwarded from a peer), and bot-run callers. Outside clients reach only the runtime-mode ceiling their approval allows."
     delivery = "MCP over HTTP at /mcp for OAuth clients and in-process session credentials for agent threads; arguments and results are schema-checked before dispatch."
-    description = "McpToolAccess checks each declaration and thread scope, outside clients get only the runtime-mode tools their approval allows, and shared projects and bot runs confine calls to their project and credentials. Every MCP write into a thread, the board, or project bots is stamped at the dispatch edge with the calling run's member stamp (owner absence for a run the owner started, and the owner for a threadless owner-approved client), or with the reserved unattributable marker when a thread call's run cannot be read; a write tool without the stamping declaration is refused at construction (r4code#13, #24, #34, #40, #49, #83). The project-bot tools list bots and runs for project readers and create, edit, or change a bot's status only for an owner-attributed full-access caller, matching the owner-only UI RPCs. The t3_workflow actions hooks and rotate_hook use the shared workflowCaller predicate as workflow resume and signal (r4code#72), accepting only kind owner (an unlinked, sender-thread-free threadless client); member, unattributable, absent, linked (including peer-forwarded and sender-thread), bot-run, and agent-thread callers are refused before reading a path or changing a token, and owner is never derived from McpWriteProvenance or the write stamp alone (r4code#73)."
+    description = "McpToolAccess checks each declaration and thread scope, outside clients get only the runtime-mode tools their approval allows, and shared projects and bot runs confine calls to their project and credentials. Every MCP write into a thread, the board, or project bots is stamped at the dispatch edge with the calling run's member stamp (owner absence for a run the owner started, and the owner for a threadless owner-approved client), or with the reserved unattributable marker when a thread call's run cannot be read; a write tool without the stamping declaration is refused at construction (r4code#13, #24, #34, #40, #49, #83). The project-bot tools list bots and runs for project readers and create, edit, or change a bot's status only for an owner-attributed full-access caller, matching the owner-only UI RPCs. The t3_workflow actions hooks and rotate_hook use the shared workflowCaller predicate as workflow resume and signal (r4code#72), accepting only kind owner (an unlinked, sender-thread-free threadless client); member, unattributable, absent, linked (including peer-forwarded and sender-thread), bot-run, and agent-thread callers are refused before reading a path or changing a token, and owner is never derived from McpWriteProvenance or the write stamp alone (r4code#73). The read-only t3_environment_read result includes a required rehearsal boolean, true only when the server booted with serve --rehearsal, under the same environment-scoped read permission as its other fields; no MCP tool or RPC activates or leaves rehearsal, and no UI action exists for it (r4code#65)."
 }
 
 ael.Interface("sqlite_persisted_schema") {
@@ -700,6 +709,24 @@ ael.Decision("workflow_hook_token_rotation") {
     governs = [ref.component("server"), ref.component("contracts"), ref.component("client_runtime"), ref.component("web"), ref.component("desktop")]
 }
 
+ael.Decision("rehearsal_is_a_fail_closed_boot_boundary") {
+    title = "Rehearsal is a fail-closed boot boundary"
+    statement = "A serve --rehearsal startup flag makes the server deny every external effect that is not explicitly registered as allowed for rehearsal, confines every write to its home, and reports the mode over MCP."
+    description = "Introduced by r4code#65 as the robust replacement for the best-effort SQL and settings neutralisation of r4code#16 and r4code#54, after RCOD-77, RCOD-80, and RCOD-83 each found new startup paths that acted on production and RCOD-86 listed the remaining fetch, outbox, probe, analytics-identity, and runbook-guard gaps. The flag exists only on the serve command; it is read while resolving ServerConfig, default off, immutable for the process lifetime, and has no UI, RPC, settings, or MCP write action. In rehearsal the server forces off the named effect families even when the copied database rows, settings, provider overrides, or environment variables enable them: provider instance hydration, probes (including disabled instances), installation and version checks, model-manifest and latest-version fetches, usage ingestion, auth and turns, and pending provider-thread.rollback and thread-title.generate effects; workflow definition execution, engine, triggers, schedules, hooks, and resume sweeps; scheduled-task registration, due or manual runs, webhook coalescing and dispatch, GitHub recipe dispatch, retries and issue or review publication, and startup recovery rescheduling; inbound webhook and workflow hook routes and relay held hooks, which refuse before token, signature, run, idempotency, rate-limit, or owner-seal work; worktree settlement sweeps and settle scripts, pending settle scripts, auto-settlement, worktree and storage cleanup, checkpoint capture, and rollback restore; startup and interval auto-pull, automatic git fetch interval, VCS remote status polling and fetch, and PR sync and watch loops; analytics record, flush, owners, heartbeat, and production telemetry identity reads or writes, plus outbound OTLP export; cloud link, managed tunnel, service launcher, self-update, Tailscale Serve, source-control and issue-tracker APIs, speech, terminal, preview, browser, external launcher, and feedback delivery. The orchestration effect outbox is not executed in rehearsal, so pending effects stay untouched. Every effect lives in one external-effect registry: allowsEffect returns true in rehearsal only for an entry explicitly marked allowed, and an absent or unregistered name reads as denied; every outbox effect type has its own explicit deny-by-default decision so a new type without one stays off. Background workers, loops, scheduler sources, HTTP hook routes, and outbox dispatch consult the policy, and guarded platform boundaries enforce the same policy independently: writes through FileSystem are limited to the resolved canonical baseDir home (symlink escapes denied, reads outside allowed, in-home state, database, logs, settings, auth sessions, and welcome events allowed), process spawning admits only an explicit read-only git allowlist with GIT_OPTIONAL_LOCKS=0 and denies providers, gh, scripts, terminals, browsers, updates, and any other command or mutating git invocation, and outbound HTTP or network clients fail closed. Thus an effect whose feature forgets the gate still fails at the boundary, and a new effect omitted from the allowlist stays off. The read-only MCP result t3_environment_read reports rehearsal true or false with the same environment-scoped permission as its other fields. The release runbook starts the copy with serve --rehearsal and keeps its SQL and settings neutralisation only as a backup for older builds or defence in depth."
+    rationale = "Copying production data and turning each known side effect off with SQL and settings is best-effort: three verifiers found a new startup path each round, and any future worker, provider default, or background loop would add another. Enforcement belongs at the boot boundary, where the server is the only component that knows which effects exist and where every external write, process, and request crosses a platform boundary. Making the allowed set explicit and closed means a new effect is off until someone deliberately registers it as safe for rehearsal, while pointing the boundary at the resolved home keeps the copy from mutating the production repositories and Git refs it reads. Keeping the mode a boot flag rather than a runtime setting keeps a client or copied configuration from disabling the guard, and exposing it in the read-only MCP environment result lets agents know which effects they must not expect to work."
+    rejected_alternatives = {
+        sql_and_settings_neutralisation = "Neutralising copied rows and settings feature by feature is best effort and breaks on each new worker, provider default, or background loop; RCOD-77, RCOD-80, and RCOD-83 each found another startup path, so it remains only a documented fallback."
+        per_feature_rehearsal_checks = "An if-rehearsal check in each feature is allow-by-default by omission: a feature that forgets the check stays on. One closed registry plus guarded filesystem, process, and network boundaries deny unregistered effects even when a caller forgets."
+        ui_or_settings_toggle = "A dynamic setting or UI action makes the boundary mutable by a copied settings file or a remote client and adds a way to re-enable production behaviour; the mode is fixed at boot from the serve flag."
+        feature_denylist_only = "Maintaining only a list of features to turn off drifts as features are added; the registry lists the small set allowed in rehearsal and denies every other or unknown effect."
+        read_only_home_copy = "Making the whole copy read-only blocks startup migrations, welcome events, and auth or MCP sessions the operator needs to inspect it; writes inside the copy home are allowed and writes outside it are denied."
+        os_sandbox_only = "A container or OS sandbox is not portable to the desktop, laptop, and release runbook and still cannot distinguish in-home effects such as analytics, provider probes, hooks, or outbox work from safe reads; the server boundaries carry the guarantee."
+        copy_keeps_production_analytics_ids = "Letting the copy reuse production anonymous and environment telemetry ids attributes rehearsal activity to production and can write new identity files; rehearsal disables analytics and never reads or writes those ids for telemetry."
+        outbox_worker_skips_only_known_effects = "Queuing all outbox effects through a per-type allowlist keeps a newly added effect type executable by default; unregistered effect types are denied and the worker does not execute effects in rehearsal."
+    }
+    governs = [ref.component("server"), ref.component("server").config("rehearsal"), ref.component("server").state("rehearsal_policy"), ref.component("server").operation("enter_rehearsal_mode"), ref.component("server").operation("read_rehearsal_status"), ref.interface("mcp_tool_surface"), ref.invariant("rehearsal_blocks_external_effects")]
+}
+
 # ---------------------------------------------------------------------------
 # Invariants: guarantees verified by the server test suites.
 # ---------------------------------------------------------------------------
@@ -750,6 +777,15 @@ ael.Invariant("workflow_hook_tokens_rotate") {
     category = "security"
     scope = [ref.component("server"), ref.component("web")]
     description = "A hook delivery reads the current token from workflow_hooks and matches it in constant time; an unknown, retired, or revoked token, including the old path after a rotation or revocation rotation and a token of a removed definition, answers the same hook_not_found and Option.none, starts no run, records no idempotency row, spends no rate limit, and never yields an owner-sealed run. Owner rotation replaces one row atomically and returns the new path; revocation of a member's access to a shared project rotates every persisted row before confirming the revocation and fails closed if rotation fails; reloads, restarts, and concurrent engines read the same row. Listing paths and rotating are owner-only through the UI RPC and the MCP workflowCaller predicate, which returns owner only for an unlinked, sender-thread-free threadless client (kind owner, aligned with r4code#72) and refuses member, unattributable, absent, linked, sender-thread, bot-run, and agent-thread callers including an owner run's thread (r4code#73)."
+}
+
+ael.Invariant("rehearsal_blocks_external_effects") {
+    title = "Rehearsal blocks external effects and confines writes"
+    statement = "Under rehearsal mode no external effect runs unless its name is explicitly registered as allowed for rehearsal, unregistered effects are denied, every write stays inside the server home, and MCP reports the mode truthfully."
+    category = "security"
+    scope = [ref.component("server")]
+    when = [ael.ConfigGate { config = ref.component("server").config("rehearsal"), any_of = ["on"] }]
+    description = "The policy is built at boot from serve --rehearsal and is immutable; it denies the named provider, workflow, scheduled-task, webhook and hook, settlement and cleanup, auto-pull and periodic fetch, analytics and telemetry, and cloud or other outbound effect families regardless of stored settings, provider overrides, or database rows. Every effect and outbox effect type is looked up in a closed registry whose absent or unregistered entry denies, so a new effect without an explicit allow stays off. The orchestration effect worker does not execute pending effects, pending provider-thread.rollback and thread-title.generate rows stay untouched, provider probes do not spawn even for disabled instances, inbound hooks refuse before token, signature, run, idempotency, rate-limit, or owner-seal work, and analytics never records, flushes, or reads production telemetry identity. Guarded filesystem, process, and outbound-network boundaries enforce the same policy: writes outside the resolved home, including symlink escapes and repository or worktree mutations, fail before touching disk; only an explicit read-only git allowlist with GIT_OPTIONAL_LOCKS=0 may spawn; any other process or outbound request is denied. t3_environment_read returns rehearsal true only in this mode and false otherwise, under the same environment-scoped read permission as its other fields, and no tool or RPC changes the mode (r4code#65)."
 }
 
 ael.Invariant("runtime_answer_delivery_tracked") {
@@ -831,6 +867,17 @@ ael.State(ref.component("server"), "workflow_hooks") {
     concurrency = "single_owner"
     description = "Table workflow_hooks (hook_id primary key, token) from migration 110. The stored row is the source of truth for listing paths and matching deliveries; registering a hook reuses an existing row, owner rotation replaces one row, revocation rotation replaces every row in one transaction, and retired tokens are never retained. No schema migration is added by r4code#73."
     preserves = [ref.invariant("workflow_hook_tokens_rotate")]
+}
+
+ael.State(ref.component("server"), "rehearsal_policy") {
+    title = "Rehearsal policy"
+    statement = "Holds the immutable boot-time rehearsal flag, resolved home path, and closed external-effect registry for the lifetime of the process."
+    form = "model"
+    persistence = "memory"
+    access = "owner_only"
+    concurrency = "immutable"
+    description = "Built once before startup workers and effects initialize from ServerConfig's serve --rehearsal flag, default off, and never persisted or mutated at runtime. It stores the resolved canonical baseDir home, the closed allow/deny registry of external effects and outbox effect types, and the read-only status projected to MCP; no settings field, RPC, or MCP call writes it (r4code#65)."
+    preserves = [ref.invariant("rehearsal_blocks_external_effects")]
 }
 
 ael.State(ref.component("server"), "thread_calls") {
@@ -920,6 +967,30 @@ ael.Operation(ref.component("server"), "rotate_workflow_hook") {
         workflow_hook_rotation_failed = "The stored hook tokens could not be replaced; owner rotation changed nothing and member revocation fails with grants unchanged."
     }
     preserves = [ref.invariant("workflow_hook_tokens_rotate")]
+}
+
+ael.Operation(ref.component("server"), "enter_rehearsal_mode") {
+    title = "Enter rehearsal mode at boot"
+    statement = "Builds the immutable rehearsal policy from the serve --rehearsal flag and resolved home, arms the effect registry and write, process, and network boundary guards, and suppresses startup workers before any external effect runs."
+    description = "The serve command offers the rehearsal flag and resolveServerConfig records it as a boolean on ServerConfig; every other entry point, the default command, start, desktop, or service launcher, leaves it off and no environment variable, settings field, RPC, or MCP call turns it on. When on, boot resolves and canonicalises the baseDir home, creates the closed external-effect registry, and gates provider setup, workflow execution, scheduled-task scheduler and dispatch, webhook and hook routes, settlement and cleanup workers, auto-pull and periodic fetch, analytics and telemetry identity, and every outbox effect so none executes even when copied rows or settings enable it. Pending pending rows stay untouched, including provider-thread.rollback and thread-title.generate. The guarded filesystem, process, and outbound-network platform services are installed before startup phases, confining writes to the home and denying unregistered commands and requests by default (r4code#65)."
+    writes = [ref.component("server").state("rehearsal_policy")]
+    pre = ["The server is starting through the serve command with the rehearsal flag; the mode is read before startup workers, provider probes, migrations, or effects initialize."]
+    post = ["The policy is active and immutable for the process, every effect not explicitly registered as allowed is suppressed, writes outside the resolved home and unregistered processes or outbound requests fail closed, and MCP reports rehearsal true."]
+    errors = {
+        rehearsal_boundary_denied = "A guarded write outside the home, process spawn, outbound request, or external effect is refused before it touches the outside world; the server reports the effect or boundary and leaves the target unchanged."
+    }
+    preserves = [ref.invariant("rehearsal_blocks_external_effects")]
+}
+
+ael.Operation(ref.component("server"), "read_rehearsal_status") {
+    title = "Read rehearsal status"
+    statement = "Reports through the read-only MCP environment result whether the server booted in rehearsal mode, using the same environment-scoped read permission as environment preferences."
+    description = "The real t3_environment_read MCP tool succeeds in both modes and includes a required rehearsal boolean: true only when the server booted with serve --rehearsal, false otherwise. The handler reads the immutable rehearsal policy under the existing access check that requires the credential to belong to this environment and refuses another environment's credential; there is no separate mutation tool, RPC, or UI action for the mode (r4code#65)."
+    interface = ref.interface("mcp_tool_surface")
+    reads = [ref.component("server").state("rehearsal_policy")]
+    pre = ["The caller is a valid MCP caller for this server environment under the same read rule as t3_environment_read."]
+    post = ["The result reports rehearsal truthfully as a boolean and reads no mutable setting; in rehearsal the server's other effects and writes remain governed by the active policy."]
+    preserves = [ref.invariant("rehearsal_blocks_external_effects")]
 }
 
 ael.Operation(ref.component("server"), "start_thread_call") {
@@ -1067,6 +1138,56 @@ impl.Bind(ref.component("server").operation("rotate_workflow_hook")) {
         impl.file("apps/server/src/workflows/WorkflowEngine.ts", purpose = "Resolves hook tokens from the store on listing and every delivery, matches deliveries in constant time, and rotates owner and revocation tokens.")
         impl.file("apps/server/src/mcp/toolkits/workflow/handlers.ts", purpose = "Applies the shared workflowCaller owner predicate to t3_workflow hooks and rotate_hook.")
         impl.file("apps/server/src/ws.ts", purpose = "Serves workflows.hooks and workflows.rotateHook under the owner access:write scope.")
+    ]
+}
+
+impl.Bind(ref.component("server").config("rehearsal")) {
+    code = [
+        impl.file("apps/server/src/cli/server.ts", purpose = "Declares the serve-only --rehearsal startup flag and wires it into server configuration.")
+        impl.file("apps/server/src/cli/config.ts", purpose = "Parses the rehearsal flag and keeps it off for every non-serve entry point.")
+        impl.file("apps/server/src/config.ts", purpose = "Carries the immutable rehearsal boolean on ServerConfig and defaults it off.")
+    ]
+}
+
+impl.Bind(ref.component("server").state("rehearsal_policy")) {
+    code = [
+        impl.file("apps/server/src/server.ts", purpose = "Builds the boot policy and installs the guarded platform services and disabled startup effects.")
+        impl.file("apps/server/src/serverRuntimeStartup.ts", purpose = "Skips automatic pull, startup heartbeat, and effect worker execution under the active rehearsal policy.")
+        impl.file("apps/server/src/cli/config.ts", purpose = "Resolves the rehearsal flag from the serve command only.")
+    ]
+}
+
+impl.Bind(ref.component("server").operation("enter_rehearsal_mode")) {
+    code = [
+        impl.file("apps/server/src/cli/server.ts", purpose = "Offers the rehearsal flag on serve and resolves it before starting the server.")
+        impl.file("apps/server/src/server.ts", purpose = "Applies the policy to startup layers, providers, workflows, tasks, hooks, cleanup, network, processes, and filesystem.")
+        impl.file("apps/server/src/serverRuntimeStartup.ts", purpose = "Gates automatic pull, heartbeat, effect worker, and startup recovery under rehearsal.")
+        impl.file("apps/server/src/orchestration-v2/EffectOutbox.ts", purpose = "Classifies every outbox effect type for rehearsal, denying unregistered or disallowed types.")
+        impl.file("apps/server/src/scheduledTasks/webhookRoute.ts", purpose = "Refuses inbound scheduled-task and workflow hook deliveries in rehearsal before token, signature, or delivery work.")
+        impl.file("apps/server/src/workflows/WorkflowRuntime.ts", purpose = "Suppresses workflow execution, triggers, hooks, and resume loops in rehearsal.")
+        impl.file("apps/server/src/scheduledTasks/ScheduledTaskService.ts", purpose = "Suppresses scheduler registration, due and manual runs, webhook dispatch, and GitHub recipe work in rehearsal.")
+        impl.file("apps/server/src/orchestration-v2/ThreadSettlementService.ts", purpose = "Suppresses settlement sweeps, settle scripts, and auto-settlement in rehearsal.")
+        impl.file("apps/server/src/storageCleanup.ts", purpose = "Suppresses worktree and storage cleanup mutations in rehearsal.")
+        impl.file("apps/server/src/telemetry/AnalyticsService.ts", purpose = "Makes analytics record, flush, owners, and production identity no-ops in rehearsal.")
+        impl.file("apps/server/src/vcs/VcsStatusBroadcaster.ts", purpose = "Suppresses remote fetch, polling, and auto-pull in rehearsal and confines any local git read to the read-only allowlist.")
+        impl.file("apps/server/src/mcp/toolkits/environment/tools.ts", purpose = "Exposes rehearsal in the read-only t3_environment_read result.")
+        impl.file("apps/server/src/mcp/toolkits/environment/handlers.ts", purpose = "Returns the immutable rehearsal boolean under the environment-scoped read check.")
+    ]
+}
+
+impl.Bind(ref.component("server").operation("read_rehearsal_status")) {
+    code = [
+        impl.file("apps/server/src/mcp/toolkits/environment/tools.ts", purpose = "Adds the required rehearsal boolean to the t3_environment_read MCP result schema.")
+        impl.file("apps/server/src/mcp/toolkits/environment/handlers.ts", purpose = "Reads the immutable rehearsal policy in t3_environment_read under the existing environment access check.")
+    ]
+}
+
+impl.Bind(ref.invariant("rehearsal_blocks_external_effects")) {
+    verified_by = [
+        impl.file("apps/server/src/rehearsal/RehearsalPolicy.test.ts", purpose = "Covers the closed external-effect registry, explicit allows and denies, unknown effects denied by default, outbox effect classification, and normal-mode behaviour.")
+        impl.file("apps/server/src/rehearsal/RehearsalBoundaries.test.ts", purpose = "Covers filesystem write confinement inside the home, symlink escapes denied, read-only git process allowlist, denied provider or hook effects, and outbound network denial.")
+        impl.file("apps/server/src/rehearsal/RehearsalMcpStatus.test.ts", purpose = "Covers the real t3_environment_read MCP result reporting rehearsal true in rehearsal and false in normal mode under the environment-scoped read check.")
+        impl.file("scripts/e2e/rehearsal-server.spec.ts", purpose = "Starts the built server with serve --rehearsal and verifies no provider probe, hook refusal, write confinement outside the home, and rehearsal visible through MCP.")
     ]
 }
 

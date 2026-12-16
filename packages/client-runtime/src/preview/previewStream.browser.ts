@@ -1,3 +1,4 @@
+// @effect-diagnostics globalTimers:off globalFetch:off - This WebView transport runs without an Effect runtime.
 import {
   createPreviewFramePainter,
   createPreviewStreamClient,
@@ -7,9 +8,9 @@ import {
   type PreviewStreamInput,
   type PreviewStreamPointer,
   type PreviewStreamViewport,
-} from "@t3tools/client-runtime/preview/server-browser-stream";
+} from "./serverBrowserStream.ts";
 
-import type { PreviewStreamConfiguration, PreviewStreamMessage } from "./preview-stream-document";
+import type { PreviewStreamConfiguration, PreviewStreamMessage } from "./previewStreamDocument.ts";
 
 declare global {
   interface Window {

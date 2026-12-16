@@ -3,7 +3,7 @@ import {
   deviceStreamBaseUrl,
   deviceStreamDocument,
   deviceStreamMessage,
-} from "./deviceStreamDocument.ts";
+} from "@t3tools/client-runtime/device/stream-document";
 
 describe("deviceStreamDocument", () => {
   it("picks baseUrl by viewer and device platform", () => {

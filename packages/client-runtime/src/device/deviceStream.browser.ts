@@ -1,9 +1,7 @@
-import {
-  createDeviceStreamClient,
-  type DeviceScreenSize,
-} from "@t3tools/client-runtime/device/stream";
+// @effect-diagnostics globalTimers:off globalFetch:off - This WebView transport runs without an Effect runtime.
+import { createDeviceStreamClient, type DeviceScreenSize } from "./stream.ts";
 
-import type { DeviceStreamConfiguration } from "./device-stream-document";
+import type { DeviceStreamConfiguration } from "./deviceStreamDocument.ts";
 
 declare global {
   interface Window {

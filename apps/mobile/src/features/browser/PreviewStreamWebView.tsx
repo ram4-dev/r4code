@@ -42,7 +42,7 @@ import {
   previewStreamDocument,
   previewStreamMessage,
   type PreviewStreamConfiguration,
-} from "./preview-stream-document";
+} from "@t3tools/client-runtime/preview/stream-document";
 
 export interface PreviewStreamRef {
   readonly command: (input: PreviewStreamInput) => void;

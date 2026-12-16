@@ -133,8 +133,6 @@
         "fingerprint.config.js",
         "plugins/*.cjs",
         "scripts/generate-device-stream.mts",
-        "src/features/devices/device-stream.browser.ts!",
-        "src/features/browser/preview-stream.browser.ts!",
       ],
       // Fonts are configured as asset paths; Expo autolinks the native packages.
       "ignoreDependencies": [
@@ -171,6 +169,10 @@
     "packages/*": {
       // These workspace packages are private to this monorepo.
       "includeEntryExports": true,
+    },
+    "packages/client-runtime": {
+      // Mobile and Nitro bundle these browser entries through their package exports.
+      "entry": ["src/device/deviceStream.browser.ts!", "src/preview/previewStream.browser.ts!"],
     },
     "packages/effect-acp": {
       "includeEntryExports": true,

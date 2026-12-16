@@ -3,6 +3,25 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./i18n/translations/*.json": "./src/i18n/translations/*.json",
+    "./assets/context-chip-icons/*.png": "./assets/context-chip-icons/*.png",
+    "./assets/antigravity.png": "./assets/antigravity.png",
+    "./preview/stream-browser": {
+      "types": "./src/preview/previewStream.browser.ts",
+      "default": "./src/preview/previewStream.browser.ts"
+    },
+    "./preview/stream-document": {
+      "types": "./src/preview/previewStreamDocument.ts",
+      "default": "./src/preview/previewStreamDocument.ts"
+    },
+    "./device/stream-browser": {
+      "types": "./src/device/deviceStream.browser.ts",
+      "default": "./src/device/deviceStream.browser.ts"
+    },
+    "./device/stream-document": {
+      "types": "./src/device/deviceStreamDocument.ts",
+      "default": "./src/device/deviceStreamDocument.ts"
+    },
     "./navigation-entries": {
       "types": "./src/navigationEntries.ts",
       "default": "./src/navigationEntries.ts"

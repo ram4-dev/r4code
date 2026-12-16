@@ -81,19 +81,13 @@ async function prepareStreamScripts() {
     let rebuild = Promise.resolve();
     for (const [directory, files, generate] of [
       [
-        "apps/mobile/src/features/devices",
-        ["device-stream.browser.ts"],
+        "packages/client-runtime/src/device",
+        ["stream.ts", "hubAccess.ts", "deviceStream.browser.ts", "deviceStreamDocument.ts"],
         generateDeviceStreamScript,
       ],
       [
-        "apps/mobile/src/features/browser",
-        ["preview-stream.browser.ts"],
-        generatePreviewStreamScript,
-      ],
-      ["packages/client-runtime/src/device", ["stream.ts", "hubAccess.ts"], generateAll],
-      [
         "packages/client-runtime/src/preview",
-        ["serverBrowserStream.ts"],
+        ["serverBrowserStream.ts", "previewStream.browser.ts", "previewStreamDocument.ts"],
         generatePreviewStreamScript,
       ],
     ]) {

@@ -25,11 +25,11 @@ import {
   previewStreamDocument,
   previewStreamMessage,
   type PreviewStreamConfiguration,
-} from "./previewStreamDocument.ts";
+} from "@t3tools/client-runtime/preview/stream-document";
 import { previewPromptText } from "./previewPromptText.ts";
 
 // apps/mobile's PreviewStreamWebView: the server browser tab's frames, drawn by
-// preview-stream.browser.ts in a WebView, with its control, dialogs and menus in native UI.
+// previewStream.browser.ts in a WebView, with its control, dialogs and menus in native UI.
 
 export interface PreviewStreamRef {
   readonly command: (input: PreviewStreamInput) => void;

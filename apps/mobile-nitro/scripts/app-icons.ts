@@ -259,15 +259,15 @@ const fileAssetEntries = tokens.map(
 
 // Shared composer chip icons (packages/client-runtime/assets/context-chip-icons), imported in place.
 const chipDirectory = NodePath.join(
-  mobile,
-  "../../packages/client-runtime/assets/context-chip-icons",
+  import.meta.dirname,
+  "../../../packages/client-runtime/assets/context-chip-icons",
 );
 const chipFiles = NodeFS.readdirSync(chipDirectory)
   .filter((file) => file.endsWith(".png") && !/@[23]x\.png$/u.test(file))
   .toSorted();
 const chipImports = chipFiles.map(
   (file) =>
-    `import chip_${file.replace(/\.png$/u, "").replace(/[^A-Za-z0-9]/g, "_")} from "../../../../../packages/client-runtime/assets/context-chip-icons/${file}";`,
+    `import chip_${file.replace(/\.png$/u, "").replace(/[^A-Za-z0-9]/g, "_")} from "@t3tools/client-runtime/assets/context-chip-icons/${file}";`,
 );
 const chipEntries = chipFiles.map((file) => {
   const name = file.replace(/\.png$/u, "");

@@ -29,17 +29,19 @@ const EXTRA_OWNERS = [
   [/^native\/libghostty-vt\//, ["@t3tools/web", "@t3tools/mobile-nitro"]],
   // apps/server/src/cloud/ConnectReachability.test.ts checks the guide's headings.
   [/^docs\/user\/t3-connect-troubleshooting\.md$/, ["t3"]],
-  // apps/mobile-nitro imports/bundles/symlinks assets, browser streams, and native sources from apps/mobile.
-  [/^apps\/mobile\/assets\//, ["@t3tools/mobile-nitro"]],
-  [
-    /^apps\/mobile\/src\/features\/(browser\/preview-stream|devices\/device-stream)\.browser\.ts$/,
-    ["@t3tools/mobile-nitro"],
-  ],
-  [/^apps\/mobile\/modules\/(t3-highlights|t3-terminal)\//, ["@t3tools/mobile-nitro"]],
+  // apps/mobile-nitro's native build and app-icons generator share these inputs from apps/mobile;
+  // the enumerated exceptions live in .ael/system.k (shared_mobile_build_inputs).
+  [/^apps\/mobile\/assets\/(?:link-icons|file-icons)\//, ["@t3tools/mobile-nitro"]],
+  [/^apps\/mobile\/modules\/(?:t3-highlights|t3-terminal)\//, ["@t3tools/mobile-nitro"]],
   [
     /^apps\/mobile\/modules\/t3-preview-tunnel\/ios\/T3SocksListener\.swift$/,
     ["@t3tools/mobile-nitro"],
   ],
+  [/^apps\/mobile\/scripts\/sync-pierre-file-icons\.mjs$/, ["@t3tools/mobile-nitro"]],
+  [/^apps\/mobile\/src\/components\/ui\/AppSymbol\.android\.tsx$/, ["@t3tools/mobile-nitro"]],
+  [/^apps\/web\/src\/pierre-icons\.ts$/, ["@t3tools/mobile-nitro"]],
+  // The shared mobile i18n config is read by apps/mobile's i18n:generate and checks both apps.
+  [/^scripts\/gt\.config\.json$/, ["@t3tools/mobile", "@t3tools/mobile-nitro"]],
 ];
 const RUST = /^native\/(resource-monitor|kde-snap-shot|hyprland-snap-shot)\//;
 

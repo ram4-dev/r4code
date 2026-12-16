@@ -7,7 +7,7 @@ import * as NodePath from "node:path";
 
 const APPS = [
   { dir: "apps/web", config: undefined },
-  { dir: "apps/mobile", config: "../../packages/client-runtime/gt.config.json" },
+  { dir: "apps/mobile", config: "../../scripts/gt.config.json" },
   { dir: "apps/desktop", config: undefined },
 ];
 const root = NodePath.resolve(import.meta.dirname, "..");

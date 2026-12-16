@@ -13,16 +13,16 @@ import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "./locales";
 // Required on demand: Metro runs every statically imported module at startup, and only one
 // locale's catalog is ever used.
 const CATALOGS: Readonly<Record<string, () => unknown>> = {
-  es: () => require("../../../../packages/client-runtime/src/i18n/translations/es.json"),
-  zh: () => require("../../../../packages/client-runtime/src/i18n/translations/zh.json"),
-  "pt-BR": () => require("../../../../packages/client-runtime/src/i18n/translations/pt-BR.json"),
-  fr: () => require("../../../../packages/client-runtime/src/i18n/translations/fr.json"),
-  de: () => require("../../../../packages/client-runtime/src/i18n/translations/de.json"),
-  ja: () => require("../../../../packages/client-runtime/src/i18n/translations/ja.json"),
-  ko: () => require("../../../../packages/client-runtime/src/i18n/translations/ko.json"),
-  pl: () => require("../../../../packages/client-runtime/src/i18n/translations/pl.json"),
-  ru: () => require("../../../../packages/client-runtime/src/i18n/translations/ru.json"),
-  sv: () => require("../../../../packages/client-runtime/src/i18n/translations/sv.json"),
+  es: () => require("@t3tools/client-runtime/i18n/translations/es.json"),
+  zh: () => require("@t3tools/client-runtime/i18n/translations/zh.json"),
+  "pt-BR": () => require("@t3tools/client-runtime/i18n/translations/pt-BR.json"),
+  fr: () => require("@t3tools/client-runtime/i18n/translations/fr.json"),
+  de: () => require("@t3tools/client-runtime/i18n/translations/de.json"),
+  ja: () => require("@t3tools/client-runtime/i18n/translations/ja.json"),
+  ko: () => require("@t3tools/client-runtime/i18n/translations/ko.json"),
+  pl: () => require("@t3tools/client-runtime/i18n/translations/pl.json"),
+  ru: () => require("@t3tools/client-runtime/i18n/translations/ru.json"),
+  sv: () => require("@t3tools/client-runtime/i18n/translations/sv.json"),
 };
 
 initializeGT({

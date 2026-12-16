@@ -16,7 +16,7 @@ import {
   deviceStreamDocument,
   deviceStreamMessage,
   type DeviceStreamConfiguration,
-} from "./deviceStreamDocument.ts";
+} from "@t3tools/client-runtime/device/stream-document";
 
 /** Resolves a status detail the WebView left marked, including marked values inside it. */
 function streamDetailText(detail: Marked, resolve: MessageResolver): string {

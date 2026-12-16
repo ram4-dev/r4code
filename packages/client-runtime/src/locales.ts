@@ -1,5 +1,20 @@
 export const SYSTEM_LANGUAGE = "system";
 
+export const DEFAULT_LOCALE = "en";
+export const SUPPORTED_LOCALES: ReadonlyArray<string> = [
+  DEFAULT_LOCALE,
+  "es",
+  "zh",
+  "pt-BR",
+  "fr",
+  "de",
+  "ja",
+  "ko",
+  "pl",
+  "ru",
+  "sv",
+];
+
 // Shown in their own language so a user can find theirs from any UI language.
 const NATIVE_LANGUAGE_NAMES: Readonly<Record<string, string>> = {
   en: "English",

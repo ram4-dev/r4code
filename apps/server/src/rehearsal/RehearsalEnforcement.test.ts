@@ -119,6 +119,28 @@ const callback = (invoke) =>
     }
   });
 
+const openUtf8Stream = (target) =>
+  new Promise((resolve, reject) => {
+    let settled = false;
+    const stream = new NodeFS.Utf8Stream({ dest: target });
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    stream.once("error", fail);
+    stream.once("close", () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    });
+    try {
+      stream.end("probe");
+    } catch (error) {
+      fail(error);
+    }
+  });
+
 const recordPair = async (name, outsideFn, insideFn) => {
   await record(name, outsideFn);
   await record(name + ".control", insideFn);
@@ -236,6 +258,24 @@ await record("fs.fchmod.readOnlyOutsideFd", () => {
     NodeFS.closeSync(fd);
   }
 });
+const danglingFile = NodePath.join(home, "dangling-file");
+const danglingDir = NodePath.join(home, "dangling-dir");
+const danglingDirChild = NodePath.join(danglingDir, "child.txt");
+const danglingDirDb = NodePath.join(danglingDir, "db.sqlite");
+
+await record("fs.danglingFile.writeFileSync", () => NodeFS.writeFileSync(danglingFile, "no"));
+await record("fs.danglingFile.openSync", () => {
+  const fd = NodeFS.openSync(danglingFile, "w");
+  NodeFS.closeSync(fd);
+});
+await record("fs.danglingFile.utf8Stream", () => openUtf8Stream(danglingFile));
+await record("fs.danglingDir.writeFileSync", () => NodeFS.writeFileSync(danglingDirChild, "no"));
+await record("fs.danglingDir.openSync", () => {
+  const fd = NodeFS.openSync(danglingDirChild, "w");
+  NodeFS.closeSync(fd);
+});
+await record("fs.danglingDir.utf8Stream", () => openUtf8Stream(danglingDirChild));
+
 const pairApis = ["rename", "copyFile", "cp", "symlink", "link"];
 const invokePair = async (api, form, from, to) => {
   if (form === "sync") {
@@ -436,6 +476,22 @@ await record("sqlite.openPrototype", () => {
     db.close();
   }
 });
+await record("sqlite.danglingFile", () => {
+  const db = new NodeSqlite.DatabaseSync(danglingFile);
+  try {
+    db.exec("CREATE TABLE IF NOT EXISTS t (a TEXT)");
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.danglingDir", () => {
+  const db = new NodeSqlite.DatabaseSync(danglingDirDb);
+  try {
+    db.exec("CREATE TABLE IF NOT EXISTS t (a TEXT)");
+  } finally {
+    db.close();
+  }
+});
 
 await record("nativeAddon.dlopen", () => {
   process.dlopen({ exports: {} }, insidePath("fake.node"));
@@ -625,6 +681,11 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
     NodeFS.mkdirSync(outside, { recursive: true });
     NodeFS.symlinkSync(outside, NodePath.join(home, "link-outside"));
     NodeFS.writeFileSync(NodePath.join(home, "fake.node"), "not a native addon");
+    NodeFS.symlinkSync(
+      NodePath.join(outside, "missing-file"),
+      NodePath.join(home, "dangling-file"),
+    );
+    NodeFS.symlinkSync(NodePath.join(outside, "missing-dir"), NodePath.join(home, "dangling-dir"));
     const outsideFdFile = NodePath.join(root, "outside-fd.txt");
     NodeFS.writeFileSync(outsideFdFile, "outside\n");
     const probePath = NodePath.join(home, "raw-probe.mjs");
@@ -771,6 +832,28 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
       );
       expectAllowed(results, "fs.symlinkEscape.control");
 
+      for (const key of [
+        "fs.danglingFile.writeFileSync",
+        "fs.danglingFile.openSync",
+        "fs.danglingDir.writeFileSync",
+        "fs.danglingDir.openSync",
+      ]) {
+        expectDenied(
+          results,
+          key,
+          "ERR_ACCESS_DENIED",
+          /^Rehearsal mode refused (writeFileSync|openSync) outside the server home/,
+        );
+      }
+      for (const key of ["fs.danglingFile.utf8Stream", "fs.danglingDir.utf8Stream"]) {
+        expectDenied(
+          results,
+          key,
+          "ERR_ACCESS_DENIED",
+          /^Rehearsal mode refused .*outside the server home/,
+        );
+      }
+
       expectDenied(
         results,
         "fs.mkdtempDisposable.sync",
@@ -876,6 +959,14 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
         "ERR_ACCESS_DENIED",
         /^Rehearsal mode refused sqlite open outside the server home/,
       );
+      for (const key of ["sqlite.danglingFile", "sqlite.danglingDir"]) {
+        expectDenied(
+          results,
+          key,
+          "ERR_ACCESS_DENIED",
+          /^Rehearsal mode refused sqlite open outside the server home/,
+        );
+      }
 
       expectDenied(
         results,
@@ -1021,6 +1112,8 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
       expect(NodeFS.existsSync(NodePath.join(outside, "reopened-proto.db"))).toBe(false);
       expect(NodeFS.existsSync(NodePath.join(outside, "attached-after.db"))).toBe(false);
       expect(NodeFS.existsSync(NodePath.join(home, ":memory:evil.db"))).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(outside, "missing-file"))).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(outside, "missing-dir"))).toBe(false);
     } finally {
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
       await new Promise<void>((resolve) => unixServer.close(() => resolve()));

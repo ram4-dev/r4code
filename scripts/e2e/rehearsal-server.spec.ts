@@ -506,36 +506,81 @@ test("serve --rehearsal starts without an explicit --port", async () => {
   }
 });
 
-test("rehearsal supervisor rejects write git commands over IPC against an outside repository", async () => {
+test("rehearsal supervisor confines git IPC to repositories inside the sandbox home", async () => {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "r4code-rehearsal-ipc-"));
   const home = NodePath.join(root, "home");
-  const repo = NodePath.join(root, "outside-repo");
+  const outsideRepo = NodePath.join(root, "outside-repo");
+  const insideRepo = NodePath.join(home, "inside-repo");
   const driver = NodePath.join(root, "supervisor-driver.mjs");
   const probe = NodePath.join(root, "supervisor-child.mjs");
-  const marker = "__REHEARSAL_SUPERVISOR_PROBE__";
+  const marker = NodePath.join(root, "outside-marker");
+  const markerScript = NodePath.join(root, "outside-marker.sh");
+  const outputMarker = "__REHEARSAL_SUPERVISOR_PROBE__";
   try {
     NodeFS.mkdirSync(home, { recursive: true });
-    NodeFS.mkdirSync(repo, { recursive: true });
-    runGit(repo, ["init", "-q", "-b", "main"]);
-    NodeFS.writeFileSync(NodePath.join(repo, "README.md"), "# outside\n");
-    runGit(repo, ["add", "-A"]);
-    runGit(repo, ["commit", "-q", "-m", "initial"]);
-    const refsBefore = runGit(repo, ["for-each-ref", "--format=%(refname) %(objectname)"]);
-    const headBefore = runGit(repo, ["symbolic-ref", "HEAD"]);
-    const indexBefore = NodeFS.readFileSync(NodePath.join(repo, ".git", "index"));
+    NodeFS.mkdirSync(outsideRepo, { recursive: true });
+    NodeFS.mkdirSync(insideRepo, { recursive: true });
+    NodeFS.writeFileSync(markerScript, `#!/bin/sh\nprintf ran >> ${JSON.stringify(marker)}\ncat\n`);
+    NodeFS.chmodSync(markerScript, 0o755);
+    for (const repo of [outsideRepo, insideRepo]) {
+      runGit(repo, ["init", "-q", "-b", "main"]);
+      NodeFS.writeFileSync(NodePath.join(repo, ".gitattributes"), "*.txt filter=evil diff=evil\n");
+      NodeFS.writeFileSync(NodePath.join(repo, "README.md"), "# repo\n");
+      NodeFS.writeFileSync(NodePath.join(repo, "notes.txt"), "dirty\n");
+      runGit(repo, ["add", "-A"]);
+      runGit(repo, ["commit", "-q", "-m", "initial"]);
+    }
+    runGit(outsideRepo, ["config", "diff.evil.textconv", markerScript]);
+    runGit(outsideRepo, ["config", "filter.evil.clean", markerScript]);
+    runGit(outsideRepo, ["config", "filter.evil.smudge", markerScript]);
+
+    const readRepoState = (repo: string) => ({
+      refs: runGit(repo, ["for-each-ref", "--format=%(refname) %(objectname)"]),
+      head: runGit(repo, ["symbolic-ref", "HEAD"]),
+      index: NodeFS.readFileSync(NodePath.join(repo, ".git", "index")),
+    });
+    const outsideBefore = readRepoState(outsideRepo);
+    const insideBefore = readRepoState(insideRepo);
 
     const messages = [
-      { type: "git", args: ["branch", "escaped-branch", "HEAD"], cwd: repo },
-      { type: "git", args: ["branch", "--no-track", "--", "escaped-2", "HEAD"], cwd: repo },
-      { type: "git", args: ["branch", "-v", "escaped-3", "HEAD"], cwd: repo },
+      { type: "git", args: ["branch", "escaped-branch", "HEAD"], cwd: outsideRepo },
+      { type: "git", args: ["branch", "--no-track", "--", "escaped-2", "HEAD"], cwd: outsideRepo },
+      { type: "git", args: ["branch", "-v", "escaped-3", "HEAD"], cwd: outsideRepo },
       {
         type: "git",
         args: ["symbolic-ref", "HEAD", "refs/heads/escaped-branch"],
-        cwd: repo,
+        cwd: outsideRepo,
       },
-      { type: "git", args: ["branch", "--show-current"], cwd: repo },
-      { type: "git", args: ["symbolic-ref", "--quiet", "HEAD"], cwd: repo },
-      { type: "git", args: ["rev-parse", "--show-toplevel"], cwd: repo, maxOutputBytes: 4 },
+      {
+        type: "git",
+        args: ["branch", "--sort", "--list", "escaped-sort", "HEAD"],
+        cwd: outsideRepo,
+      },
+      { type: "git", args: ["status", "--porcelain=v2"], cwd: outsideRepo },
+      { type: "git", args: ["blame", "README.md"], cwd: outsideRepo },
+      { type: "git", args: ["diff", "--stat"], cwd: outsideRepo },
+      { type: "git", args: ["describe", "--tags"], cwd: outsideRepo },
+      { type: "git", args: ["branch", "--show-current"], cwd: insideRepo },
+      { type: "git", args: ["symbolic-ref", "--quiet", "HEAD"], cwd: insideRepo },
+      { type: "git", args: ["branch", "--sort=-refname", "--list", "main"], cwd: insideRepo },
+      { type: "git", args: ["branch", "escaped-inside", "HEAD"], cwd: insideRepo },
+      {
+        type: "git",
+        args: ["branch", "--sort", "--list", "escaped-sorted-inside", "HEAD"],
+        cwd: insideRepo,
+      },
+      {
+        type: "git",
+        args: ["branch", "--format", "--list", "escaped-format-inside", "HEAD"],
+        cwd: insideRepo,
+      },
+      { type: "git", args: ["symbolic-ref", "HEAD", "refs/heads/escaped-inside"], cwd: insideRepo },
+      {
+        type: "git",
+        args: ["rev-parse", "--show-toplevel"],
+        cwd: insideRepo,
+        maxOutputBytes: 4,
+      },
     ];
     NodeFS.writeFileSync(
       probe,
@@ -560,7 +605,7 @@ test("rehearsal supervisor rejects write git commands over IPC against an outsid
         "  for (let index = 0; index < messages.length; index += 1) {",
         "    results.push(await sendOne(messages[index], index + 1));",
         "  }",
-        `  process.stdout.write(${JSON.stringify(marker)} + JSON.stringify(results) + "\\n");`,
+        `  process.stdout.write(${JSON.stringify(outputMarker)} + JSON.stringify(results) + "\\n");`,
         "})().catch((error) => {",
         "  process.stderr.write(String(error && error.stack ? error.stack : error));",
         "  process.exit(1);",
@@ -579,7 +624,7 @@ test("rehearsal supervisor rejects write git commands over IPC against an outsid
         `  homeDir: ${JSON.stringify(NodeFS.realpathSync(home))},`,
         '  host: "127.0.0.1",',
         `  port: ${await allocatePort()},`,
-        `  cwd: ${JSON.stringify(repo)},`,
+        `  cwd: ${JSON.stringify(outsideRepo)},`,
         `  argv: [${JSON.stringify(probe)}],`,
         "  env: process.env,",
         "});",
@@ -596,10 +641,10 @@ test("rehearsal supervisor rejects write git commands over IPC against an outsid
     });
     expect(result.error).toBeUndefined();
     expect(result.status, `${result.stderr}\n${result.stdout}`).toBe(0);
-    const markerIndex = result.stdout.lastIndexOf(marker);
+    const markerIndex = result.stdout.lastIndexOf(outputMarker);
     expect(markerIndex).toBeGreaterThanOrEqual(0);
     const responses = JSON.parse(
-      result.stdout.slice(markerIndex + marker.length),
+      result.stdout.slice(markerIndex + outputMarker.length),
     ) as ReadonlyArray<{
       readonly ok: boolean;
       readonly error?: string;
@@ -607,20 +652,35 @@ test("rehearsal supervisor rejects write git commands over IPC against an outsid
       readonly stdout?: string;
     }>;
     expect(responses).toHaveLength(messages.length);
-    for (const denied of responses.slice(0, 4)) {
+
+    for (const denied of responses.slice(0, 5)) {
       expect(denied.ok).toBe(false);
       expect(denied.error).toMatch(/allowlist|rejected/i);
     }
-    expect(responses[4]).toMatchObject({ ok: true, exitCode: 0, stdout: "main\n" });
-    expect(responses[5]).toMatchObject({ ok: true, exitCode: 0, stdout: "refs/heads/main\n" });
-    expect(responses[6]?.ok).toBe(false);
-    expect(responses[6]?.error).toMatch(/output|size|limit/i);
+    for (const denied of responses.slice(5, 9)) {
+      expect(denied.ok).toBe(false);
+      expect(denied.error).toMatch(/outside the rehearsal home/);
+    }
+    expect(responses[9]).toMatchObject({ ok: true, exitCode: 0, stdout: "main\n" });
+    expect(responses[10]).toMatchObject({ ok: true, exitCode: 0, stdout: "refs/heads/main\n" });
+    expect(responses[11]?.ok).toBe(true);
+    expect(responses[11]?.exitCode).toBe(0);
+    expect(responses[11]?.stdout).toMatch(/^(?:\* )?main\n$/);
+    for (const denied of responses.slice(12, 16)) {
+      expect(denied.ok).toBe(false);
+    }
+    expect(responses[16]?.ok).toBe(false);
+    expect(responses[16]?.error).toMatch(/output|size|limit/i);
 
-    expect(runGit(repo, ["for-each-ref", "--format=%(refname) %(objectname)"])).toBe(refsBefore);
-    expect(runGit(repo, ["symbolic-ref", "HEAD"])).toBe(headBefore);
-    expect(NodeFS.readFileSync(NodePath.join(repo, ".git", "index")).equals(indexBefore)).toBe(
-      true,
-    );
+    const outsideAfter = readRepoState(outsideRepo);
+    const insideAfter = readRepoState(insideRepo);
+    expect(outsideAfter.refs).toBe(outsideBefore.refs);
+    expect(outsideAfter.head).toBe(outsideBefore.head);
+    expect(outsideAfter.index.equals(outsideBefore.index)).toBe(true);
+    expect(insideAfter.refs).toBe(insideBefore.refs);
+    expect(insideAfter.head).toBe(insideBefore.head);
+    expect(insideAfter.index.equals(insideBefore.index)).toBe(true);
+    expect(NodeFS.existsSync(marker)).toBe(false);
   } finally {
     NodeFS.rmSync(root, { recursive: true, force: true });
   }

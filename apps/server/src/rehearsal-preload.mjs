@@ -11,42 +11,81 @@ if (typeof homeRaw !== "string" || homeRaw.length === 0) {
   throw new Error("Rehearsal mode preload requires R4CODE_REHEARSAL_HOME.");
 }
 
-const canonicalPath = (target) => {
-  const absolute = preloadPath.resolve(target);
-  let current = absolute;
-  const suffix = [];
-  for (;;) {
-    try {
-      const real = preloadFs.realpathSync(current);
-      return preloadPath.resolve(real, ...suffix.reverse());
-    } catch {
-      const parent = preloadPath.dirname(current);
-      if (parent === current) return absolute;
-      suffix.push(preloadPath.basename(current));
-      current = parent;
-    }
-  }
-};
-
-const home = canonicalPath(homeRaw);
-const isInsideHome = (target) => {
-  const resolved = canonicalPath(target);
-  return resolved === home || resolved.startsWith(`${home}${preloadPath.sep}`);
-};
-
-const toPath = (value) => {
-  if (typeof value === "string") return value;
-  if (value instanceof URL) return NodeURL.fileURLToPath(value);
-  if (Buffer.isBuffer(value)) return value.toString("utf8");
-  return undefined;
-};
-
 const boundaryError = (what, target) => {
   const error = new Error(
     `Rehearsal mode refused ${what} outside the server home${target === undefined ? "" : `: ${String(target)}`}`,
   );
   error.code = "ERR_ACCESS_DENIED";
   return error;
+};
+
+const home = (() => {
+  try {
+    return preloadPath.resolve(preloadFs.realpathSync(homeRaw));
+  } catch {
+    return preloadPath.resolve(homeRaw);
+  }
+})();
+
+const isWithinCanonicalHome = (resolved) =>
+  resolved === home || resolved.startsWith(`${home}${preloadPath.sep}`);
+
+const splitRawComponents = (value) =>
+  value.split(preloadPath.sep).filter((part) => part.length > 0);
+
+const canonicalPath = (target) => {
+  const absoluteRaw = preloadPath.isAbsolute(target)
+    ? target
+    : `${process.cwd()}${preloadPath.sep}${target}`;
+  const root = preloadPath.parse(absoluteRaw).root;
+  let current = root;
+  const pending = splitRawComponents(absoluteRaw.slice(root.length));
+  let links = 0;
+  while (pending.length > 0) {
+    const part = pending.shift();
+    if (part === undefined || part === "" || part === ".") continue;
+    if (part === "..") {
+      current = preloadPath.dirname(current);
+      continue;
+    }
+    const candidate = preloadPath.join(current, part);
+    let stat;
+    try {
+      stat = preloadFs.lstatSync(candidate);
+    } catch (error) {
+      const code = error && typeof error === "object" ? error.code : undefined;
+      if (code === "ENOENT" || code === "ENOTDIR") {
+        current = candidate;
+        continue;
+      }
+      throw error;
+    }
+    if (!stat.isSymbolicLink()) {
+      current = candidate;
+      continue;
+    }
+    links += 1;
+    if (links > 40) throw boundaryError("symlink resolution", target);
+    const linkTarget = preloadFs.readlinkSync(candidate);
+    const resolvedTarget = preloadPath.resolve(preloadPath.dirname(candidate), linkTarget);
+    if (!isWithinCanonicalHome(resolvedTarget)) return resolvedTarget;
+    if (preloadPath.isAbsolute(linkTarget)) {
+      current = preloadPath.parse(linkTarget).root;
+      pending.unshift(...splitRawComponents(resolvedTarget.slice(current.length)));
+    } else {
+      pending.unshift(...splitRawComponents(linkTarget));
+    }
+  }
+  return preloadPath.resolve(current);
+};
+
+const isInsideHome = (target) => isWithinCanonicalHome(canonicalPath(target));
+
+const toPath = (value) => {
+  if (typeof value === "string") return value;
+  if (value instanceof URL) return NodeURL.fileURLToPath(value);
+  if (Buffer.isBuffer(value)) return value.toString("utf8");
+  return undefined;
 };
 
 const assertWritable = (what, value) => {

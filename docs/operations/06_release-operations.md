@@ -68,6 +68,27 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   cp -a "$SRC/workflows" "$REH/workflows" 2>/dev/null || true
   ```
 
+  `cp -a` preserves symlinks from the production home. Rehearsal mode resolves every path component
+  without following a symlink that leaves the copy, including dangling links, and refuses writes
+  through them; remove or retarget any link in the copy whose target is not under `$REH` before
+  starting:
+
+  ```sh
+  outside=0
+  while IFS= read -r link; do
+    [ -n "$link" ] || continue
+    target=$(realpath -m "$link")
+    case "$target" in
+      "$REH" | "$REH"/*) ;;
+      *)
+        echo "symlink outside rehearsal copy: $link -> $target" >&2
+        outside=1
+        ;;
+    esac
+  done < <(find "$REH" -type l)
+  [ "$outside" -eq 0 ] || exit 1
+  ```
+
   With `--rehearsal`, do not edit the copied settings or database to neutralise it. Provider probes and
   overrides, workflows, bots, scheduled tasks, GitHub recipes, webhook and hook routes, relay-held hooks,
   settlement sweeps and settle scripts, checkpoint capture and rollback, storage cleanup, auto-pull,
@@ -75,6 +96,9 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   settings enable them. Pending provider, checkpoint, settle-script, scheduled-webhook, recipe and bot
   rows stay untouched. Hook deliveries answer `403` with `rehearsal_mode`. The only writes that proceed
   are inside the copy's home, including SQLite opens there; ATTACH/DETACH and extension loading fail.
+  The git helper only reads repositories whose cwd, git dir, common dir, and worktree resolve inside
+  the copy's home, so projects whose working directories are production paths fail closed instead of
+  running production repository config or touching their index.
 
   The neutralisation script below remains as the documented fallback for hosts that cannot run
   `--rehearsal`, and for the disposable copy in [restore step 6](#restore-from-a-backup) that must start
@@ -246,7 +270,8 @@ Use the home the server actually runs with (`$R4CODE_HOME`, the `--base-dir` giv
    every project's `auto_pull` and `scripts_json`, and disables every provider instance and project
    provider override, `defaultAutoPull`, worktree cleanup and auto-settlement. Then set
    `"workflowsEnabled": true` only in that copy and start it with an empty scratch `HOME` and no
-   credentials or network. Then
+   credentials or network; if the copy preserves symlinks, apply the symlink check from
+   [Upgrade and migration](#upgrade-and-migration) to that copy too. Then
    `r4code workflow start <name> --input '<json>' --key restore-check-1 --json` must create a run;
    cancel it (`r4code workflow cancel <run-id>`) and stop that copy's server when done. Do not run a
    definition on the live restored deployment unless you know its first steps only ask. After

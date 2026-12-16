@@ -225,3 +225,241 @@ it("never runs git write commands through supervisor IPC", async () => {
     NodeFS.rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("confines git helper to repositories inside the rehearsal home", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-confine-"));
+  const home = NodePath.join(root, "home");
+  const outsideRepo = NodePath.join(root, "outside-repo");
+  const insideRepo = NodePath.join(home, "repo");
+  const linkedWorktree = NodePath.join(home, "linked-worktree");
+  const marker = NodePath.join(root, "outside-marker");
+  const script = NodePath.join(root, "outside-script.sh");
+  try {
+    NodeFS.mkdirSync(home, { recursive: true });
+    NodeFS.mkdirSync(outsideRepo, { recursive: true });
+    NodeFS.writeFileSync(script, `#!/bin/sh\nprintf ran >> ${JSON.stringify(marker)}\ncat\n`);
+    NodeFS.chmodSync(script, 0o755);
+    runGit(outsideRepo, ["init", "-q", "-b", "main"]);
+    NodeFS.writeFileSync(
+      NodePath.join(outsideRepo, ".gitattributes"),
+      "*.txt filter=evil diff=evil\n",
+    );
+    NodeFS.writeFileSync(NodePath.join(outsideRepo, "README.md"), "# outside\n");
+    runGit(outsideRepo, ["add", "-A"]);
+    runGit(outsideRepo, [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    ]);
+    runGit(outsideRepo, ["config", "diff.evil.textconv", script]);
+    runGit(outsideRepo, ["config", "filter.evil.clean", script]);
+    runGit(outsideRepo, ["config", "filter.evil.smudge", script]);
+    NodeFS.writeFileSync(NodePath.join(outsideRepo, "notes.txt"), "dirty\n");
+    const outsideRefs = NodeChildProcess.execFileSync(
+      "git",
+      ["for-each-ref", "--format=%(refname) %(objectname)"],
+      { cwd: outsideRepo, encoding: "utf8" },
+    );
+    const outsideIndex = NodeFS.readFileSync(NodePath.join(outsideRepo, ".git", "index"));
+    runGit(outsideRepo, ["worktree", "add", "-q", "--detach", linkedWorktree, "HEAD"]);
+
+    for (const args of [
+      ["status", "--porcelain=v2"],
+      ["branch", "--show-current"],
+      ["blame", "README.md"],
+      ["diff", "--stat"],
+      ["describe", "--tags"],
+    ]) {
+      const result = await handleRehearsalSupervisorMessage(
+        { type: "git", args, cwd: outsideRepo },
+        { homeDir: home },
+      );
+      expect(result.ok, args.join(" ")).toBe(false);
+      expect(result.error, args.join(" ")).toMatch(/outside the rehearsal home/);
+    }
+    const linked = await handleRehearsalSupervisorMessage(
+      { type: "git", args: ["status", "--porcelain=v2"], cwd: linkedWorktree },
+      { homeDir: home },
+    );
+    expect(linked.ok).toBe(false);
+    expect(linked.error).toMatch(/outside the rehearsal home/);
+
+    NodeFS.mkdirSync(insideRepo, { recursive: true });
+    runGit(insideRepo, ["init", "-q", "-b", "main"]);
+    NodeFS.writeFileSync(NodePath.join(insideRepo, "README.md"), "# inside\n");
+    runGit(insideRepo, ["add", "-A"]);
+    runGit(insideRepo, [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    ]);
+    const craftedWorktree = NodePath.join(home, "crafted-worktree");
+    const outsideGitDir = NodePath.join(root, "outside-gitdir");
+    NodeFS.mkdirSync(craftedWorktree, { recursive: true });
+    NodeFS.mkdirSync(outsideGitDir, { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(outsideGitDir, "commondir"),
+      `${NodePath.join(insideRepo, ".git")}\n`,
+    );
+    NodeFS.writeFileSync(NodePath.join(outsideGitDir, "HEAD"), "ref: refs/heads/main\n");
+    NodeFS.writeFileSync(NodePath.join(craftedWorktree, ".git"), `gitdir: ${outsideGitDir}\n`);
+    NodeFS.writeFileSync(NodePath.join(craftedWorktree, "README.md"), "# crafted\n");
+
+    const insideRefs = NodeChildProcess.execFileSync(
+      "git",
+      ["for-each-ref", "--format=%(refname) %(objectname)"],
+      { cwd: insideRepo, encoding: "utf8" },
+    );
+    const insideHead = NodeChildProcess.execFileSync("git", ["symbolic-ref", "HEAD"], {
+      cwd: insideRepo,
+      encoding: "utf8",
+    });
+    const insideIndex = NodeFS.readFileSync(NodePath.join(insideRepo, ".git", "index"));
+
+    const crafted = await handleRehearsalSupervisorMessage(
+      { type: "git", args: ["status", "--porcelain=v2"], cwd: craftedWorktree },
+      { homeDir: home },
+    );
+    expect(crafted.ok).toBe(false);
+    expect(crafted.error).toMatch(/outside the rehearsal home/);
+
+    for (const args of [
+      ["status", "--porcelain=v2"],
+      ["branch", "--show-current"],
+      ["symbolic-ref", "--quiet", "HEAD"],
+      ["branch", "--sort=-refname", "--list", "main"],
+    ]) {
+      const result = await handleRehearsalSupervisorMessage(
+        { type: "git", args, cwd: insideRepo },
+        { homeDir: home },
+      );
+      expect(result.ok, args.join(" ")).toBe(true);
+      expect(result.exitCode, args.join(" ")).toBe(0);
+    }
+    for (const args of [
+      ["branch", "escaped", "HEAD"],
+      ["branch", "--sort", "--list", "escaped", "HEAD"],
+      ["branch", "--format", "--list", "escaped", "HEAD"],
+      ["blame", "--no-textconv", "HEAD:README.md"],
+      ["symbolic-ref", "HEAD", "refs/heads/escaped"],
+    ]) {
+      const result = await handleRehearsalSupervisorMessage(
+        { type: "git", args, cwd: insideRepo },
+        { homeDir: home },
+      );
+      expect(result.ok, args.join(" ")).toBe(false);
+    }
+
+    expect(NodeFS.existsSync(marker)).toBe(false);
+    expect(
+      NodeChildProcess.execFileSync("git", ["for-each-ref", "--format=%(refname) %(objectname)"], {
+        cwd: outsideRepo,
+        encoding: "utf8",
+      }),
+    ).toBe(outsideRefs);
+    expect(
+      NodeFS.readFileSync(NodePath.join(outsideRepo, ".git", "index")).equals(outsideIndex),
+    ).toBe(true);
+    expect(
+      NodeChildProcess.execFileSync("git", ["for-each-ref", "--format=%(refname) %(objectname)"], {
+        cwd: insideRepo,
+        encoding: "utf8",
+      }),
+    ).toBe(insideRefs);
+    expect(
+      NodeChildProcess.execFileSync("git", ["symbolic-ref", "HEAD"], {
+        cwd: insideRepo,
+        encoding: "utf8",
+      }),
+    ).toBe(insideHead);
+    expect(
+      NodeFS.readFileSync(NodePath.join(insideRepo, ".git", "index")).equals(insideIndex),
+    ).toBe(true);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("ignores submodule filters for status inside a rehearsal-home repository", async () => {
+  const root = NodeFS.mkdtempSync(
+    NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-submodule-"),
+  );
+  const home = NodePath.join(root, "home");
+  const repo = NodePath.join(home, "repo");
+  const subSource = NodePath.join(home, "sub-source");
+  const marker = NodePath.join(root, "submodule-filter-marker");
+  const script = NodePath.join(root, "submodule-filter.sh");
+  try {
+    NodeFS.mkdirSync(repo, { recursive: true });
+    NodeFS.mkdirSync(subSource, { recursive: true });
+    NodeFS.writeFileSync(script, `#!/bin/sh\nprintf ran >> ${JSON.stringify(marker)}\ncat\n`);
+    NodeFS.chmodSync(script, 0o755);
+    runGit(subSource, ["init", "-q", "-b", "main"]);
+    NodeFS.writeFileSync(NodePath.join(subSource, ".gitattributes"), "*.txt filter=evil\n");
+    NodeFS.writeFileSync(NodePath.join(subSource, "file.txt"), "one\n");
+    runGit(subSource, ["add", "-A"]);
+    runGit(subSource, [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    ]);
+    runGit(repo, ["init", "-q", "-b", "main"]);
+    NodeFS.writeFileSync(NodePath.join(repo, "README.md"), "# repo\n");
+    runGit(repo, ["add", "-A"]);
+    runGit(repo, [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    ]);
+    runGit(repo, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", subSource, "sub"]);
+    runGit(repo, ["add", "-A"]);
+    runGit(repo, [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-q",
+      "-m",
+      "add submodule",
+    ]);
+    runGit(repo, [
+      "config",
+      "--file",
+      NodePath.join(repo, ".git", "modules", "sub", "config"),
+      "filter.evil.clean",
+      script,
+    ]);
+    NodeFS.writeFileSync(NodePath.join(repo, "sub", "file.txt"), "two\n");
+
+    const result = await handleRehearsalSupervisorMessage(
+      { type: "git", args: ["status", "--porcelain=v2"], cwd: repo },
+      { homeDir: home },
+    );
+    expect(result.ok).toBe(true);
+    expect(result.exitCode).toBe(0);
+    expect(NodeFS.existsSync(marker)).toBe(false);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});

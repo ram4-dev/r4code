@@ -47,9 +47,19 @@ it.effect("confines filesystem writes to the rehearsal home and denies symlink e
     expect(Exit.isFailure(writeSymlink)).toBe(true);
     expect(yield* fs.exists(path.join(outside, "symlink.txt"))).toBe(false);
 
+    const danglingLink = path.join(home, "dangling-outside");
+    yield* fs.symlink(path.join(outside, "missing-target"), danglingLink);
+    const danglingWrite = yield* guarded.writeFileString(danglingLink, "no").pipe(Effect.exit);
+    expect(Exit.isFailure(danglingWrite)).toBe(true);
+    expect(yield* fs.exists(path.join(outside, "missing-target"))).toBe(false);
+
     const readable = path.join(outside, "readable.txt");
     yield* fs.writeFileString(readable, "read");
     expect(yield* guarded.readFileString(readable)).toBe("read");
+    const hardLinkOutside = yield* guarded
+      .link(readable, path.join(home, "hardlink.txt"))
+      .pipe(Effect.exit);
+    expect(Exit.isFailure(hardLinkOutside)).toBe(true);
 
     const removeOutside = yield* guarded.remove(readable).pipe(Effect.exit);
     expect(Exit.isFailure(removeOutside)).toBe(true);
@@ -66,6 +76,9 @@ it("allows only explicit read-only git processes with a per-subcommand option al
   expect(isAllowedRehearsalProcess("git", ["branch", "--show-current"])).toBe(true);
   expect(isAllowedRehearsalProcess("git", ["branch", "--list", "feature"])).toBe(true);
   expect(isAllowedRehearsalProcess("git", ["branch", "--contains", "HEAD", "feature"])).toBe(true);
+  expect(isAllowedRehearsalProcess("git", ["branch", "--sort=-refname", "--list", "feature"])).toBe(
+    true,
+  );
   expect(isAllowedRehearsalProcess("git", ["branch", "-v"])).toBe(true);
   expect(isAllowedRehearsalProcess("git", ["symbolic-ref", "--quiet", "HEAD"])).toBe(true);
   expect(isAllowedRehearsalProcess("git", ["symbolic-ref", "HEAD"])).toBe(true);
@@ -78,6 +91,15 @@ it("allows only explicit read-only git processes with a per-subcommand option al
   expect(
     isAllowedRehearsalProcess("git", ["branch", "--format=%(refname)", "escaped", "HEAD"]),
   ).toBe(false);
+  expect(isAllowedRehearsalProcess("git", ["branch", "--sort", "--list", "escaped", "HEAD"])).toBe(
+    false,
+  );
+  expect(
+    isAllowedRehearsalProcess("git", ["branch", "--format", "--list", "escaped", "HEAD"]),
+  ).toBe(false);
+  expect(isAllowedRehearsalProcess("git", ["describe", "--dirty"])).toBe(false);
+  expect(isAllowedRehearsalProcess("git", ["describe", "--broken"])).toBe(false);
+  expect(isAllowedRehearsalProcess("git", ["grep", "--recurse-submodules", "pattern"])).toBe(false);
   expect(isAllowedRehearsalProcess("git", ["branch", "--list", "--", "escaped"])).toBe(false);
   expect(isAllowedRehearsalProcess("git", ["symbolic-ref", "HEAD", "refs/heads/escaped"])).toBe(
     false,
@@ -215,7 +237,9 @@ it.effect("hardens git invocations against config, filters, signatures, and call
       runSetup(["config", "gpg.program", gpgScript]);
       runSetup(["config", "gpg.ssh.program", sshGpgScript]);
       runSetup(["config", "gpg.x509.program", x509GpgScript]);
-      NodeFS.writeFileSync(NodePath.join(repo, "file.txt"), "two\n");
+      const dirtyFile = NodePath.join(repo, "file.txt");
+      NodeFS.writeFileSync(dirtyFile, "one\n");
+      NodeFS.utimesSync(dirtyFile, 1_600_000_000, 1_600_000_000);
 
       const status = buildRehearsalGitInvocation({
         args: ["status", "--porcelain=v2"],
@@ -250,6 +274,8 @@ it.effect("hardens git invocations against config, filters, signatures, and call
       expect(status?.env.GIT_ASKPASS).toBe("/bin/false");
       expect(status?.env.GIT_PAGER).toBe("cat");
       expect(status?.env.TMPDIR).toBe(NodePath.join(root, "tmp"));
+      expect(status?.env.GIT_CEILING_DIRECTORIES).toBe(NodePath.dirname(root));
+      expect(status?.args).toContain("--ignore-submodules=all");
 
       const diff = buildRehearsalGitInvocation({
         args: ["diff", "--stat"],
@@ -264,6 +290,15 @@ it.effect("hardens git invocations against config, filters, signatures, and call
       expect(diff?.args).toContain("diff");
       expect(diff?.args).toContain("--stat");
 
+      const blame = buildRehearsalGitInvocation({
+        args: ["blame", "file.txt"],
+        env: { ...process.env },
+        filterDrivers: ["evil"],
+        homeDir: root,
+      });
+      expect(blame).toBeDefined();
+      expect(blame?.args).toContain("--no-textconv");
+
       const log = buildRehearsalGitInvocation({
         args: ["log", "--max-count=1", "--oneline", "signed"],
         env: { ...process.env },
@@ -275,6 +310,7 @@ it.effect("hardens git invocations against config, filters, signatures, and call
       expect(log?.args).toContain("--no-ext-diff");
       expect(log?.args).toContain("--no-textconv");
 
+      const indexBefore = NodeFS.readFileSync(NodePath.join(repo, ".git", "index"));
       const statusResult = await runRehearsalGitRead({
         cwd: repo,
         args: ["status", "--porcelain=v2"],
@@ -287,6 +323,9 @@ it.effect("hardens git invocations against config, filters, signatures, and call
         homeDir: root,
       });
       expect(diffResult.exitCode).toBe(0);
+      expect(NodeFS.readFileSync(NodePath.join(repo, ".git", "index")).equals(indexBefore)).toBe(
+        true,
+      );
       const logResult = await runRehearsalGitRead({
         cwd: repo,
         args: ["log", "--max-count=1", "--oneline", "signed"],
@@ -294,6 +333,12 @@ it.effect("hardens git invocations against config, filters, signatures, and call
       });
       expect(logResult.exitCode).toBe(0);
       expect(logResult.stdout).toContain("signed commit");
+      const blameResult = await runRehearsalGitRead({
+        cwd: repo,
+        args: ["blame", "file.txt"],
+        homeDir: root,
+      });
+      expect(blameResult.exitCode).toBe(0);
       const sshLogResult = await runRehearsalGitRead({
         cwd: repo,
         args: ["log", "--max-count=1", "--oneline", "ssh-signed"],
@@ -334,7 +379,12 @@ it.effect("hardens git invocations against config, filters, signatures, and call
         ["branch", "--no-track", "--", "escaped", "HEAD"],
         ["branch", "-v", "escaped", "HEAD"],
         ["branch", "--format=%(refname)", "escaped", "HEAD"],
+        ["branch", "--sort", "--list", "escaped", "HEAD"],
+        ["branch", "--format", "--list", "escaped", "HEAD"],
         ["symbolic-ref", "HEAD", "refs/heads/escaped"],
+        ["describe", "--dirty"],
+        ["describe", "--broken"],
+        ["grep", "--recurse-submodules", "pattern"],
         ["fetch", "origin"],
       ]) {
         expect(isAllowedRehearsalProcess("git", badArgs)).toBe(false);

@@ -1,8 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off - supervisor IPC timeout uses a plain timer.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import type * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
@@ -366,14 +369,12 @@ const SUBCOMMAND_OPTION_PATTERNS: Readonly<Record<string, ReadonlyArray<RegExp>>
     /^--always$/,
     /^--long$/,
     /^--abbrev(?:=\d+)?$/,
-    /^--dirty(?:=.*)?$/,
     /^--match=.*$/,
     /^--exclude=.*$/,
     /^--all$/,
     /^--first-parent$/,
     /^--exact-match$/,
     /^--candidates=\d+$/,
-    /^--broken$/,
   ],
   "symbolic-ref": [
     /^--quiet$/,
@@ -446,7 +447,6 @@ const SUBCOMMAND_OPTION_PATTERNS: Readonly<Record<string, ReadonlyArray<RegExp>>
     /^--exclude-standard$/,
     /^--no-exclude-standard$/,
     /^--ignored$/,
-    /^--recurse-submodules$/,
     /^--threads(?:=.*)?$/,
     /^--break$/,
     /^--heading$/,
@@ -501,6 +501,8 @@ const BRANCH_LISTING_SELECTORS = new Set([
   "--no-merged",
   "--points-at",
 ]);
+
+const GIT_OPTIONS_CONSUMING_VALUE = new Set(["--sort"]);
 
 const validateGitArgs = (args: ReadonlyArray<string>): string | undefined => {
   const subcommand = args[0];
@@ -559,6 +561,9 @@ const validateGitArgs = (args: ReadonlyArray<string>): string | undefined => {
       }
       if (subcommand === "branch" && BRANCH_LISTING_SELECTORS.has(arg)) {
         branchListing = true;
+      }
+      if (GIT_OPTIONS_CONSUMING_VALUE.has(arg)) {
+        index += 1;
       }
       continue;
     }
@@ -619,7 +624,85 @@ const cleanGitEnv = (env: NodeJS.ProcessEnv, homeDir: string): NodeJS.ProcessEnv
   cleaned.GIT_ASKPASS = "/bin/false";
   cleaned.GIT_PAGER = "cat";
   cleaned.TMPDIR = NodePath.join(homeDir, "tmp");
+  const ceiling = NodePath.dirname(NodePath.resolve(homeDir));
+  if (ceiling !== NodePath.resolve(homeDir)) {
+    cleaned.GIT_CEILING_DIRECTORIES = ceiling;
+  }
   return cleaned;
+};
+
+const canonicalExistingPath = (value: string): string | undefined => {
+  try {
+    return NodeFS.realpathSync(value);
+  } catch {
+    return undefined;
+  }
+};
+
+const isPathWithin = (target: string, root: string) =>
+  target === root || target.startsWith(`${root}${NodePath.sep}`);
+
+const runRehearsalGitDiscovery = (cwd: string, homeDir: string, args: ReadonlyArray<string>) =>
+  NodeChildProcess.spawnSync(
+    "git",
+    [
+      "--no-optional-locks",
+      "-c",
+      "core.fsmonitor=false",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "-c",
+      "protocol.allow=never",
+      "-c",
+      "protocol.file.allow=never",
+      ...args,
+    ],
+    {
+      cwd,
+      env: cleanGitEnv(process.env, homeDir),
+      encoding: "utf8",
+      timeout: 10_000,
+      maxBuffer: 1024 * 1024,
+    },
+  );
+
+const rehearsalGitRepositoryError = (cwd: string, homeDir: string): string | undefined => {
+  const home = canonicalExistingPath(homeDir) ?? NodePath.resolve(homeDir);
+  const canonicalCwd = canonicalExistingPath(cwd);
+  if (canonicalCwd === undefined || !isPathWithin(canonicalCwd, home)) {
+    return `Rehearsal mode refused git cwd outside the rehearsal home: ${cwd}`;
+  }
+  const layout = runRehearsalGitDiscovery(canonicalCwd, home, [
+    "rev-parse",
+    "--path-format=absolute",
+    "--absolute-git-dir",
+    "--git-common-dir",
+    "--is-bare-repository",
+  ]);
+  const lines = (layout.stdout ?? "").trim().split(/\r?\n/);
+  if (layout.error !== undefined || layout.status !== 0 || lines.length < 3) {
+    return `Rehearsal mode refused git cwd that is not a repository inside the rehearsal home: ${cwd}`;
+  }
+  const [gitDirRaw, commonDirRaw, bare] = lines as [string, string, string];
+  const gitDir = canonicalExistingPath(gitDirRaw);
+  if (gitDir === undefined || !isPathWithin(gitDir, home)) {
+    return `Rehearsal mode refused git dir outside the rehearsal home: ${gitDirRaw}`;
+  }
+  const commonDir = canonicalExistingPath(commonDirRaw);
+  if (commonDir === undefined || !isPathWithin(commonDir, home)) {
+    return `Rehearsal mode refused git common dir outside the rehearsal home: ${commonDirRaw}`;
+  }
+  const toplevel = runRehearsalGitDiscovery(canonicalCwd, home, ["rev-parse", "--show-toplevel"]);
+  if (toplevel.error === undefined && toplevel.status === 0) {
+    const topRaw = (toplevel.stdout ?? "").trim();
+    const top = canonicalExistingPath(topRaw);
+    if (top === undefined || !isPathWithin(top, home)) {
+      return `Rehearsal mode refused git worktree outside the rehearsal home: ${topRaw}`;
+    }
+  } else if (bare.trim() !== "true") {
+    return `Rehearsal mode refused git worktree outside the rehearsal home: ${cwd}`;
+  }
+  return undefined;
 };
 
 const HARDENED_CONFIG = [
@@ -659,6 +742,12 @@ const injectSafeSubcommandOptions = (args: ReadonlyArray<string>): ReadonlyArray
     subcommand === "diff-files"
   ) {
     extra.push("--no-ext-diff", "--no-textconv", "--ignore-submodules=all");
+  }
+  if (subcommand === "blame") {
+    extra.push("--no-textconv");
+  }
+  if (subcommand === "status") {
+    extra.push("--ignore-submodules=all");
   }
   if (subcommand === "log" || subcommand === "show" || subcommand === "rev-list") {
     extra.push("--no-show-signature");
@@ -789,6 +878,79 @@ const runRehearsalGitReadViaSupervisor = (
   });
 };
 
+const INDEX_WRITING_SUBCOMMANDS = new Set(["diff", "diff-index", "diff-files"]);
+let indexCopyCounter = 0;
+
+const prepareRehearsalGitIndexOverride = (input: {
+  readonly cwd: string;
+  readonly homeDir: string;
+  readonly args: ReadonlyArray<string>;
+}): { readonly env: NodeJS.ProcessEnv; readonly cleanup: () => void; readonly error?: string } => {
+  if (!INDEX_WRITING_SUBCOMMANDS.has(input.args[0] ?? "")) {
+    return { env: {}, cleanup: () => {} };
+  }
+  const home = canonicalExistingPath(input.homeDir) ?? NodePath.resolve(input.homeDir);
+  const lookup = runRehearsalGitDiscovery(input.cwd, home, [
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-path",
+    "index",
+  ]);
+  if (lookup.error !== undefined || lookup.status !== 0) {
+    return { env: {}, cleanup: () => {} };
+  }
+  const indexPath = (lookup.stdout ?? "").trim();
+  if (indexPath.length === 0) return { env: {}, cleanup: () => {} };
+  const canonicalIndex = canonicalExistingPath(indexPath);
+  if (canonicalIndex === undefined) {
+    let exists = false;
+    try {
+      NodeFS.lstatSync(indexPath);
+      exists = true;
+    } catch {
+      exists = false;
+    }
+    if (exists) {
+      return {
+        env: {},
+        cleanup: () => {},
+        error: `Rehearsal mode refused git index outside the rehearsal home: ${indexPath}`,
+      };
+    }
+    return { env: {}, cleanup: () => {} };
+  }
+  if (!isPathWithin(canonicalIndex, home)) {
+    return {
+      env: {},
+      cleanup: () => {},
+      error: `Rehearsal mode refused git index outside the rehearsal home: ${indexPath}`,
+    };
+  }
+  const copyPath = NodePath.join(
+    home,
+    `.r4code-rehearsal-index-${process.pid}-${++indexCopyCounter}-${NodeCrypto.randomUUID()}`,
+  );
+  try {
+    NodeFS.copyFileSync(canonicalIndex, copyPath);
+  } catch (error) {
+    return {
+      env: {},
+      cleanup: () => {},
+      error: `Rehearsal mode refused git index copy inside the rehearsal home: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+  return {
+    env: { GIT_INDEX_FILE: copyPath },
+    cleanup: () => {
+      try {
+        NodeFS.rmSync(copyPath, { force: true });
+      } catch {
+        // The temporary copy inside the rehearsal home is best-effort cleanup.
+      }
+    },
+  };
+};
+
 export const runRehearsalGitRead = async (
   input: RehearsalGitReadInput,
 ): Promise<RehearsalGitReadResult> => {
@@ -797,6 +959,10 @@ export const runRehearsalGitRead = async (
   }
   if (typeof process.send === "function" && process.env.R4CODE_REHEARSAL_SANDBOX_CHILD === "1") {
     return await runRehearsalGitReadViaSupervisor(input);
+  }
+  const repositoryError = rehearsalGitRepositoryError(input.cwd, input.homeDir);
+  if (repositoryError !== undefined) {
+    return { exitCode: 1, stdout: "", stderr: repositoryError, error: repositoryError };
   }
   const filterDrivers = readFilterDrivers(input.cwd, process.env, input.homeDir);
   const invocation = buildRehearsalGitInvocation({
@@ -808,33 +974,46 @@ export const runRehearsalGitRead = async (
   if (invocation === undefined) {
     return { exitCode: 1, stdout: "", stderr: REHEARSAL_GIT_DENIED };
   }
-  const result = NodeChildProcess.spawnSync("git", [...invocation.args], {
-    cwd: input.cwd,
-    env: invocation.env,
-    encoding: "utf8",
-    timeout: input.timeoutMs ?? 30_000,
-    maxBuffer: input.maxOutputBytes ?? 2 * 1024 * 1024,
-  });
-  if (result.error !== undefined) {
-    const code = (result.error as NodeJS.ErrnoException).code;
-    const error =
-      code === "ENOBUFS"
-        ? "Git output exceeded the size limit"
-        : code === "ETIMEDOUT"
-          ? "Git helper timed out"
-          : `Git helper failed: ${result.error.message}`;
+  const indexOverride = prepareRehearsalGitIndexOverride(input);
+  if (indexOverride.error !== undefined) {
     return {
-      exitCode: typeof result.status === "number" ? result.status : 1,
-      stdout: result.stdout ?? "",
-      stderr: result.error.message,
-      error,
+      exitCode: 1,
+      stdout: "",
+      stderr: indexOverride.error,
+      error: indexOverride.error,
     };
   }
-  return {
-    exitCode: result.status ?? 1,
-    stdout: result.stdout ?? "",
-    stderr: result.stderr ?? "",
-  };
+  try {
+    const result = NodeChildProcess.spawnSync("git", [...invocation.args], {
+      cwd: input.cwd,
+      env: { ...invocation.env, ...indexOverride.env },
+      encoding: "utf8",
+      timeout: input.timeoutMs ?? 30_000,
+      maxBuffer: input.maxOutputBytes ?? 2 * 1024 * 1024,
+    });
+    if (result.error !== undefined) {
+      const code = (result.error as NodeJS.ErrnoException).code;
+      const error =
+        code === "ENOBUFS"
+          ? "Git output exceeded the size limit"
+          : code === "ETIMEDOUT"
+            ? "Git helper timed out"
+            : `Git helper failed: ${result.error.message}`;
+      return {
+        exitCode: typeof result.status === "number" ? result.status : 1,
+        stdout: result.stdout ?? "",
+        stderr: result.error.message,
+        error,
+      };
+    }
+    return {
+      exitCode: result.status ?? 1,
+      stdout: result.stdout ?? "",
+      stderr: result.stderr ?? "",
+    };
+  } finally {
+    indexOverride.cleanup();
+  }
 };
 
 export const makeRehearsalFileSystem = (
@@ -844,25 +1023,53 @@ export const makeRehearsalFileSystem = (
 ): FileSystem.FileSystem => {
   if (!policy.active) return fs;
   const canonicalHome = path.resolve(policy.homeDir);
+  const splitRawComponents = (value: string) =>
+    value.split(path.sep).filter((part) => part.length > 0);
 
   const canonicalPath = Effect.fn("RehearsalBoundaries.canonicalPath")(function* (target: string) {
-    let current = path.resolve(target);
-    const suffix: string[] = [];
-    for (;;) {
-      const exists = yield* fs.exists(current).pipe(Effect.orElseSucceed(() => false));
-      if (exists) {
-        const real = yield* fs.realPath(current).pipe(Effect.orElseSucceed(() => current));
-        const home = yield* fs
-          .realPath(canonicalHome)
-          .pipe(Effect.orElseSucceed(() => canonicalHome));
-        const resolved = path.resolve(real, ...suffix.reverse());
-        return { resolved, home };
+    const home = yield* fs.realPath(canonicalHome).pipe(Effect.orElseSucceed(() => canonicalHome));
+    const withinHome = (resolved: string) =>
+      resolved === home || resolved.startsWith(`${home}${path.sep}`);
+    const absoluteRaw = path.isAbsolute(target) ? target : `${process.cwd()}${path.sep}${target}`;
+    const root = path.parse(absoluteRaw).root;
+    let current = root;
+    const pending = splitRawComponents(absoluteRaw.slice(root.length));
+    let links = 0;
+    while (pending.length > 0) {
+      const part = pending.shift();
+      if (part === undefined || part === "" || part === ".") continue;
+      if (part === "..") {
+        current = path.dirname(current);
+        continue;
       }
-      const parent = path.dirname(current);
-      if (parent === current) return { resolved: path.resolve(target), home: canonicalHome };
-      suffix.push(path.basename(current));
-      current = parent;
+      const candidate = path.join(current, part);
+      const info = yield* fs.lstat(candidate).pipe(Effect.option);
+      if (Option.isNone(info)) {
+        current = candidate;
+        continue;
+      }
+      if (info.value.type !== "SymbolicLink") {
+        current = candidate;
+        continue;
+      }
+      links += 1;
+      if (links > 40) {
+        return { resolved: path.join(home, "..", "__rehearsal_symlink_loop__"), home };
+      }
+      const linkTarget = yield* fs.readLink(candidate).pipe(Effect.orElseSucceed(() => ""));
+      if (linkTarget.length === 0) {
+        return { resolved: path.join(home, "..", "__rehearsal_unreadable_link__"), home };
+      }
+      const resolvedTarget = path.resolve(path.dirname(candidate), linkTarget);
+      if (!withinHome(resolvedTarget)) return { resolved: resolvedTarget, home };
+      if (path.isAbsolute(linkTarget)) {
+        current = path.parse(linkTarget).root;
+        pending.unshift(...splitRawComponents(resolvedTarget.slice(current.length)));
+      } else {
+        pending.unshift(...splitRawComponents(linkTarget));
+      }
     }
+    return { resolved: path.resolve(current), home };
   });
 
   const assertWrite = (method: string, target: string) =>
@@ -926,7 +1133,10 @@ export const makeRehearsalFileSystem = (
     symlink: (fromPath, toPath) =>
       assertWrite("symlink", toPath).pipe(Effect.andThen(fs.symlink(fromPath, toPath))),
     link: (fromPath, toPath) =>
-      assertWrite("link", toPath).pipe(Effect.andThen(fs.link(fromPath, toPath))),
+      assertWrite("link", fromPath).pipe(
+        Effect.andThen(assertWrite("link", toPath)),
+        Effect.andThen(fs.link(fromPath, toPath)),
+      ),
     makeTempDirectory: (options) =>
       assertWrite("makeTempDirectory", options?.directory ?? path.join(canonicalHome, "..")).pipe(
         Effect.andThen(fs.makeTempDirectory(options)),

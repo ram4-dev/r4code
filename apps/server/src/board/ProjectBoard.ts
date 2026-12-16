@@ -424,7 +424,7 @@ export const make = Effect.gen(function* () {
   const publish = (record: Repository.BoardPostRecord) =>
     PubSub.publish(changes, toWire(record)).pipe(Effect.asVoid);
 
-  const delivery: BoardDeliveryContext = {
+  const deliveryContext: BoardDeliveryContext = {
     delivering,
     repository,
     projects,
@@ -523,7 +523,7 @@ export const make = Effect.gen(function* () {
             .pipe(Effect.mapError(failed));
           if (stored.created) yield* publish(stored.post);
           if (stored.post.deliveries.some((delivery) => delivery.status === "pending")) {
-            yield* deliverBoardPost(delivery, stored.post.postId).pipe(
+            yield* deliverBoardPost(deliveryContext, stored.post.postId).pipe(
               Effect.ignoreCause({ log: true }),
               Effect.interruptible,
               Effect.forkIn(scope),
@@ -590,7 +590,7 @@ export const make = Effect.gen(function* () {
     "ProjectBoard.deliverPending",
   )(function* () {
     const pending = yield* repository.pendingPostIds().pipe(Effect.mapError(failed));
-    yield* Effect.forEach(pending, (postId) => deliverBoardPost(delivery, postId), {
+    yield* Effect.forEach(pending, (postId) => deliverBoardPost(deliveryContext, postId), {
       discard: true,
     });
   });

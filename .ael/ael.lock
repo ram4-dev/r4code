@@ -30,16 +30,22 @@
     "invariant.rehearsal_blocks_external_effects": {
       "verifier_files": {
         "apps/server/src/rehearsal/RehearsalBoundaries.test.ts": {
-          "content_hash": "bf76f534d28804ec00d77a13f0dafc64b2cd4dd51e3d5b21fbb268a141b57067"
+          "content_hash": "09d30d9c55d7c07e7d97f3ac782ae25d14be7250e6ae51b662838b0834bb5727"
+        },
+        "apps/server/src/rehearsal/RehearsalEnforcement.test.ts": {
+          "content_hash": "02d0f157df071ed2883b1708b4e2a4d1cb394a0b5d2a17fe219c3074c42ef844"
+        },
+        "apps/server/src/rehearsal/RehearsalHooks.test.ts": {
+          "content_hash": "af044e29cbf387f54d88d6ba3d246a3a2b86eb94c6684c915e520bdea58d4333"
         },
         "apps/server/src/rehearsal/RehearsalMcpStatus.test.ts": {
           "content_hash": "2e60cbfd1223be0be4d1764ada84824f8cfe15f6e1630380e4e097243f715a6a"
         },
         "apps/server/src/rehearsal/RehearsalPolicy.test.ts": {
-          "content_hash": "423f51196a57577366f5edbcf0f31d980b38bce1fd2de9d4131442de83d3fa6f"
+          "content_hash": "465ddd2f82038120556f32b6bd95e668e8fa56bbbffaf130bf66e2b2703664e7"
         },
         "scripts/e2e/rehearsal-server.spec.ts": {
-          "content_hash": "8501161e22c3afb73e98ab387f8fd6cf3add35feceaea69074c84291c9b70154"
+          "content_hash": "d3767ff64c3fa5e6996faaf6ca17b6a0c22b3502fda6cb1893b82ac55166753b"
         }
       }
     },

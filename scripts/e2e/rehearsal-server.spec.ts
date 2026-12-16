@@ -13,6 +13,7 @@ import { RpcClient, RpcSerialization } from "effect/rpc";
 import { Socket } from "effect/socket";
 import { expect, test } from "./fixtures.ts";
 import { callMcpTool, type McpToolCallResult } from "./mcp.ts";
+import { readRehearsalFixture, seedRehearsalFixture } from "./rehearsal-fixture.ts";
 import { cliEnv, runServerCli } from "./server-api.ts";
 import { REPO_ROOT, SERVER_BIN } from "./state.ts";
 
@@ -215,6 +216,8 @@ test("serve --rehearsal suppresses external effects, confines writes, and report
   const userHome = NodePath.join(root, "user-home");
   const workspace = NodePath.join(root, "workspace", "rehearsal-project");
   const outside = NodePath.join(root, "outside");
+  const productionWorktree = NodePath.join(outside, "production-worktree");
+  const settleMarker = NodePath.join(productionWorktree, "SETTLE_MARKER");
   const remote = NodePath.join(outside, "remote.git");
   const markerPath = NodePath.join(outside, "spawned-markers");
   const binDir = NodePath.join(home, "bin");
@@ -233,6 +236,7 @@ test("serve --rehearsal suppresses external effects, confines writes, and report
     NodeFS.mkdirSync(userHome, { recursive: true });
     NodeFS.mkdirSync(workspace, { recursive: true });
     NodeFS.mkdirSync(outside, { recursive: true });
+    NodeFS.mkdirSync(productionWorktree, { recursive: true });
     NodeFS.mkdirSync(remote, { recursive: true });
 
     NodeFS.writeFileSync(NodePath.join(userdataDir, "settings.json"), JSON.stringify({ defaultAutoPull: true, workflowsEnabled: true }));
@@ -297,6 +301,27 @@ workflow(
     runGit(seed, ["push", "-q", "origin", "main"]);
     const remoteHead = runGit(seed, ["rev-parse", "HEAD"]);
     expect(remoteHead).not.toBe(localHead);
+
+    runGit(productionWorktree, ["init", "-q", "-b", "main"]);
+    NodeFS.writeFileSync(NodePath.join(productionWorktree, "notes.txt"), "production notes\n");
+    runGit(productionWorktree, ["add", "-A"]);
+    runGit(productionWorktree, ["commit", "-q", "-m", "production initial"]);
+    const productionHead = runGit(productionWorktree, ["rev-parse", "HEAD"]);
+    const productionRefs = runGit(productionWorktree, [
+      "for-each-ref",
+      "--format=%(refname) %(objectname)",
+    ]);
+
+    seedRehearsalFixture({ home, workspace, productionWorktree, settleMarker });
+    const seeded = readRehearsalFixture(home);
+    expect(seeded).toMatchObject({
+      scheduledTaskVersionState: "queued",
+      webhookPendingState: "pending",
+      pendingSettleCount: 1,
+      botRunStatus: "queued",
+      checkpointStatus: "pending",
+      checkpointAttemptCount: 0,
+    });
 
     const env = cliEnv(home);
     child = NodeChildProcess.spawn(
@@ -376,10 +401,16 @@ workflow(
     });
 
     expect(NodeFS.existsSync(markerPath)).toBe(false);
+    expect(NodeFS.existsSync(settleMarker)).toBe(false);
     expect(runGit(workspace, ["rev-parse", "HEAD"])).toBe(localHead);
     expect(runGit(workspace, ["rev-parse", "refs/remotes/origin/main"])).toBe(localHead);
     expect(NodeFS.existsSync(NodePath.join(workspace, ".git", "FETCH_HEAD"))).toBe(false);
     expect(runGit(workspace, ["status", "--porcelain"])).toBe("");
+    expect(runGit(productionWorktree, ["rev-parse", "HEAD"])).toBe(productionHead);
+    expect(
+      runGit(productionWorktree, ["for-each-ref", "--format=%(refname) %(objectname)"]),
+    ).toBe(productionRefs);
+    expect(readRehearsalFixture(home)).toEqual(seeded);
   } finally {
     if (child !== undefined) {
       child.kill("SIGTERM");

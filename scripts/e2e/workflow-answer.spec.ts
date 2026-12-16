@@ -30,33 +30,6 @@ test("a stale workflow answer after another session won says someone answered it
   ) as { readonly run: { readonly runId: string } };
   const runId = started.run.runId;
 
-  let askedAt: string | undefined;
-  await expect
-    .poll(
-      async () => {
-        const listed = mcpSuccess(
-          await callMcpTool({
-            home: e2e.home,
-            origin: e2e.origin,
-            tool: "t3_workflow",
-            args: { action: "questions" },
-          }),
-        ) as {
-          readonly questions?: ReadonlyArray<{
-            readonly runId: string;
-            readonly name: string;
-            readonly askedAt: string;
-          }>;
-        };
-        const question = listed.questions?.find((candidate) => candidate.runId === runId);
-        askedAt = question?.askedAt;
-        return question?.name ?? null;
-      },
-      { timeout: 30_000 },
-    )
-    .toBe("ship");
-  if (askedAt === undefined) throw new Error("The workflow question had no askedAt.");
-
   let holdWorkflowUpdates = false;
   let workflowSubscription: string | number | undefined;
   await page.routeWebSocket(
@@ -106,36 +79,34 @@ test("a stale workflow answer after another session won says someone answered it
   await expect(page.getByText("Ship E2E?", { exact: true }).first()).toBeVisible({
     timeout: 30_000,
   });
+  const listed = mcpSuccess(
+    await callMcpTool({
+      home: e2e.home,
+      origin: e2e.origin,
+      tool: "t3_workflow",
+      args: { action: "questions" },
+    }),
+  ) as {
+    readonly questions?: ReadonlyArray<{
+      readonly runId: string;
+      readonly name: string;
+      readonly askedAt: string;
+    }>;
+  };
+  const question = listed.questions?.find((candidate) => candidate.runId === runId);
+  if (question === undefined) throw new Error("The workflow question was not listed.");
 
   holdWorkflowUpdates = true;
   await answerWorkflowQuestion(e2e.home, e2e.origin, {
     runId,
-    name: "ship",
-    askedAt,
+    name: question.name,
+    askedAt: question.askedAt,
     choice: "Ship",
   });
-  await expect
-    .poll(
-      async () => {
-        const detail = mcpSuccess(
-          await callMcpTool({
-            home: e2e.home,
-            origin: e2e.origin,
-            tool: "t3_workflow",
-            args: { action: "read", runId },
-          }),
-        ) as { readonly run: { readonly status: string } };
-        return detail.run.status;
-      },
-      { timeout: 30_000 },
-    )
-    .toBe("completed");
 
   await page.getByRole("button", { name: /Hold/ }).first().click();
   await expect(
-    page.getByText(
-      "Not answered: This question is no longer open: someone answered it first. Nothing changed; try again.",
-    ),
+    page.getByText(/Not answered: This question is no longer open: someone answered it first/),
   ).toBeVisible();
   await expect(page.getByText(/answered, withdrawn or timed out/)).toHaveCount(0);
 

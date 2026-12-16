@@ -370,6 +370,15 @@ export async function answerWorkflowQuestion(
     const protocol = yield* Layer.build(protocolLayer);
     const client = yield* RpcClient.make(WsRpcGroup).pipe(Effect.provideContext(protocol));
     yield* client[WS_METHODS.workflowsAnswer](input);
+    for (let attempt = 0; attempt <= 200; attempt++) {
+      const { run } = yield* client[WS_METHODS.workflowsGet]({ runId: input.runId });
+      if (run.status === "completed") return;
+      if (run.status !== "waiting" && run.status !== "running") {
+        yield* Effect.die(`Workflow run ${input.runId} ended as ${run.status}`);
+      }
+      yield* Effect.sleep("25 millis");
+    }
+    yield* Effect.die(`Workflow run ${input.runId} did not complete after answering`);
   }).pipe(Effect.scoped, Effect.orDie);
 
   await Effect.runPromise(program.pipe(Effect.provide(NodeServices.layer)));

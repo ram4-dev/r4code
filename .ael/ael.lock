@@ -57,7 +57,7 @@
     "invariant.workflow_answer_has_single_winner": {
       "verifier_files": {
         "apps/server/src/workflows/WorkflowAnswerSingleWinner.test.ts": {
-          "content_hash": "6355c89b368daeffbc95c3aab4e23498dc1ec83c2f08dff7b951484722d4f178"
+          "content_hash": "1e7eecaa2a0162187acb8120f43de88b257e6cd4482ae1d6845e71ea764d9b87"
         }
       }
     },

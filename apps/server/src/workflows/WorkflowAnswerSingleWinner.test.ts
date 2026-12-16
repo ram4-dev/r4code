@@ -224,17 +224,22 @@ it.effect("the again wake token stays stable across an engine replay", () =>
     );
     const firstToken = (yield* Ref.get(recorded.reopened)).at(-1)?.token;
     assert.isString(firstToken);
+    assert.deepStrictEqual(
+      (yield* Ref.get(recorded.reopened)).map((row) => row.token),
+      [firstToken],
+    );
 
     // A second engine over the same file replays the waiting run and expects the same again/1 token.
     yield* boot(
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
         const store = yield* recorded.store;
+        const waiting = yield* store.waitAt({ runId: first.runId, wait: "count" });
+        assert.equal(waiting?.token, firstToken);
         yield* workflows.answer(first.runId, "count", { value: "many" }, laptop, first.askedAt);
         yield* reopenSettled(store, first.runId, "count");
         const tokens = (yield* Ref.get(recorded.reopened)).map((row) => row.token);
         assert.lengthOf(tokens, 2);
-        assert.equal(tokens[0], firstToken);
         assert.notEqual(tokens[1], firstToken);
         yield* workflows.answer(first.runId, "count", { value: "42" }, phone, first.askedAt);
         const done = yield* workflows.waitFor(first.runId, (run) => run.status === "completed");

@@ -14,6 +14,7 @@ import * as SchemaAST from "effect/SchemaAST";
 import * as SqlClient from "effect/sql/SqlClient";
 import { Activity, DurableClock, DurableDeferred, Workflow, WorkflowEngine } from "effect/workflow";
 
+import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
 import { checkOptions, durationOf } from "./options.ts";
 import {
   EngineLink,
@@ -38,6 +39,7 @@ import {
   WorkflowForge,
 } from "./WorkflowForge.ts";
 import { subjectSet } from "./runReferences.ts";
+import { projectIdOfRunSubject, signalSenderMayAct } from "./WorkflowActionProvenance.ts";
 import * as WorkflowRunProvenance from "./WorkflowRunProvenance.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import { withoutRoutineSpans } from "@t3tools/shared/observability";
@@ -542,6 +544,7 @@ export const answerStamped = (
     answeredBySession: _session,
     answeredAt: _at,
     askedAt: _asked,
+    requestedByMemberId: _member,
     ...given
   } = value as Schema.JsonObject;
   return {
@@ -551,6 +554,10 @@ export const answerStamped = (
     ...(sender.answeredBySession === undefined || !wait.schemaJson.includes('"answeredBySession"')
       ? {}
       : { answeredBySession: sender.answeredBySession }),
+    ...(sender.requestedByMemberId === undefined ||
+    !wait.schemaJson.includes('"requestedByMemberId"')
+      ? {}
+      : { requestedByMemberId: sender.requestedByMemberId }),
     // The asking is the wait's to say, and a question asked before answers kept it has no room for it.
     ...(wait.openedAt === undefined || !wait.schemaJson.includes('"askedAt"')
       ? {}
@@ -593,9 +600,27 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
     const openedAt = question.request ? (yield* run.store.waitAt(here))?.opened_at : undefined;
     const asking = openedAt === undefined ? question : { ...question, openedAt };
     const passed = new Set<string>();
+    const grants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
     while (true) {
       const early = yield* run.store.mailNext(addresses, passed);
       if (early === undefined) return;
+      const destination = yield* run.store.run(run.runId);
+      const senderCheck = yield* signalSenderMayAct(
+        grants,
+        early.sender,
+        projectIdOfRunSubject(destination?.subject_json ?? null),
+      );
+      if (!senderCheck.allowed) {
+        yield* Effect.logWarning("Discarded a buffered workflow signal whose sender cannot act", {
+          signalId: early.signalId,
+          runId: run.runId,
+          wait: name,
+          memberId: early.sender?.requestedByMemberId ?? null,
+          reason: senderCheck.reason,
+        });
+        yield* run.store.mailDelete(early.signalId);
+        continue;
+      }
       const sent = WorkflowStore.jsonValue(early.valueJson);
       // An answer is its sender's as the server recorded on receiving it. One kept before signals
       // kept that has no name, and its time is this one.

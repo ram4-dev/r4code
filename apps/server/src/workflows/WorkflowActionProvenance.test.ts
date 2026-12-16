@@ -1,0 +1,671 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { type ProjectMemberRole, ProjectId, UNATTRIBUTABLE_MEMBER_ID } from "@t3tools/contracts";
+import { assert, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Latch from "effect/Latch";
+import * as Logger from "effect/Logger";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
+import * as McpWriteProvenance from "../mcp/McpWriteProvenanceContext.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { WorkflowAgents } from "./WorkflowAgents.ts";
+import * as WorkflowEngine from "./WorkflowEngine.ts";
+import * as WorkflowStore from "./WorkflowStore.ts";
+import * as Workflows from "./Workflows.ts";
+import { step, wait, waitAs, workflow, type WorkflowDefinition } from "./workflow.ts";
+
+const status = (wanted: WorkflowStore.WorkflowRunStatus) => (run: WorkflowStore.WorkflowRun) =>
+  run.status === wanted;
+
+const makeGrants = (
+  members: Record<string, ReadonlyArray<readonly [string, ProjectMemberRole]>>,
+) => {
+  const state = new Map<string, ProjectMemberGrants.MemberEntry>(
+    Object.entries(members).map(([memberId, roles]) => [
+      memberId,
+      {
+        name: memberId,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        roles: new Map(roles.map(([projectId, role]) => [ProjectId.make(projectId), role])),
+      },
+    ]),
+  );
+  const service = ProjectMemberGrants.ProjectMemberGrants.of({
+    member: (memberId) => Effect.sync(() => Option.fromNullishOr(state.get(memberId))),
+    members: () => Effect.sync(() => state),
+    isSharedProject: (projectId) =>
+      Effect.sync(() => [...state.values()].some((entry) => entry.roles.has(projectId))),
+    awaitChange: () => Effect.never,
+    write: (memberId, entry) =>
+      Effect.sync(() => {
+        if (entry === undefined) state.delete(memberId);
+        else state.set(memberId, entry);
+      }),
+  });
+  return {
+    service,
+    layer: Layer.succeed(ProjectMemberGrants.ProjectMemberGrants, service),
+    remove: (memberId: string) => service.write(memberId, undefined),
+  };
+};
+
+const makeStore = (
+  wrap?: (
+    inner: WorkflowStore.WorkflowStore["Service"],
+  ) => Partial<WorkflowStore.WorkflowStore["Service"]>,
+) =>
+  Layer.effect(
+    WorkflowStore.WorkflowStore,
+    Effect.map(WorkflowStore.make, (inner) => {
+      const wrapped = wrap?.(inner);
+      return WorkflowStore.WorkflowStore.of(
+        wrapped === undefined ? inner : { ...inner, ...wrapped },
+      );
+    }),
+  );
+
+const runWorkflows = <A, E>(
+  definitions: ReadonlyArray<WorkflowDefinition>,
+  grants: ReturnType<typeof makeGrants> | undefined,
+  use: Effect.Effect<A, E, Workflows.Workflows | SqlClient.SqlClient>,
+  options: {
+    readonly store?: typeof WorkflowStore.layer;
+    readonly logger?: Logger.Logger<unknown, void>;
+    readonly callerGrants?: boolean;
+  } = {},
+) =>
+  Effect.gen(function* () {
+    const database = SqlitePersistence.layerMemory;
+    const base = WorkflowEngine.layer(definitions, options.store ?? makeStore()).pipe(
+      Layer.provide(Layer.mock(WorkflowAgents)({})),
+      Layer.provide(database),
+      Layer.provide(NodeCrypto.layer),
+      ...(grants === undefined ? [] : [Layer.provide(grants.layer)]),
+      ...(options.logger === undefined
+        ? []
+        : [Layer.provideMerge(Logger.layer([options.logger], { mergeWithExisting: false }))]),
+    );
+    const callerUse =
+      grants === undefined || options.callerGrants === false
+        ? use.pipe(Effect.provide(database))
+        : use.pipe(Effect.provide(database), Effect.provide(grants.layer));
+    const clock = yield* Latch.make(true);
+    return yield* Effect.raceFirst(
+      Effect.scoped(Effect.provide(callerUse, base)),
+      Effect.forever(Effect.andThen(clock.await, TestClock.adjust("1 second"))),
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped);
+
+const gate = workflow(
+  "gate",
+  { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+  () =>
+    wait("go", { returns: Schema.String }).pipe(
+      Effect.map((value) => Option.getOrElse(value, () => "none")),
+    ),
+);
+
+const delayed = (entered: Deferred.Deferred<void>, release: Deferred.Deferred<void>) =>
+  workflow("delayed", { version: 1, payload: Schema.Struct({}), returns: Schema.String }, () =>
+    Effect.gen(function* () {
+      yield* step(
+        "hold",
+        { returns: Schema.Void },
+        Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      );
+      const value = yield* wait("go", { returns: Schema.String });
+      return Option.getOrElse(value, () => "none");
+    }),
+  );
+
+const channelled = (entered: Deferred.Deferred<void>, release: Deferred.Deferred<void>) =>
+  workflow("channelled", { version: 1, payload: Schema.Struct({}), returns: Schema.String }, () =>
+    Effect.gen(function* () {
+      yield* step(
+        "hold",
+        { returns: Schema.Void },
+        Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      );
+      const value = yield* wait("go", { returns: Schema.String, channel: "shared" });
+      return Option.getOrElse(value, () => "none");
+    }),
+  );
+
+const channelGate = workflow(
+  "channelGate",
+  { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+  () =>
+    wait("go", { returns: Schema.String, channel: "shared" }).pipe(
+      Effect.map((value) => Option.getOrElse(value, () => "none")),
+    ),
+);
+
+const Answer = Schema.Struct({
+  choice: Schema.String,
+  answeredBy: Schema.optional(Schema.String),
+  answeredBySession: Schema.optional(Schema.String),
+  askedAt: Schema.optional(Schema.String),
+  answeredAt: Schema.optional(Schema.String),
+  requestedByMemberId: Schema.optional(Schema.String),
+});
+
+const asker = workflow("asker", { version: 1, payload: Schema.Struct({}), returns: Answer }, () =>
+  waitAs("ask", "question", {
+    returns: Answer,
+    request: { title: "Which?", choices: [{ value: "Yes" }] },
+  }).pipe(Effect.map((value) => Option.getOrThrow(value))),
+);
+
+const makeFlaky = () => {
+  const failures = { count: 1 };
+  const definition = workflow(
+    "flaky",
+    { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+    () =>
+      step(
+        "work",
+        { returns: Schema.String },
+        Effect.gen(function* () {
+          if (failures.count > 0) {
+            failures.count--;
+            return yield* Effect.fail("boom");
+          }
+          return "ok";
+        }),
+      ),
+  );
+  return { definition, failures };
+};
+
+const rowOf = (runId: string) =>
+  Effect.flatMap(
+    SqlClient.SqlClient,
+    (sql) =>
+      sql<{
+        readonly requested_by_member_id: string | null;
+        readonly owner_sealed: number;
+        readonly resumed_by_member_id: string | null;
+      }>`SELECT requested_by_member_id, owner_sealed, resumed_by_member_id
+      FROM workflow_runs WHERE run_id = ${runId}`,
+  ).pipe(Effect.map((rows) => rows[0]!));
+
+const legacied = (runId: string) =>
+  Effect.flatMap(
+    SqlClient.SqlClient,
+    (sql) =>
+      sql`UPDATE workflow_runs SET requested_by_member_id = NULL, owner_sealed = 0
+      WHERE run_id = ${runId}`,
+  );
+
+const subjectOn = (projectId: string) => ({
+  kind: "issue",
+  key: `issue-${projectId}`,
+  address: { projectId, tracker: "github", scope: "me/app", key: projectId },
+  title: "",
+  url: null,
+});
+
+it.effect(
+  "member signals carry the member to the wait and its question answer and refuse revoked senders",
+  () =>
+    Effect.gen(function* () {
+      const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+      const captured: Array<string | null> = [];
+      const store = makeStore((inner) => ({
+        waitClosed: (runId, name) =>
+          Effect.flatMap(SqlClient.SqlClient, (sql) => {
+            return Effect.gen(function* () {
+              const rows = yield* sql<{ readonly sender_json: string | null }>`
+              SELECT sender_json FROM workflow_waits WHERE run_id = ${runId} AND name = ${name}
+            `;
+              captured.push(rows[0]?.sender_json ?? null);
+              yield* inner.waitClosed(runId, name);
+            });
+          }),
+      }));
+      yield* runWorkflows(
+        [gate, asker],
+        grants,
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const gateRun = yield* workflows.start("gate", {}, { idempotencyKey: "gate-member" });
+          yield* workflows.waitFor(
+            gateRun.runId,
+            (run) => run.status === "waiting" && run.detail === "go",
+          );
+          assert.equal(
+            yield* workflows.signal({ runId: gateRun.runId, wait: "go" }, "hello", {
+              id: "s-member",
+              caller: { kind: "member", memberId: "member:bea" },
+            }),
+            "delivered",
+          );
+          yield* workflows.waitFor(gateRun.runId, status("completed"));
+          assert.isDefined(captured[0]);
+          assert.equal(JSON.parse(captured[0]!).requestedByMemberId, "member:bea");
+
+          const askRun = yield* workflows.start("asker", {}, { idempotencyKey: "asker-member" });
+          yield* workflows.waitFor(
+            askRun.runId,
+            (run) => run.status === "waiting" && run.detail === "question",
+          );
+          yield* workflows.signal(
+            { runId: askRun.runId, wait: "question" },
+            {
+              choice: "Yes",
+              answeredBy: "spoofed",
+              answeredBySession: "spoofed",
+              requestedByMemberId: "spoofed",
+            },
+            { id: "answer-member", caller: { kind: "member", memberId: "member:bea" } },
+          );
+          const answered = yield* workflows.waitFor(askRun.runId, status("completed"));
+          assert.equal((answered.result as { readonly choice: string }).choice, "Yes");
+          assert.equal(
+            (answered.result as { readonly requestedByMemberId?: string }).requestedByMemberId,
+            "member:bea",
+          );
+          assert.isUndefined((answered.result as { readonly answeredBy?: string }).answeredBy);
+
+          const markerRun = yield* workflows.start("gate", {}, { idempotencyKey: "gate-marker" });
+          yield* workflows.waitFor(
+            markerRun.runId,
+            (run) => run.status === "waiting" && run.detail === "go",
+          );
+          const markerRefused = yield* workflows
+            .signal({ runId: markerRun.runId, wait: "go" }, "x", {
+              id: "s-marker",
+              caller: { kind: "member", memberId: UNATTRIBUTABLE_MEMBER_ID },
+            })
+            .pipe(Effect.flip);
+          assert.equal(markerRefused._tag, "WorkflowInputError");
+          assert.equal((yield* workflows.get(markerRun.runId)).run.status, "waiting");
+
+          yield* grants.remove("member:bea");
+          const revoked = yield* workflows
+            .signal({ runId: markerRun.runId, wait: "go" }, "x", {
+              id: "s-revoked",
+              caller: { kind: "member", memberId: "member:bea" },
+            })
+            .pipe(Effect.flip);
+          assert.equal(revoked._tag, "WorkflowInputError");
+          assert.equal((yield* workflows.get(markerRun.runId)).run.status, "waiting");
+        }),
+        { store },
+      );
+    }),
+);
+
+it.effect(
+  "a buffered signal revalidated on the late signal path is discarded and never wakes the wait",
+  () =>
+    Effect.gen(function* () {
+      const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+      const deleted = yield* Deferred.make<string>();
+      let hideNextWait = false;
+      const store = makeStore((inner) => ({
+        waitAt: (address) =>
+          hideNextWait
+            ? Effect.sync(() => {
+                hideNextWait = false;
+                return undefined;
+              })
+            : inner.waitAt(address),
+        mailPut: (mail) => inner.mailPut(mail).pipe(Effect.andThen(grants.remove("member:bea"))),
+        mailDelete: (signalId) =>
+          inner.mailDelete(signalId).pipe(Effect.andThen(Deferred.succeed(deleted, signalId))),
+      }));
+      const logs: Array<string> = [];
+      const logger = Logger.make(({ logLevel, message }) => {
+        if (logLevel === "Warn") logs.push(JSON.stringify(message));
+      });
+      yield* runWorkflows(
+        [gate],
+        grants,
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const run = yield* workflows.start("gate", {}, { idempotencyKey: "late" });
+          yield* workflows.waitFor(
+            run.runId,
+            (running) => running.status === "waiting" && running.detail === "go",
+          );
+          hideNextWait = true;
+          const refused = yield* workflows
+            .signal({ runId: run.runId, wait: "go" }, "go on", {
+              id: "late-signal",
+              caller: { kind: "member", memberId: "member:bea" },
+            })
+            .pipe(Effect.flip);
+          assert.equal(refused._tag, "WorkflowInputError");
+          assert.equal(yield* Deferred.await(deleted), "late-signal");
+          assert.equal((yield* workflows.get(run.runId)).run.status, "waiting");
+          assert.isTrue(
+            logs.some((entry) => entry.includes("late-signal") && entry.includes("revoked")),
+          );
+        }),
+        { store, logger },
+      );
+    }),
+);
+
+it.effect("a buffered member signal stores its member on the wait it later claims", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+    const entered = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const captured: Array<string | null> = [];
+    const store = makeStore((inner) => ({
+      waitClosed: (runId, name) =>
+        Effect.flatMap(SqlClient.SqlClient, (sql) =>
+          Effect.gen(function* () {
+            const rows = yield* sql<{ readonly sender_json: string | null }>`
+              SELECT sender_json FROM workflow_waits WHERE run_id = ${runId} AND name = ${name}
+            `;
+            captured.push(rows[0]?.sender_json ?? null);
+            yield* inner.waitClosed(runId, name);
+          }),
+        ),
+    }));
+    yield* runWorkflows(
+      [delayed(entered, release)],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const run = yield* workflows.start("delayed", {}, { idempotencyKey: "buffered-sender" });
+        yield* Deferred.await(entered);
+        assert.equal(
+          yield* workflows.signal({ runId: run.runId, wait: "go" }, "go on", {
+            id: "buffered-sender",
+            caller: { kind: "member", memberId: "member:bea" },
+          }),
+          "buffered",
+        );
+        yield* Deferred.succeed(release, undefined);
+        yield* workflows.waitFor(run.runId, status("completed"));
+        assert.isDefined(captured[0]);
+        assert.equal(JSON.parse(captured[0]!).requestedByMemberId, "member:bea");
+      }),
+      { store },
+    );
+  }),
+);
+
+it.effect("a buffered signal revalidated when the wait opens is discarded without waking it", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+    const entered = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const deleted = yield* Deferred.make<string>();
+    const store = makeStore((inner) => ({
+      mailDelete: (signalId) =>
+        inner.mailDelete(signalId).pipe(Effect.andThen(Deferred.succeed(deleted, signalId))),
+    }));
+    const logs: Array<string> = [];
+    const logger = Logger.make(({ logLevel, message }) => {
+      if (logLevel === "Warn") logs.push(JSON.stringify(message));
+    });
+    yield* runWorkflows(
+      [delayed(entered, release)],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const run = yield* workflows.start("delayed", {}, { idempotencyKey: "early" });
+        yield* Deferred.await(entered);
+        assert.equal(
+          yield* workflows.signal({ runId: run.runId, wait: "go" }, "go on", {
+            id: "early-signal",
+            caller: { kind: "member", memberId: "member:bea" },
+          }),
+          "buffered",
+        );
+        yield* grants.remove("member:bea");
+        yield* Deferred.succeed(release, undefined);
+        assert.equal(yield* Deferred.await(deleted), "early-signal");
+        assert.equal((yield* workflows.get(run.runId)).run.status, "waiting");
+        assert.isTrue(
+          logs.some((entry) => entry.includes("early-signal") && entry.includes("revoked")),
+        );
+      }),
+      { store, logger },
+    );
+  }),
+);
+
+it.effect("signal and resume member checks use the destination run's project when it has one", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({
+      "member:bea": [["p2", "editor"]],
+    });
+    const flaky = makeFlaky();
+    yield* runWorkflows(
+      [gate, flaky.definition],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const run = yield* workflows.start(
+          "gate",
+          {},
+          { idempotencyKey: "project-gate", subject: subjectOn("p1") },
+        );
+        yield* workflows.waitFor(
+          run.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        const signalRefused = yield* workflows
+          .signal({ runId: run.runId, wait: "go" }, "go on", {
+            id: "s-project",
+            caller: { kind: "member", memberId: "member:bea" },
+          })
+          .pipe(Effect.flip);
+        assert.equal(signalRefused._tag, "WorkflowInputError");
+        assert.equal((yield* workflows.get(run.runId)).run.status, "waiting");
+
+        const resumeRun = yield* workflows.start(
+          "flaky",
+          {},
+          { idempotencyKey: "project-flaky", subject: subjectOn("p1") },
+        );
+        yield* workflows.waitFor(resumeRun.runId, status("paused"));
+        const resumeRefused = yield* workflows
+          .resume(resumeRun.runId, { caller: { kind: "member", memberId: "member:bea" } })
+          .pipe(Effect.flip);
+        assert.equal(resumeRefused._tag, "WorkflowInputError");
+        assert.equal((yield* workflows.get(resumeRun.runId)).run.status, "paused");
+        assert.isNull((yield* rowOf(resumeRun.runId)).resumed_by_member_id);
+      }),
+    );
+  }),
+);
+
+it.effect("channel signals and buffered delivery check the destination run's project", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({ "member:bea": [["p2", "editor"]] });
+    const entered = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const deleted = yield* Deferred.make<string>();
+    const store = makeStore((inner) => ({
+      mailDelete: (signalId) =>
+        inner.mailDelete(signalId).pipe(Effect.andThen(Deferred.succeed(deleted, signalId))),
+    }));
+    const logs: Array<string> = [];
+    const logger = Logger.make(({ logLevel, message }) => {
+      if (logLevel === "Warn") logs.push(JSON.stringify(message));
+    });
+    yield* runWorkflows(
+      [channelled(entered, release), channelGate],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const run = yield* workflows.start(
+          "channelled",
+          {},
+          { idempotencyKey: "channel-project", subject: subjectOn("p1") },
+        );
+        yield* Deferred.await(entered);
+        assert.equal(
+          yield* workflows.signal({ workflow: "channelled", channel: "shared" }, "x", {
+            id: "channel-buffered",
+            caller: { kind: "member", memberId: "member:bea" },
+          }),
+          "buffered",
+        );
+        yield* Deferred.succeed(release, undefined);
+        assert.equal(yield* Deferred.await(deleted), "channel-buffered");
+        assert.equal((yield* workflows.get(run.runId)).run.status, "waiting");
+        assert.isTrue(
+          logs.some(
+            (entry) => entry.includes("channel-buffered") && entry.includes("no_project_access"),
+          ),
+        );
+
+        const openRun = yield* workflows.start(
+          "channelGate",
+          {},
+          { idempotencyKey: "channel-open", subject: subjectOn("p1") },
+        );
+        yield* workflows.waitFor(
+          openRun.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        const refused = yield* workflows
+          .signal({ workflow: "channelGate", channel: "shared" }, "x", {
+            id: "channel-open-signal",
+            caller: { kind: "member", memberId: "member:bea" },
+          })
+          .pipe(Effect.flip);
+        assert.equal(refused._tag, "WorkflowInputError");
+        assert.equal((yield* workflows.get(openRun.runId)).run.status, "waiting");
+      }),
+      { store, logger },
+    );
+  }),
+);
+
+it.effect(
+  "member resumes record the last resumer without changing initiating provenance or sealing",
+  () =>
+    Effect.gen(function* () {
+      const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+      const flaky = makeFlaky();
+      yield* runWorkflows(
+        [flaky.definition],
+        grants,
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          let owned = 0;
+          const startOwned = () =>
+            workflows
+              .start("flaky", {}, { idempotencyKey: `owned-${++owned}` })
+              .pipe(
+                Effect.provideService(McpWriteProvenance.McpWriteDispatch, Option.none<string>()),
+              );
+
+          const first = yield* startOwned();
+          yield* workflows.waitFor(first.runId, status("paused"));
+          yield* workflows.resume(first.runId, {
+            caller: { kind: "member", memberId: "member:bea" },
+          });
+          yield* workflows.waitFor(first.runId, status("completed"));
+          assert.deepEqual(yield* rowOf(first.runId), {
+            requested_by_member_id: null,
+            owner_sealed: 1,
+            resumed_by_member_id: "member:bea",
+          });
+
+          flaky.failures.count = 1;
+          const second = yield* startOwned();
+          yield* workflows.waitFor(second.runId, status("paused"));
+          yield* legacied(second.runId);
+          yield* workflows.resume(second.runId, {
+            caller: { kind: "member", memberId: "member:bea" },
+          });
+          yield* workflows.waitFor(second.runId, status("completed"));
+          assert.deepEqual(yield* rowOf(second.runId), {
+            requested_by_member_id: null,
+            owner_sealed: 0,
+            resumed_by_member_id: "member:bea",
+          });
+
+          flaky.failures.count = 1;
+          const third = yield* startOwned();
+          yield* workflows.waitFor(third.runId, status("paused"));
+          yield* legacied(third.runId);
+          yield* workflows.resume(third.runId, { caller: { kind: "owner" } });
+          yield* workflows.waitFor(third.runId, status("completed"));
+          assert.deepEqual(yield* rowOf(third.runId), {
+            requested_by_member_id: null,
+            owner_sealed: 1,
+            resumed_by_member_id: null,
+          });
+
+          flaky.failures.count = 2;
+          const fourth = yield* workflows.start("flaky", {}, { idempotencyKey: "internal-resume" });
+          yield* workflows.waitFor(
+            fourth.runId,
+            (run) => run.status === "paused" && run.pauses === 1,
+          );
+          yield* workflows.resume(fourth.runId, {
+            caller: { kind: "member", memberId: "member:bea" },
+          });
+          yield* workflows.waitFor(
+            fourth.runId,
+            (run) => run.status === "paused" && run.pauses >= 2,
+          );
+          assert.equal((yield* rowOf(fourth.runId)).resumed_by_member_id, "member:bea");
+          yield* workflows.resume(fourth.runId);
+          yield* workflows.waitFor(fourth.runId, status("completed"));
+          assert.deepEqual(yield* rowOf(fourth.runId), {
+            requested_by_member_id: UNATTRIBUTABLE_MEMBER_ID,
+            owner_sealed: 0,
+            resumed_by_member_id: null,
+          });
+
+          flaky.failures.count = 1;
+          const fifth = yield* startOwned();
+          yield* workflows.waitFor(fifth.runId, status("paused"));
+          yield* grants.remove("member:bea");
+          const refused = yield* workflows
+            .resume(fifth.runId, { caller: { kind: "member", memberId: "member:bea" } })
+            .pipe(Effect.flip);
+          assert.equal(refused._tag, "WorkflowInputError");
+          assert.deepEqual(yield* rowOf(fifth.runId), {
+            requested_by_member_id: null,
+            owner_sealed: 1,
+            resumed_by_member_id: null,
+          });
+        }),
+      );
+    }),
+);
+
+it.effect("member signal validation fails closed when grants are unavailable", () =>
+  Effect.gen(function* () {
+    yield* runWorkflows(
+      [gate],
+      undefined,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const run = yield* workflows.start("gate", {}, { idempotencyKey: "no-grants" });
+        yield* workflows.waitFor(
+          run.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        const refused = yield* workflows
+          .signal({ runId: run.runId, wait: "go" }, "x", {
+            id: "s-no-grants",
+            caller: { kind: "member", memberId: "member:bea" },
+          })
+          .pipe(Effect.flip);
+        assert.equal(refused._tag, "WorkflowInputError");
+        assert.equal((yield* workflows.get(run.runId)).run.status, "waiting");
+      }),
+    );
+  }),
+);

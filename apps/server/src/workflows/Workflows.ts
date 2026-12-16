@@ -17,7 +17,10 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import type { WebhookRequest } from "./triggers.ts";
+import type { WorkflowActionCaller } from "./WorkflowActionProvenance.ts";
 import type * as WorkflowStore from "./WorkflowStore.ts";
+
+export type { WorkflowActionCaller } from "./WorkflowActionProvenance.ts";
 
 /** Hook ids of workflows start with this; a scheduled task's hook id never does. */
 export const HOOK_PREFIX = "wf-";
@@ -107,6 +110,8 @@ export class Workflows extends Context.Service<
         readonly answeredBy?: string | undefined;
         /** The client session that sent it, where one did. A name is shared; this is not. */
         readonly answeredBySession?: string | undefined;
+        /** Who the transport saw send it; absent is an internal engine call. */
+        readonly caller?: WorkflowActionCaller | undefined;
       },
     ) => Effect.Effect<"delivered" | "buffered" | "already_delivered", WorkflowInputError>;
     /**
@@ -123,7 +128,10 @@ export class Workflows extends Context.Service<
       askedAt?: string,
     ) => Effect.Effect<void, WorkflowInputError>;
     /** Run a paused run's failed step again. */
-    readonly resume: (runId: string) => Effect.Effect<void, WorkflowError>;
+    readonly resume: (
+      runId: string,
+      options?: { readonly caller?: WorkflowActionCaller | undefined },
+    ) => Effect.Effect<void, WorkflowError>;
     readonly cancel: (runId: string, reason?: string) => Effect.Effect<void, WorkflowError>;
     /**
      * End a run's open question unanswered, as its timeout would: its `ask` returns `None` and the

@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { isUnattributableMemberId, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -18,6 +18,30 @@ const required = <A>(value: A | undefined, name: string) =>
 const refused = (error: Workflows.WorkflowError) => invalid(error.message);
 const isRead = (action: string): action is (typeof WORKFLOW_READ_ACTIONS)[number] =>
   (WORKFLOW_READ_ACTIONS as ReadonlyArray<string>).includes(action);
+const callerRefusal = (message: string) =>
+  new OrchestratorMcpFailure({ code: "capability_denied", message });
+const workflowCaller = Effect.fn("workflow.handler.caller")(function* () {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  if (scope.client?.linked === true || scope.client?.senderThread !== undefined) {
+    return yield* callerRefusal(
+      "A linked MCP caller cannot change workflows; only this environment's owner or a project member can.",
+    );
+  }
+  if (scope.thread === undefined) {
+    return scope.client === undefined
+      ? yield* callerRefusal(
+          "Only this environment's owner or a project member can change workflows.",
+        )
+      : ({ kind: "owner" } as const);
+  }
+  const provenance = yield* McpWriteProvenance.writeProvenanceOf(scope);
+  if (Option.isNone(provenance)) return { kind: "internal" } as const;
+  return isUnattributableMemberId(provenance.value)
+    ? yield* callerRefusal(
+        "This caller cannot be attributed to a member or the owner, so it cannot change workflows.",
+      )
+    : ({ kind: "member", memberId: provenance.value } as const);
+});
 
 export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
   t3_workflow: McpToolAccess.either(
@@ -59,9 +83,8 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
         const workflows = yield* Workflows.Workflows;
         // A hook's path holds its secret, and posting to it starts a run.
         if (input.action === "hooks") {
-          const provenance = yield* McpWriteProvenance.McpWriteProvenance;
-          const scope = yield* McpInvocationContext.McpInvocationContext;
-          if (scope.client?.linked === true || Option.isSome(provenance)) {
+          const caller = yield* workflowCaller();
+          if (caller.kind !== "owner") {
             return yield* new OrchestratorMcpFailure({
               code: "capability_denied",
               message: "Only the owner can read workflow hook paths.",
@@ -78,6 +101,7 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
           return yield* workflows.get(runId).pipe(Effect.mapError(refused));
         }
         if (input.action === "signal") {
+          const caller = yield* workflowCaller();
           const value = yield* required(input.value, "value");
           const byRun = input.runId !== undefined || input.wait !== undefined;
           const byChannel = input.workflow !== undefined || input.channel !== undefined;
@@ -103,7 +127,11 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
           // answers through the CLI, a client it names after its thread.
           const answeredBy = (yield* McpInvocationContext.McpInvocationContext).client?.label;
           const delivery = yield* workflows
-            .signal(address, value, { id, ...(answeredBy === undefined ? {} : { answeredBy }) })
+            .signal(address, value, {
+              id,
+              ...(answeredBy === undefined ? {} : { answeredBy }),
+              caller,
+            })
             .pipe(Effect.mapError(refused));
           // Older CLIs read only `delivered` and `buffered`.
           return delivery === "already_delivered"
@@ -133,11 +161,12 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
           return { entries: yield* workflows.stored(key).pipe(Effect.mapError(refused)) };
         }
         const runId = yield* required(input.runId, "runId");
-        yield* (
-          input.action === "resume"
-            ? workflows.resume(runId)
-            : workflows.cancel(runId, input.reason)
-        ).pipe(Effect.mapError(refused));
+        if (input.action === "resume") {
+          const caller = yield* workflowCaller();
+          yield* workflows.resume(runId, { caller }).pipe(Effect.mapError(refused));
+        } else {
+          yield* workflows.cancel(runId, input.reason).pipe(Effect.mapError(refused));
+        }
         return yield* workflows.get(runId).pipe(Effect.mapError(refused));
       }),
     ),

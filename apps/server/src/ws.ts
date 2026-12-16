@@ -144,7 +144,6 @@ import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
-import * as McpWriteProvenance from "./mcp/McpWriteProvenanceContext.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
@@ -2726,11 +2725,8 @@ export const layerWsRpc = (
           ),
         [WS_METHODS.workflowsResume]: (input) =>
           workflows
-            .resume(input.runId)
-            .pipe(
-              Effect.provideService(McpWriteProvenance.McpWriteDispatch, Option.none<string>()),
-              Effect.mapError(toWorkflowRequestError),
-            ),
+            .resume(input.runId, { caller: { kind: "owner" } })
+            .pipe(Effect.mapError(toWorkflowRequestError)),
         [WS_METHODS.workflowsCancel]: (input) =>
           workflows.cancel(input.runId, input.reason).pipe(Effect.mapError(toWorkflowRequestError)),
         [WS_METHODS.workflowsGetDefinition]: (_input) => workflowDefinitions.read,

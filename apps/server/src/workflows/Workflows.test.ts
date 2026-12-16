@@ -53,6 +53,7 @@ import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_Workflow
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
 import WorkflowAnswerReceiptsMigration from "../persistence/Migrations/135_WorkflowAnswerReceipts.ts";
 import WorkflowRunProvenanceMigration from "../persistence/Migrations/137_WorkflowRunProvenance.ts";
+import WorkflowActionProvenanceMigration from "../persistence/Migrations/139_WorkflowActionProvenance.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import {
   Issue,
@@ -66,6 +67,7 @@ import {
 import { issueReference, noteReference } from "./runReferences.ts";
 import { agent, ask, settleTurn } from "./workflowAgent.ts";
 import * as McpWriteProvenance from "../mcp/McpWriteProvenanceContext.ts";
+import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
 import * as Workflows from "./Workflows.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import type { WorkflowRun, WorkflowRunStatus } from "./WorkflowStore.ts";
@@ -1101,6 +1103,7 @@ const harness = Effect.fnUntraced(function* (
       Effect.andThen(WorkflowRunResultPreviewsMigration),
       Effect.andThen(WorkflowAnswerReceiptsMigration),
       Effect.andThen(WorkflowRunProvenanceMigration),
+      Effect.andThen(WorkflowActionProvenanceMigration),
     ),
     database,
   );
@@ -1112,6 +1115,25 @@ const harness = Effect.fnUntraced(function* (
     cleaned: yield* Deferred.make<void>(),
     bad: yield* Deferred.make<void>(),
   };
+  const grants = Layer.succeed(
+    ProjectMemberGrants.ProjectMemberGrants,
+    ProjectMemberGrants.ProjectMemberGrants.of({
+      member: (memberId) =>
+        Effect.succeed(
+          memberId === "member:bea"
+            ? Option.some({
+                name: "Bea",
+                createdAt: "2026-01-01T00:00:00.000Z",
+                roles: new Map([[ProjectId.make("p1"), "editor" as const]]),
+              })
+            : Option.none(),
+        ),
+      members: () => Effect.succeed(new Map()),
+      isSharedProject: () => Effect.succeed(false),
+      awaitChange: () => Effect.never,
+      write: () => Effect.void,
+    }),
+  );
   // One database file, so a second engine built from it is the server after a restart.
   const agents = fakeAgents();
   const forge = fakeForge();
@@ -1133,6 +1155,7 @@ const harness = Effect.fnUntraced(function* (
     WorkflowEngine.layer(registered, store).pipe(
       Layer.provide(Layer.succeed(WorkflowAgents, agentService(agents))),
       Layer.provide(Layer.succeed(WorkflowForge, forge.service)),
+      Layer.provide(grants),
       Layer.provide(database),
       Layer.provide(NodeCrypto.layer),
     );
@@ -1146,7 +1169,7 @@ const harness = Effect.fnUntraced(function* (
     registered: ReadonlyArray<WorkflowDefinition> = all,
   ) =>
     Effect.raceFirst(
-      Effect.scoped(Effect.provide(use, engineOf(registered))),
+      Effect.scoped(Effect.provide(use.pipe(Effect.provide(grants)), engineOf(registered))),
       Effect.forever(Effect.andThen(clock.await, TestClock.adjust("1 second"))),
     );
   return { counts, failures, latch, boot, agents, forge, clock, database };
@@ -4547,11 +4570,9 @@ it.effect("a held legacy workflow run stays paused until the owner resumes and s
         assert.equal(swept?.owner_sealed, 0);
 
         agents.failHeldOnce();
-        yield* workflows
-          .resume(first.runId)
-          .pipe(
-            Effect.provideService(McpWriteProvenance.McpWriteDispatch, Option.some("member:bea")),
-          );
+        yield* workflows.resume(first.runId, {
+          caller: { kind: "member", memberId: "member:bea" },
+        });
         const memberResumed = yield* workflows.waitFor(
           first.runId,
           (run) => run.status === "paused" && run.pauses >= 2,
@@ -4587,9 +4608,7 @@ it.effect("a held legacy workflow run stays paused until the owner resumes and s
         assert.equal(Number(ownerPausedRow?.held), 1);
         assert.equal(ownerPausedRow?.owner_sealed, 0);
 
-        yield* workflows
-          .resume(second.runId)
-          .pipe(Effect.provideService(McpWriteProvenance.McpWriteDispatch, Option.none<string>()));
+        yield* workflows.resume(second.runId, { caller: { kind: "owner" } });
         assert.equal((yield* readRow(second.runId))?.owner_sealed, 1);
         yield* workflows.waitFor(
           second.runId,

@@ -38,6 +38,7 @@ export type SignalAddress =
 export interface SignalSender {
   readonly answeredBy?: string | undefined;
   readonly answeredBySession?: string | undefined;
+  readonly requestedByMemberId?: string | undefined;
   readonly answeredAt: string;
 }
 
@@ -239,6 +240,9 @@ const senderText = (sender: SignalSender) =>
     ...(sender.answeredBySession === undefined
       ? {}
       : { answeredBySession: sender.answeredBySession }),
+    ...(sender.requestedByMemberId === undefined
+      ? {}
+      : { requestedByMemberId: sender.requestedByMemberId }),
     answeredAt: sender.answeredAt,
   });
 const senderOf = (text: string) => jsonValue(text) as unknown as SignalSender;
@@ -288,6 +292,8 @@ export class WorkflowStore extends Context.Service<
      * side by side is still out, which it then waits on.
      */
     readonly runResumed: (runId: string) => Effect.Effect<void>;
+    /** Records the member who last resumed the run, or clears it for an owner or internal resume. */
+    readonly runResumedBy: (runId: string, memberId: string | null) => Effect.Effect<void>;
     /** `held` unsaid keeps what the run had: a run put back to paused is still held. */
     readonly runPaused: (runId: string, detail: string, held?: boolean) => Effect.Effect<void>;
     /**
@@ -355,6 +361,7 @@ export class WorkflowStore extends Context.Service<
       signalId?: string,
       expiry?: boolean,
       receipt?: AnswerReceipt,
+      sender?: SignalSender | undefined,
     ) => Effect.Effect<"claimed" | "taken" | "expired">;
     /** The receipt of the answer that won the asking `askedAt`, if its claim kept one. */
     readonly answerReceipt: (
@@ -969,6 +976,11 @@ export const make = Effect.gen(function* () {
         `,
       );
     }),
+    runResumedBy: Effect.fn("WorkflowStore.runResumedBy")(function* (runId, memberId) {
+      yield* sql`
+        UPDATE workflow_runs SET resumed_by_member_id = ${memberId} WHERE run_id = ${runId}
+      `.pipe(Effect.orDie);
+    }),
     runPaused: Effect.fn("WorkflowStore.runPaused")(function* (runId, detail, held) {
       const at = yield* now;
       const reason = detailCut(detail);
@@ -1183,7 +1195,8 @@ export const make = Effect.gen(function* () {
         sql.withTransaction(
           Effect.andThen(
             sql`
-              UPDATE workflow_waits SET token = ${token}, signalled_at = NULL, woke_json = NULL
+              UPDATE workflow_waits SET token = ${token}, signalled_at = NULL, woke_json = NULL,
+                sender_json = NULL
               WHERE run_id = ${runId} AND name = ${name}
             `,
             // The answer that woke it was not for this asking, so its receipt must not outlive it.
@@ -1199,10 +1212,11 @@ export const make = Effect.gen(function* () {
       );
     }),
     waitSignalled: Effect.fn("WorkflowStore.waitSignalled")(
-      function* (runId, name, woke, signalId, expiry, receipt) {
+      function* (runId, name, woke, signalId, expiry, receipt, sender) {
         const at = yield* now;
         const taken = yield* sql`
-          UPDATE workflow_waits SET signalled_at = ${at}, woke_json = ${jsonText(woke)}
+          UPDATE workflow_waits SET signalled_at = ${at}, woke_json = ${jsonText(woke)},
+            sender_json = ${sender === undefined ? null : senderText(sender)}
           WHERE run_id = ${runId} AND name = ${name} AND signalled_at IS NULL
             AND (${expiry === true ? 1 : 0} = 1 OR deadline IS NULL OR deadline > ${at})
           RETURNING name
@@ -1299,7 +1313,10 @@ export const make = Effect.gen(function* () {
               return "gone" as const;
             }
             const claimed = yield* sql`
-              UPDATE workflow_waits SET signalled_at = ${at}, woke_json = ${jsonText(woke)}
+              UPDATE workflow_waits SET signalled_at = ${at}, woke_json = ${jsonText(woke)},
+                sender_json = (
+                  SELECT sender_json FROM workflow_mail WHERE signal_id = ${signalId}
+                )
               WHERE run_id = ${runId} AND name = ${name} AND signalled_at IS NULL
               RETURNING name
             `;

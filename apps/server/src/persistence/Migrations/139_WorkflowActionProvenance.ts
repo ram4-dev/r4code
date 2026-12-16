@@ -1,0 +1,8 @@
+import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
+
+export default Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`ALTER TABLE workflow_runs ADD COLUMN resumed_by_member_id TEXT`;
+  yield* sql`ALTER TABLE workflow_waits ADD COLUMN sender_json TEXT`;
+});

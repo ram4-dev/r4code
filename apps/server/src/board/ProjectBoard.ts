@@ -134,6 +134,163 @@ const wakePostId = (messageId: string, threadId: ThreadId) => {
 /** Covers a store still starting or a busy database; the deterministic wake id keeps retries single. */
 const deliveryRetry = { schedule: Schedule.exponential("200 millis"), times: 3 } as const;
 
+interface BoardDeliveryContext {
+  readonly delivering: Map<BoardPostId, Deferred.Deferred<void>>;
+  readonly repository: Repository.ProjectBoardRepository["Service"];
+  readonly projects: ProjectStore.ProjectStoreV2["Service"];
+  readonly threads: ThreadManagement.ThreadManagementService["Service"];
+  readonly grants: Option.Option<ProjectMemberGrants["Service"]>;
+  readonly bots: ProjectBots["Service"];
+  readonly publish: (record: Repository.BoardPostRecord) => Effect.Effect<void>;
+}
+
+function deliverBoardPost(
+  context: BoardDeliveryContext,
+  postId: BoardPostId,
+  followUp = true,
+): Effect.Effect<void> {
+  const { delivering, repository, projects, threads, grants, bots, publish } = context;
+  const wake = Effect.fnUntraced(function* (
+    post: Repository.BoardPostRecord,
+    recipient: BoardParticipantId,
+    projectTitle: string,
+  ) {
+    const ref = parseBoardParticipantId(recipient);
+    if (ref?.kind === "bot") {
+      const memberId = post.requestedByMemberId ?? undefined;
+      if (!(yield* memberMayRunProject(grants, memberId, post.projectId)))
+        return "refused" as const;
+      const author = parseBoardParticipantId(post.author);
+      return yield* bots
+        .invoke({
+          botId: ref.botId as ProjectBotId,
+          projectId: post.projectId,
+          postId: post.postId,
+          invokedBy: { id: post.author, name: post.authorName },
+          requestedByMemberId: post.requestedByMemberId,
+          createdBy: author?.kind === "agent" || author?.kind === "bot" ? "agent" : "user",
+          hop: post.hop,
+          text: post.text,
+        })
+        .pipe(Effect.mapError(failed));
+    }
+    if (ref?.kind !== "agent") return "refused" as const;
+    // A bot's limits hold only in its own runs, so it cannot hand work to another agent's thread.
+    if (parseBoardParticipantId(post.author)?.kind === "bot") return "refused" as const;
+    const shell = yield* threads.getThreadShell(ref.threadId);
+    if (
+      shell === null ||
+      shell.projectId !== post.projectId ||
+      shell.archivedAt !== null ||
+      shell.deletedAt !== null
+    ) {
+      return "refused" as const;
+    }
+    const memberId = post.requestedByMemberId ?? undefined;
+    if (!(yield* memberMayRunProject(grants, memberId, post.projectId))) return "refused" as const;
+    const author = parseBoardParticipantId(post.author);
+    const key = wakeKey(post.postId, ref.threadId);
+    return yield* threads
+      .sendToThread({
+        projectId: post.projectId,
+        commandId: CommandId.make(key),
+        threadId: ref.threadId,
+        messageId: MessageId.make(key),
+        text: wakeText({
+          authorName: post.authorName,
+          projectTitle,
+          projectId: post.projectId,
+          postId: post.postId,
+          text: post.text,
+        }),
+        attachments: [],
+        // Its own run, so the run's message names the post an answer continues.
+        mode: "queue",
+        ...(author?.kind === "agent" ? { senderThreadId: author.threadId } : {}),
+        createdBy: author?.kind === "agent" ? "agent" : "user",
+        creationSource: "server",
+        ...(memberId === undefined ? {} : { requestedByMemberId: memberId }),
+      })
+      .pipe(Effect.as("woken" as const));
+  });
+  return Effect.suspend(() => {
+    const running = delivering.get(postId);
+    if (running !== undefined) {
+      return Deferred.await(running).pipe(
+        Effect.flatMap(() => (followUp ? deliverBoardPost(context, postId, false) : Effect.void)),
+      );
+    }
+    const done = Deferred.makeUnsafe<void>();
+    delivering.set(postId, done);
+    return Effect.gen(function* () {
+      const attempted = <A>(
+        message: string,
+        effect: Effect.Effect<A, ProjectBoardError>,
+      ): Effect.Effect<Option.Option<A>> =>
+        effect.pipe(
+          Effect.retry(deliveryRetry),
+          Effect.asSome,
+          Effect.catch((error) =>
+            Effect.logWarning(message, { postId, error }).pipe(Effect.as(Option.none<A>())),
+          ),
+        );
+      const stored = Option.flatten(
+        yield* attempted(
+          "Board delivery could not read the post",
+          repository.get(postId).pipe(Effect.mapError(failed)),
+        ),
+      );
+      if (Option.isNone(stored)) return;
+      const post = stored.value;
+      const pending = post.deliveries.filter((delivery) => delivery.status === "pending");
+      if (pending.length === 0) return;
+      const project = yield* attempted(
+        "Board delivery could not read the project",
+        projects.getShell(post.projectId).pipe(Effect.mapError(failed)),
+      );
+      if (Option.isNone(project)) return;
+      const shell = project.value;
+      const projectTitle = Option.match(shell, {
+        onNone: () => post.projectId as string,
+        onSome: (found) => found.title,
+      });
+      for (const delivery of pending) {
+        const status = Option.isNone(shell)
+          ? ("refused" as const)
+          : yield* wake(post, delivery.recipient, projectTitle).pipe(
+              Effect.retry(deliveryRetry),
+              Effect.catch((error) =>
+                Effect.logWarning("Board wake failed", { postId, error }).pipe(
+                  Effect.as("failed" as const),
+                ),
+              ),
+            );
+        const recorded = yield* attempted(
+          "Board delivery could not record its status",
+          repository
+            .setDeliveryStatus({ postId, recipient: delivery.recipient, status })
+            .pipe(Effect.mapError(failed)),
+        );
+        if (Option.isNone(recorded)) continue;
+      }
+      const updated = Option.flatten(
+        yield* attempted(
+          "Board delivery could not read the updated post",
+          repository.get(postId).pipe(Effect.mapError(failed)),
+        ),
+      );
+      if (Option.isSome(updated)) yield* publish(updated.value);
+    }).pipe(
+      Effect.ensuring(
+        Effect.suspend(() => {
+          delivering.delete(postId);
+          return Deferred.succeed(done, undefined);
+        }),
+      ),
+    );
+  });
+}
+
 /** @public */
 export const make = Effect.gen(function* () {
   const repository = yield* Repository.ProjectBoardRepository;
@@ -267,147 +424,15 @@ export const make = Effect.gen(function* () {
   const publish = (record: Repository.BoardPostRecord) =>
     PubSub.publish(changes, toWire(record)).pipe(Effect.asVoid);
 
-  const wake = Effect.fnUntraced(function* (
-    post: Repository.BoardPostRecord,
-    recipient: BoardParticipantId,
-    projectTitle: string,
-  ) {
-    const ref = parseBoardParticipantId(recipient);
-    if (ref?.kind === "bot") {
-      const memberId = post.requestedByMemberId ?? undefined;
-      if (!(yield* memberMayRunProject(grants, memberId, post.projectId)))
-        return "refused" as const;
-      const author = parseBoardParticipantId(post.author);
-      return yield* bots
-        .invoke({
-          botId: ref.botId as ProjectBotId,
-          projectId: post.projectId,
-          postId: post.postId,
-          invokedBy: { id: post.author, name: post.authorName },
-          requestedByMemberId: post.requestedByMemberId,
-          createdBy: author?.kind === "agent" || author?.kind === "bot" ? "agent" : "user",
-          hop: post.hop,
-          text: post.text,
-        })
-        .pipe(Effect.mapError(failed));
-    }
-    if (ref?.kind !== "agent") return "refused" as const;
-    // A bot's limits hold only in its own runs, so it cannot hand work to another agent's thread.
-    if (parseBoardParticipantId(post.author)?.kind === "bot") return "refused" as const;
-    const shell = yield* threads.getThreadShell(ref.threadId);
-    if (
-      shell === null ||
-      shell.projectId !== post.projectId ||
-      shell.archivedAt !== null ||
-      shell.deletedAt !== null
-    ) {
-      return "refused" as const;
-    }
-    const memberId = post.requestedByMemberId ?? undefined;
-    if (!(yield* memberMayRunProject(grants, memberId, post.projectId))) return "refused" as const;
-    const author = parseBoardParticipantId(post.author);
-    const key = wakeKey(post.postId, ref.threadId);
-    return yield* threads
-      .sendToThread({
-        projectId: post.projectId,
-        commandId: CommandId.make(key),
-        threadId: ref.threadId,
-        messageId: MessageId.make(key),
-        text: wakeText({
-          authorName: post.authorName,
-          projectTitle,
-          projectId: post.projectId,
-          postId: post.postId,
-          text: post.text,
-        }),
-        attachments: [],
-        // Its own run, so the run's message names the post an answer continues.
-        mode: "queue",
-        ...(author?.kind === "agent" ? { senderThreadId: author.threadId } : {}),
-        createdBy: author?.kind === "agent" ? "agent" : "user",
-        creationSource: "server",
-        ...(memberId === undefined ? {} : { requestedByMemberId: memberId }),
-      })
-      .pipe(Effect.as("woken" as const));
-  });
-
-  const deliver = (postId: BoardPostId, followUp = true): Effect.Effect<void> =>
-    Effect.suspend(() => {
-      const running = delivering.get(postId);
-      if (running !== undefined) {
-        return Deferred.await(running).pipe(
-          Effect.flatMap(() => (followUp ? deliver(postId, false) : Effect.void)),
-        );
-      }
-      const done = Deferred.makeUnsafe<void>();
-      delivering.set(postId, done);
-      return Effect.gen(function* () {
-        const attempted = <A>(
-          message: string,
-          effect: Effect.Effect<A, ProjectBoardError>,
-        ): Effect.Effect<Option.Option<A>> =>
-          effect.pipe(
-            Effect.retry(deliveryRetry),
-            Effect.asSome,
-            Effect.catch((error) =>
-              Effect.logWarning(message, { postId, error }).pipe(Effect.as(Option.none<A>())),
-            ),
-          );
-        const stored = Option.flatten(
-          yield* attempted(
-            "Board delivery could not read the post",
-            repository.get(postId).pipe(Effect.mapError(failed)),
-          ),
-        );
-        if (Option.isNone(stored)) return;
-        const post = stored.value;
-        const pending = post.deliveries.filter((delivery) => delivery.status === "pending");
-        if (pending.length === 0) return;
-        const project = yield* attempted(
-          "Board delivery could not read the project",
-          projects.getShell(post.projectId).pipe(Effect.mapError(failed)),
-        );
-        if (Option.isNone(project)) return;
-        const shell = project.value;
-        const projectTitle = Option.match(shell, {
-          onNone: () => post.projectId as string,
-          onSome: (found) => found.title,
-        });
-        for (const delivery of pending) {
-          const status = Option.isNone(shell)
-            ? ("refused" as const)
-            : yield* wake(post, delivery.recipient, projectTitle).pipe(
-                Effect.retry(deliveryRetry),
-                Effect.catch((error) =>
-                  Effect.logWarning("Board wake failed", { postId, error }).pipe(
-                    Effect.as("failed" as const),
-                  ),
-                ),
-              );
-          const recorded = yield* attempted(
-            "Board delivery could not record its status",
-            repository
-              .setDeliveryStatus({ postId, recipient: delivery.recipient, status })
-              .pipe(Effect.mapError(failed)),
-          );
-          if (Option.isNone(recorded)) continue;
-        }
-        const updated = Option.flatten(
-          yield* attempted(
-            "Board delivery could not read the updated post",
-            repository.get(postId).pipe(Effect.mapError(failed)),
-          ),
-        );
-        if (Option.isSome(updated)) yield* publish(updated.value);
-      }).pipe(
-        Effect.ensuring(
-          Effect.suspend(() => {
-            delivering.delete(postId);
-            return Deferred.succeed(done, undefined);
-          }),
-        ),
-      );
-    });
+  const delivery: BoardDeliveryContext = {
+    delivering,
+    repository,
+    projects,
+    threads,
+    grants,
+    bots,
+    publish,
+  };
 
   /**
    * An agent's post continues the run it is in: a run a board post started answers that post one
@@ -498,7 +523,7 @@ export const make = Effect.gen(function* () {
             .pipe(Effect.mapError(failed));
           if (stored.created) yield* publish(stored.post);
           if (stored.post.deliveries.some((delivery) => delivery.status === "pending")) {
-            yield* deliver(stored.post.postId).pipe(
+            yield* deliverBoardPost(delivery, stored.post.postId).pipe(
               Effect.ignoreCause({ log: true }),
               Effect.interruptible,
               Effect.forkIn(scope),
@@ -565,7 +590,9 @@ export const make = Effect.gen(function* () {
     "ProjectBoard.deliverPending",
   )(function* () {
     const pending = yield* repository.pendingPostIds().pipe(Effect.mapError(failed));
-    yield* Effect.forEach(pending, (postId) => deliver(postId), { discard: true });
+    yield* Effect.forEach(pending, (postId) => deliverBoardPost(delivery, postId), {
+      discard: true,
+    });
   });
 
   yield* deliverPending().pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(scope));

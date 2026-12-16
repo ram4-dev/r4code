@@ -352,3 +352,34 @@ export async function seedIdleThread(
 
   return Effect.runPromise(program.pipe(Effect.provide(NodeServices.layer)));
 }
+
+export async function answerWorkflowQuestion(
+  home: string,
+  origin: string,
+  input: {
+    readonly runId: string;
+    readonly name: string;
+    readonly askedAt: string;
+    readonly choice: string;
+  },
+): Promise<void> {
+  const ticket = await mintWebSocketTicket(home, origin);
+  const protocolLayer = makeProtocolLayer(origin, ticket);
+
+  const program = Effect.gen(function* () {
+    const protocol = yield* Layer.build(protocolLayer);
+    const client = yield* RpcClient.make(WsRpcGroup).pipe(Effect.provideContext(protocol));
+    yield* client[WS_METHODS.workflowsAnswer](input);
+    for (let attempt = 0; attempt <= 200; attempt++) {
+      const { run } = yield* client[WS_METHODS.workflowsGet]({ runId: input.runId });
+      if (run.status === "completed") return;
+      if (run.status !== "waiting" && run.status !== "running") {
+        return yield* Effect.die(`Workflow run ${input.runId} ended as ${run.status}`);
+      }
+      yield* Effect.sleep("25 millis");
+    }
+    return yield* Effect.die(`Workflow run ${input.runId} did not complete after answering`);
+  }).pipe(Effect.scoped, Effect.orDie);
+
+  await Effect.runPromise(program.pipe(Effect.provide(NodeServices.layer)));
+}

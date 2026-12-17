@@ -145,12 +145,7 @@ export const sanitizeRehearsalInheritedFileDescriptors = (): void => {
   }
 };
 
-const isPermissionError = (error: unknown): boolean => {
-  const code = errorCode(error);
-  return code === "EACCES" || code === "EPERM";
-};
-
-const findRehearsalMountSocket = (root: string, allowUnreadable: boolean): string | undefined => {
+const findRehearsalMountSocket = (root: string): string | undefined => {
   let stats: NodeFS.Stats;
   try {
     stats = NodeFS.lstatSync(root);
@@ -170,7 +165,6 @@ const findRehearsalMountSocket = (root: string, allowUnreadable: boolean): strin
     try {
       entries = NodeFS.readdirSync(directory, { withFileTypes: true });
     } catch (error) {
-      if (allowUnreadable && isPermissionError(error)) continue;
       throw new Error(
         `Rehearsal mode could not inspect mount ${directory}: ${describeError(error)}`,
         { cause: error },
@@ -186,20 +180,12 @@ const findRehearsalMountSocket = (root: string, allowUnreadable: boolean): strin
 };
 
 const assertRehearsalMountsContainNoSockets = (roots: ReadonlyArray<string>): void => {
-  const resolvedSystemRoots = SYSTEM_READ_ONLY_ROOTS.map(resolveRealPath);
   const seen = new Set<string>();
-  for (const rawRoot of [...SYSTEM_READ_ONLY_ROOTS, ...SYSTEM_READ_ONLY_ETC_FILES, ...roots]) {
+  for (const rawRoot of roots) {
     const resolved = resolveRealPath(rawRoot);
     if (seen.has(resolved)) continue;
     seen.add(resolved);
-    if (
-      resolvedSystemRoots.some(
-        (systemRoot) => systemRoot !== resolved && isWithinRoot(resolved, systemRoot),
-      )
-    ) {
-      continue;
-    }
-    const socket = findRehearsalMountSocket(resolved, resolvedSystemRoots.includes(resolved));
+    const socket = findRehearsalMountSocket(resolved);
     if (socket !== undefined) {
       throw new Error(
         `Rehearsal mode refuses to mount ${rawRoot}: the mount contains a Unix socket at ${socket}.`,

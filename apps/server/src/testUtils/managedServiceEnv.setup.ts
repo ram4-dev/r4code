@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off -- test workers close leaked CI descriptors before rehearsal probes spawn.
 import { Distribution } from "@t3tools/shared/distribution";
 import * as NodeFS from "node:fs";
 

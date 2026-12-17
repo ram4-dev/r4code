@@ -762,6 +762,14 @@ ael.Invariant("board_deliveries_converge_once") {
     description = "Implements the guarantee of board_delivery_converges_per_recipient: a post and its delivery rows are written in one transaction, only pending deliveries are retried, and wake identity makes a repeated attempt one effect (r4code#34, #38/PR #52)."
 }
 
+ael.Invariant("bot_run_window_gates_turns") {
+    title = "Bot run window gates turns"
+    statement = "A bot thread starts a turn only while its run window is open, in its own project, and for a server-marked turn."
+    category = "safety"
+    scope = [ref.component("server")]
+    description = "The registry refuses client turns and closes the window before a settled run leaves running; pause, archive, restart recovery, and provider continuations all consult the open run (r4code#13/PR #40)."
+}
+
 ael.Invariant("bot_answer_requires_human") {
     title = "Bot answers require a human"
     statement = "A bot run's runtime request is answered only by its mentioner's session, the owner's session, or a threadless MCP client that is neither linked nor carries a sender thread and was approved by the owner; absent or unattributable callers never count as the owner."
@@ -858,6 +866,7 @@ ael.State(ref.component("server"), "bot_store") {
     access = "owner_only"
     concurrency = "single_owner"
     description = "Tables project_bots, project_bot_runs, and project_bot_events from migration 136 (r4code#40); notes_version guards conditional writes, UNIQUE(bot_id, post_id) admits one run per bot and post, and run rows retain their status across restarts."
+    preserves = [ref.invariant("bot_run_window_gates_turns")]
 }
 
 ael.State(ref.component("server"), "bot_run_window") {
@@ -868,6 +877,7 @@ ael.State(ref.component("server"), "bot_run_window") {
     access = "owner_only"
     concurrency = "single_owner"
     description = "ProjectBotRegistry holds openRuns in memory, opens a window before launch, closes it before a settled run leaves running, admits server continuations, and rebuilds each open window after a restart from the still-running run row plus the thread's server-started runs, including the run's own turn, continuations, and async answers (r4code#40, #49). A recovery that cannot read the thread shell settles the run and closes the window, and a continuation dropped because the window closed releases its request."
+    preserves = [ref.invariant("bot_run_window_gates_turns")]
 }
 
 ael.State(ref.component("server"), "workflow_answer_receipts") {
@@ -1407,21 +1417,41 @@ impl.Bind(ref.invariant("workflow_action_provenance_is_rechecked")) {
     ]
 }
 
+impl.Bind(ref.invariant("board_deliveries_converge_once")) {
+    verified_by = [
+        impl.file("apps/server/src/board/BoardDeliveryConvergence.test.ts", purpose = "Covers deduplicated resends and restarts, transient store retries, relaunch of pending deliveries after status or wake failures without a second wake or run, and one follow-up pass for an in-flight resend.")
+    ]
+}
+
+impl.Bind(ref.invariant("bot_run_window_gates_turns")) {
+    verified_by = [
+        impl.file("apps/server/src/bots/BotRunWindow.test.ts", purpose = "Covers registry rebuilds from a still-running run and server-started turns, refusal of client and unadmitted turns, closed windows after settlement, and pause, archive, project, and removed-bot refusals.")
+    ]
+}
+
 impl.Bind(ref.invariant("bot_answer_requires_human")) {
     verified_by = [
-        impl.file("apps/server/src/mcp/toolkits/thread/handlers.test.ts", purpose = "Covers t3_pending_request refusing agent threads and accepting only a threadless client token as owner.")
+        impl.file("apps/server/src/mcp/toolkits/thread/BotAnswerRequiresHuman.test.ts", purpose = "Covers t3_pending_request refusing agent threads, absent clients, and linked or sender-thread clients on a bot run before dispatch, and accepting only a threadless client token as owner.")
+        impl.file("apps/server/src/orchestration-v2/BotAnswerRequiresHuman.test.ts", purpose = "Covers the orchestrator accepting only the run's member or an out-of-band ownerAnswer grant and refusing absent, unattributable, mismatched, other-member, and ended-run answers without recording or dispatching them.")
+        impl.file("apps/server/src/bots/BotAnswerRefusal.test.ts", purpose = "Covers ProjectBots.answerRefusal allowing only the owner or the run's mentioner while the run is running and refusing other members, the unattributable marker, owner-invoked runs, and ended runs.")
     ]
 }
 
 impl.Bind(ref.invariant("voice_quoted_result_blocks_tasks")) {
     verified_by = [
-        impl.file("apps/server/src/threadCall/OpenAiRealtimeVoice.test.ts", purpose = "Covers quoted result blocking until the person speaks and blocking again after the next quoted result.")
+        impl.file("apps/server/src/threadCall/QuotedVoiceResultBlocksTasks.test.ts", purpose = "Covers contamination blocking until the person's audio commits and blocking again after the next quoted result, refusal of contaminated tasks and retries as not_sent, refusal of a task provoked by a server note on the real sideband, and queuing again once the provider reports the person spoke.")
     ]
 }
 
 impl.Bind(ref.invariant("thread_call_ends_once")) {
     verified_by = [
-        impl.file("apps/server/src/threadCall/OpenAiRealtimeVoice.test.ts", purpose = "Covers hanging the provider call up once when the answer is empty or its read is interrupted; full call-slot and lifecycle coverage is tracked in r4code#58.")
+        impl.file("apps/server/src/threadCall/ThreadCallEndsOnce.test.ts", purpose = "Covers one call per thread, hangup ending once with one provider stop, a dying provider stop still ending the call and freeing the thread, service close stopping active and negotiating calls, provider closed/error mapping with one hangup only on error, access revocation hangup, real sideband close code mapping, and OpenAiRealtimeVoice hanging up once on an empty answer or interrupted read.")
+    ]
+}
+
+impl.Bind(ref.invariant("runtime_answer_delivery_tracked")) {
+    verified_by = [
+        impl.file("apps/server/src/orchestration-v2/RuntimeAnswerDeliveryTracking.test.ts", purpose = "Covers one winner for concurrent answers, delivery pending/applied/not_applied transitions with late-confirm immunity, startup and shutdown recovery marking unconfirmed answers not_applied while keeping applied ones, and message-mode answers moving to next_turn.")
     ]
 }
 
@@ -1479,8 +1509,9 @@ impl.Bind(ref.component("web").operation("coordinate_notch_decisions")) {
 
 impl.Bind(ref.invariant("notch_hides_locked_decisions")) {
     verified_by = [
-        impl.file("apps/desktop/src/notch/DesktopNotch.test.ts", purpose = "Covers lock broadcast to every window, startup locked state, and unknown treated as locked.")
-        impl.file("apps/web/src/components/notch/notchDecisions.logic.test.ts", purpose = "Covers lock hiding titles and options and lock precedence over permission, closure, and expiry.")
-        impl.file("apps/web/src/components/notch/NotchPanel.browser.test.tsx", purpose = "Covers the panel hiding actions while locked and following pushed lock changes without host IPC.")
+        impl.file("apps/desktop/src/notch/DesktopNotchLock.test.ts", purpose = "Covers lock broadcast to every window, startup locked state, unknown treated as locked, and lock tracking on platforms without a notch.")
+        impl.file("apps/web/src/components/notch/notchLock.logic.test.ts", purpose = "Covers locked views hiding title, choices, thread link, and next action, redaction, lock precedence in answer blocking, hidden titles, and neutral notifications.")
+        impl.file("apps/web/src/components/notch/NotchPanelLock.browser.test.tsx", purpose = "Covers the panel hiding actions while locked and following pushed lock changes without host IPC.")
+        impl.file("apps/web/src/components/notch/NotchDecisionCoordinatorLock.browser.test.tsx", purpose = "Covers the coordinator drawing a locked view with no decision text or actions until the lock is confirmed off and refusing answers when the lock recheck is locked, unknown, or unreadable.")
     ]
 }

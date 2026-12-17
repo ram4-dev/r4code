@@ -69,9 +69,9 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   `serve --rehearsal` fails closed with a clear error. Rehearsal requires Node 25 or newer (the repo
   builds with Node 26) and refuses single-executable packaging, direct launches without the exact
   permission flags, OS sandbox marker, socket paths and preload, and `NODE_*` variables; the supervisor
-  strips every `NODE_*` variable from the child. The E2E CI job installs bubblewrap when the runner
-  does not provide it; a host without bubblewrap or a working user-namespace sandbox cannot run
-  rehearsal mode and must use the neutralisation fallback below instead.
+  strips every `NODE_*` variable from the child. The E2E runner needs bubblewrap available; a host
+  without bubblewrap or a working user-namespace sandbox cannot run rehearsal mode and must use the
+  neutralisation fallback below instead.
 
   ```sh
   SRC=/path/to/configured-home   # $R4CODE_HOME, --base-dir or ~/.r4code
@@ -165,7 +165,7 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   patching alone is not a reliable boundary: RCOD-148 recovered the native sqlite class through
   prototypes, reached raw dgram UDP and TCP handles past preload patches, and used SQLite pragmas to
   touch files outside the grants. Making bubblewrap and `sandbox-exec` mandatory costs a system
-  dependency (bubblewrap is installed in the E2E CI job when absent) and may refuse rehearsal on hosts
+  dependency (bubblewrap must be installed on rehearsal hosts and the E2E runner) and may refuse rehearsal on hosts
   with user namespaces disabled or without a working macOS sandbox profile; the startup write/network
   probe verifies that confinement is real and fails closed instead of booting unconfined. The macOS
   profile must likewise be validated by the startup probe on that host; it is not exercised by the

@@ -16,6 +16,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as RehearsalPolicy from "../rehearsal/RehearsalPolicy.ts";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
@@ -278,6 +279,7 @@ export const make = Effect.fn("GitHubRecipes.make")(function* (deps: {
 
   /** One attempt at the row's effect; true when the row moved on to another effect to publish. */
   const publishOnce = Effect.fn("GitHubRecipes.publishOnce")(function* (deliveryId: string) {
+    if (yield* RehearsalPolicy.isRehearsalActive) return false;
     const row = yield* rowFor(deliveryId);
     if (row === null || row.state !== "publishing" || row.effect_body === null) return false;
     const body = row.effect_body;
@@ -369,6 +371,7 @@ export const make = Effect.fn("GitHubRecipes.make")(function* (deps: {
     deliveryId: string,
     result: RunResult,
   ) {
+    if (yield* RehearsalPolicy.isRehearsalActive) return;
     const row = yield* rowFor(deliveryId);
     if (row === null || (row.state !== "queued" && row.state !== "running")) return;
     const recipe = (yield* taskOf(row))?.github;
@@ -545,7 +548,10 @@ export const make = Effect.fn("GitHubRecipes.make")(function* (deps: {
     ),
   );
 
-  const start = resume.pipe(
+  const start = Effect.gen(function* () {
+    if (yield* RehearsalPolicy.isRehearsalActive) return;
+    yield* resume;
+  }).pipe(
     Effect.catchCause((cause) => Effect.logWarning("Could not resume GitHub recipes", { cause })),
     Effect.andThen(
       retryPublishing.pipe(Effect.delay(RETRY_EVERY), Effect.repeat(Schedule.spaced(RETRY_EVERY))),

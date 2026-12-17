@@ -798,30 +798,32 @@ export const layer = Layer.effect(
     const readHostPath = () => hostEnvironment.PATH ?? hostEnvironment.Path ?? hostEnvironment.path;
     const lastHostPathRef = yield* Ref.make(readHostPath());
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const refreshHostPath = yield* refreshWindowsPath().pipe(
-      Effect.andThen(refreshPathFromLoginShell()),
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-      Effect.andThen(
-        Effect.suspend(() => {
-          const path = readHostPath();
-          return Ref.getAndSet(lastHostPathRef, path).pipe(Effect.map((last) => last !== path));
-        }),
-      ),
-      Effect.flatMap((changed) =>
-        changed
-          ? Ref.get(providersRef).pipe(
-              Effect.flatMap((providers) =>
-                instanceRegistryMutator.rebuild(
-                  providers
-                    .filter((provider) => provider.enabled && !provider.installed)
-                    .map((provider) => provider.instanceId),
-                ),
-              ),
-            )
-          : Effect.void,
-      ),
-      Effect.cachedWithTTL(Duration.seconds(10)),
-    );
+    const refreshHostPath = config.rehearsal
+      ? Effect.void
+      : yield* refreshWindowsPath().pipe(
+          Effect.andThen(refreshPathFromLoginShell()),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.andThen(
+            Effect.suspend(() => {
+              const path = readHostPath();
+              return Ref.getAndSet(lastHostPathRef, path).pipe(Effect.map((last) => last !== path));
+            }),
+          ),
+          Effect.flatMap((changed) =>
+            changed
+              ? Ref.get(providersRef).pipe(
+                  Effect.flatMap((providers) =>
+                    instanceRegistryMutator.rebuild(
+                      providers
+                        .filter((provider) => provider.enabled && !provider.installed)
+                        .map((provider) => provider.instanceId),
+                    ),
+                  ),
+                )
+              : Effect.void,
+          ),
+          Effect.cachedWithTTL(Duration.seconds(10)),
+        );
     const cacheGenerationRef = yield* Ref.make(0);
     const refreshAllInFlightRef = yield* Ref.make<
       Option.Option<{ readonly completion: RefreshAllCompletion; readonly generation: number }>
@@ -831,6 +833,7 @@ export const layer = Layer.effect(
     const probedManifestUpdatedAt = yield* Ref.make(initialManifest.updatedAt);
 
     const refreshAll = Effect.fn("refreshAll")(function* () {
+      if (config.rehearsal) return yield* Ref.get(providersRef);
       yield* refreshHostPath;
       const targetGeneration = yield* Ref.get(cacheGenerationRef);
       while (true) {
@@ -912,6 +915,7 @@ export const layer = Layer.effect(
     const refreshInstance = Effect.fn("refreshInstance")(function* (
       instanceId: ProviderInstanceId,
     ) {
+      if (config.rehearsal) return yield* Ref.get(providersRef);
       yield* refreshHostPath;
       yield* syncLiveSourcesAndContinue;
       const instance = (yield* Ref.get(liveSubsRef)).get(instanceId);
@@ -924,12 +928,14 @@ export const layer = Layer.effect(
     const reloadSecretsAndRefresh = Effect.fn("reloadSecretsAndRefresh")(function* (
       instanceId?: ProviderInstanceId,
     ) {
+      if (config.rehearsal) return yield* Ref.get(providersRef);
       yield* instanceRegistryMutator.reloadSecrets(instanceId);
       return yield* instanceId === undefined ? refresh() : refreshInstance(instanceId);
     });
 
     // Only instances whose CLI was not found are rebuilt; installed ones may have live sessions.
     const rebuildMissingAndRefresh = Effect.fn("rebuildMissingAndRefresh")(function* () {
+      if (config.rehearsal) return yield* Ref.get(providersRef);
       const instances = yield* instanceRegistry.listInstances;
       yield* refresh().pipe(Effect.catchCause(recoverRefreshFailure));
       const missing = yield* Effect.filter(instances, (instance) =>
@@ -961,6 +967,7 @@ export const layer = Layer.effect(
       reference: SecretReference,
       value: string,
     ) {
+      if (config.rehearsal) return yield* Ref.get(providersRef);
       const instanceIds = yield* instanceRegistryMutator.applySecret(reference, value);
       yield* Effect.forEach(instanceIds, refreshInstance, { discard: true });
       return yield* Ref.get(providersRef);
@@ -970,6 +977,7 @@ export const layer = Layer.effect(
       provider: ProviderDriverKind,
       selectedInstanceId: ProviderInstanceId,
     ) {
+      if (config.rehearsal) return yield* Ref.get(providersRef);
       yield* manifestService.forceRefresh;
       const instances = (yield* instanceRegistry.listInstances).filter(
         (instance) =>
@@ -1059,6 +1067,7 @@ export const layer = Layer.effect(
       provider: ProviderDriverKind,
       options?: { readonly fresh?: boolean },
     ) {
+      if (config.rehearsal) return makeManualProviderMaintenanceCapabilities(provider);
       // liveSubsRef trails reconciliation and could run a retired instance's command; read the registry.
       const instance = yield* instanceRegistry.getInstance(instanceId);
       if (!instance || instance.driverKind !== provider) {
@@ -1269,6 +1278,7 @@ export const layer = Layer.effect(
       // Set by an instance's own report that its workspace skills changed.
       readonly rescan?: ProviderInstance;
     }) {
+      if (config.rehearsal) return yield* Ref.get(providersRef);
       const workspaceSnapshotOf = (candidate: ServerProvider | undefined) =>
         candidate?.workspaceSnapshots?.find((s) => s.cwd === input.cwd);
       // What clients saw before the awaited scan, which may already have published the change.
@@ -1426,6 +1436,7 @@ export const layer = Layer.effect(
       readonly instanceId: ProviderInstanceId;
       readonly scanCwd: string;
     }) {
+      if (config.rehearsal) return [];
       const instance = yield* instanceRegistry.getInstance(input.instanceId);
       return instance?.runtimeModeLimitsForCwd === undefined
         ? []
@@ -1435,6 +1446,7 @@ export const layer = Layer.effect(
     const invalidateModelCaches = Effect.fn("ProviderRegistry.invalidateModelCaches")(function* (
       input: Parameters<ProviderRegistry["Service"]["invalidateModelCaches"]>[0],
     ) {
+      if (config.rehearsal) return;
       yield* manifestService.forceRefresh;
       const instances = yield* instanceRegistry.listInstances;
       yield* Effect.forEach(
@@ -1462,6 +1474,7 @@ export const layer = Layer.effect(
     });
 
     const refreshModelCatalog = Effect.fn("ProviderRegistry.refreshModelCatalog")(function* () {
+      if (config.rehearsal) return;
       const { updatedAt } = yield* manifestService.refreshOnDemand;
       // The first pass can be one that started before the fetch, so allow one more.
       for (let pass = 0; pass < 2; pass++) {
@@ -1474,7 +1487,7 @@ export const layer = Layer.effect(
     });
 
     const refreshOneUsage = Effect.fn("refreshOneUsage")(function* (instance: ProviderInstance) {
-      if (!instance.enabled || !instance.snapshot.refreshUsage) return;
+      if (config.rehearsal || !instance.enabled || !instance.snapshot.refreshUsage) return;
       const providerSource = buildSnapshotSource(instance);
       const result = yield* instance.snapshot.refreshUsage.pipe(
         Effect.andThen(providerSource.getSnapshot),

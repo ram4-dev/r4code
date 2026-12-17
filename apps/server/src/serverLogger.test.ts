@@ -76,6 +76,7 @@ const layerConfig = (overrides: Partial<ServerConfig.ServerConfig["Service"]>) =
         mode: "web",
         autoBootstrapProjectFromCwd: false,
         logWebSocketEvents: false,
+        rehearsal: false,
         tailscaleServeEnabled: false,
         tailscaleServePort: 443,
         port: 0,

@@ -6,6 +6,7 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as ProjectBotRegistry from "../bots/ProjectBotRegistry.ts";
+import * as RehearsalPolicy from "../rehearsal/RehearsalPolicy.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -162,6 +163,7 @@ const makeSweep = Effect.gen(function* () {
 
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
+    if (yield* RehearsalPolicy.isRehearsalActive) return;
     const sweep = yield* makeSweep;
     const scheduler = yield* Scheduler.Scheduler;
     yield* scheduler.register("usage-limit-recovery", sweep());

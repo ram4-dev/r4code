@@ -27,6 +27,31 @@
         }
       }
     },
+    "invariant.rehearsal_blocks_external_effects": {
+      "verifier_files": {
+        "apps/server/src/rehearsal/RehearsalBoundaries.test.ts": {
+          "content_hash": "f5f0382629bf08611252bec4b6870894a7fe954301a9aedcfef45791f4c171e1"
+        },
+        "apps/server/src/rehearsal/RehearsalEnforcement.test.ts": {
+          "content_hash": "5d2839f1042225a49bb3033b824340077cd756508a3c12d5fdb15f4556256be4"
+        },
+        "apps/server/src/rehearsal/RehearsalHooks.test.ts": {
+          "content_hash": "662b210341bf646e9c884f826447a281b4c58daa458c6c08e339f893f211753f"
+        },
+        "apps/server/src/rehearsal/RehearsalMcpStatus.test.ts": {
+          "content_hash": "2e60cbfd1223be0be4d1764ada84824f8cfe15f6e1630380e4e097243f715a6a"
+        },
+        "apps/server/src/rehearsal/RehearsalPolicy.test.ts": {
+          "content_hash": "465ddd2f82038120556f32b6bd95e668e8fa56bbbffaf130bf66e2b2703664e7"
+        },
+        "apps/server/src/rehearsal/RehearsalSupervisor.test.ts": {
+          "content_hash": "297782429952db3c7dbfb5e4898ae7f094d7e81b34bb3101ee55e1313ad16dc1"
+        },
+        "scripts/e2e/rehearsal-server.spec.ts": {
+          "content_hash": "161d4c9bd4eabb3744964bae734f3c22d431ce2150e8ce7efaeb3efaf2f5d858"
+        }
+      }
+    },
     "invariant.thread_call_ends_once": {
       "verifier_files": {
         "apps/server/src/threadCall/OpenAiRealtimeVoice.test.ts": {
@@ -154,6 +179,18 @@
         }
       }
     },
+    "state.server::rehearsal_policy": {
+      "signatures": {
+        "apps::server::src::rehearsal::RehearsalPolicy::RehearsalPolicy": {
+          "file": "apps/server/src/rehearsal/RehearsalPolicy.ts",
+          "signature_hash": "0bcc6355143453fcf21bf16947d027f161b97024ea06f058ae980c32a6781e94"
+        },
+        "apps::server::src::rehearsal::RehearsalPolicy::makeRehearsalPolicy": {
+          "file": "apps/server/src/rehearsal/RehearsalPolicy.ts",
+          "signature_hash": "ac0daa6718dc628e51f762207a8e9fef5478d54ec75e5991d300a4072043763e"
+        }
+      }
+    },
     "state.server::thread_calls": {
       "signatures": {
         "apps::server::src::threadCall::ThreadCallService::ThreadCallService": {
@@ -211,6 +248,94 @@
         "apps::server::src::board::ProjectBoard::deliverBoardPost": {
           "file": "apps/server/src/board/ProjectBoard.ts",
           "signature_hash": "4d4b71f45d21f2bf12c7adf2bb093dad972a23c698396789904a906f152729f3"
+        }
+      }
+    },
+    "operation.server::enter_rehearsal_mode": {
+      "signatures": {
+        "apps::server::src::rehearsal-preload::assertSqliteLocation": {
+          "file": "apps/server/src/rehearsal-preload.mjs",
+          "signature_hash": "201101cf4f7e34f1023b53e3464bf14ca56eecdf9a5d42b6f81eef489bebbc41"
+        },
+        "apps::server::src::rehearsal-preload::denyNetwork": {
+          "file": "apps/server/src/rehearsal-preload.mjs",
+          "signature_hash": "520bcc19acadd31412dee8965753d6e65facf125d6c5e162fc3a06b82d279e04"
+        },
+        "apps::server::src::rehearsal-preload::patchFsModule": {
+          "file": "apps/server/src/rehearsal-preload.mjs",
+          "signature_hash": "efc88e2df39ef57c0f75e6378d734bbb1d0e45771ad45b53342adae2a93ba28f"
+        },
+        "apps::server::src::rehearsal-preload::patchFsPromises": {
+          "file": "apps/server/src/rehearsal-preload.mjs",
+          "signature_hash": "274582cd8daa278af0616c79bcede61b137f46ccf6962445059ef5683785fe9b"
+        },
+        "apps::server::src::rehearsal::RehearsalBoundaries::allowsRehearsalNetworkRequest": {
+          "file": "apps/server/src/rehearsal/RehearsalBoundaries.ts",
+          "signature_hash": "045c8ee22e883c227e02528cb9a04cd4d0b2f0d6a863dd8a3cd70a220e0c74ff"
+        },
+        "apps::server::src::rehearsal::RehearsalBoundaries::buildRehearsalGitInvocation": {
+          "file": "apps/server/src/rehearsal/RehearsalBoundaries.ts",
+          "signature_hash": "766cbad4e77ab7bcdaeaa64ded471656558e28bc1b8413ca4f0ff4caecf33305"
+        },
+        "apps::server::src::rehearsal::RehearsalBoundaries::isAllowedRehearsalProcess": {
+          "file": "apps/server/src/rehearsal/RehearsalBoundaries.ts",
+          "signature_hash": "6f1992c21d294e37e8b0d43e4f66ff969c199df972dbe15d574b4b2986d6d1aa"
+        },
+        "apps::server::src::rehearsal::RehearsalBoundaries::makeRehearsalFileSystem": {
+          "file": "apps/server/src/rehearsal/RehearsalBoundaries.ts",
+          "signature_hash": "df207d8f8a5c70fad162568aa2cedfd9a862d0a2cb9ad1bbaf668e9a32752a6d"
+        },
+        "apps::server::src::rehearsal::RehearsalBoundaries::rehearsalWritableDirectories": {
+          "file": "apps/server/src/rehearsal/RehearsalBoundaries.ts",
+          "signature_hash": "85bdf6d78df30358cd6dd674e35b0743a551c4261b63c5bf12b78f3d362f06e8"
+        },
+        "apps::server::src::rehearsal::RehearsalBoundaries::runRehearsalGitRead": {
+          "file": "apps/server/src/rehearsal/RehearsalBoundaries.ts",
+          "signature_hash": "7e3ad781f68b2b1a4bfacf8fece5b025be11f3792323baff17ee2838a2f48747"
+        },
+        "apps::server::src::rehearsal::RehearsalGitOperations::buildRehearsalGitOperationArgs": {
+          "file": "apps/server/src/rehearsal/RehearsalGitOperations.ts",
+          "signature_hash": "eb9b4b1fa568746ca377793bcbe86e4de2a8c7739f68a801f278ab75b46bd113"
+        },
+        "apps::server::src::rehearsal::RehearsalGitOperations::translateRehearsalGitArgs": {
+          "file": "apps/server/src/rehearsal/RehearsalGitOperations.ts",
+          "signature_hash": "648a092d7b5fb1603418de3768e2f82f3d7a66df434b9399760deb35ea9b14d9"
+        },
+        "apps::server::src::rehearsal::RehearsalGitOperations::validateRehearsalGitOperation": {
+          "file": "apps/server/src/rehearsal/RehearsalGitOperations.ts",
+          "signature_hash": "58595a87e7332853b591102dfcdc13c07e02a21e21da57b17c921db225b52c7f"
+        },
+        "apps::server::src::rehearsal::RehearsalOsSandbox::buildRehearsalOsSandboxCommand": {
+          "file": "apps/server/src/rehearsal/RehearsalOsSandbox.ts",
+          "signature_hash": "068923772ec68fb1a79d25c5784a19f145c779d0b2bb8e3a4286392304456587"
+        },
+        "apps::server::src::rehearsal::RehearsalOsSandbox::resolveRehearsalOsSandbox": {
+          "file": "apps/server/src/rehearsal/RehearsalOsSandbox.ts",
+          "signature_hash": "2aeed04fb6d14813392948c13d99a4c21102f025a1fdaa32c9847ef466e5dee2"
+        },
+        "apps::server::src::rehearsal::RehearsalOsSandbox::verifyRehearsalOsSandbox": {
+          "file": "apps/server/src/rehearsal/RehearsalOsSandbox.ts",
+          "signature_hash": "f03a3c95e18ffb8f4c5919607934579dd9ac53088b058e08f3cb823dfd9d488e"
+        },
+        "apps::server::src::rehearsal::RehearsalSandbox::handleRehearsalSupervisorMessage": {
+          "file": "apps/server/src/rehearsal/RehearsalSandbox.ts",
+          "signature_hash": "15b7af724804564fe338631145c0e73275c18ad4caaecd869b182ed78616f3ef"
+        },
+        "apps::server::src::rehearsal::RehearsalSandbox::rehearsalChildEnv": {
+          "file": "apps/server/src/rehearsal/RehearsalSandbox.ts",
+          "signature_hash": "fd0e62b9d0dba5f859ff19e215f88dd7a309f9962aa021b6e79b9f69739c479c"
+        },
+        "apps::server::src::rehearsal::RehearsalSandbox::rehearsalSandboxNodeArgs": {
+          "file": "apps/server/src/rehearsal/RehearsalSandbox.ts",
+          "signature_hash": "d97a1c4a686da4fea1249da0f6b48e2b4cc310c307c7fdeaa1ecb1b1f95c3be6"
+        },
+        "apps::server::src::rehearsal::RehearsalSandbox::rehearsalSelfCheckError": {
+          "file": "apps/server/src/rehearsal/RehearsalSandbox.ts",
+          "signature_hash": "33025a995e7e04cf6835cb804e5f9f1ebdde8b548f2a6a126fdc42463046c977"
+        },
+        "apps::server::src::rehearsal::RehearsalSupervisorRuntime::runRehearsalSupervisorProcess": {
+          "file": "apps/server/src/rehearsal/RehearsalSupervisorRuntime.ts",
+          "signature_hash": "a7238174b77fa7c25627815f106c5d9ee6bf297e808dcb64dddc5434dc0dd485"
         }
       }
     },

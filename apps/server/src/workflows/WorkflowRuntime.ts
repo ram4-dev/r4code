@@ -1160,6 +1160,10 @@ export const layer = Layer.effectContext(
       ),
       where,
     );
+    if (config.rehearsal) {
+      yield* gated.turn(false);
+      return gated.context;
+    }
     const enabled = yield* settings.getSettings.pipe(
       Effect.map((current) => current.workflowsEnabled),
       Effect.orElseSucceed(() => false),

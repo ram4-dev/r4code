@@ -378,6 +378,7 @@ const makePairServerConfig = Effect.fn(function* (input: {
     resourceMonitorPath: undefined,
     autoBootstrapProjectFromCwd: false,
     logWebSocketEvents: false,
+    rehearsal: false,
     tailscaleServeEnabled: false,
     tailscaleServePort: DEFAULT_TAILSCALE_SERVE_PORT,
   });

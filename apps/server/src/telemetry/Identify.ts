@@ -1,5 +1,6 @@
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as RehearsalPolicy from "../rehearsal/RehearsalPolicy.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
@@ -137,18 +138,22 @@ const upsertAnonymousId = Effect.gen(function* () {
  * directory. Identity never comes from a provider's sign-in files or account. Both
  * names are sent because the ingest side reads each. Null disables telemetry.
  */
-export const getTelemetryIdentity = upsertAnonymousId.pipe(
-  Effect.map(hashTelemetryId),
-  Effect.catch((error) => logTelemetryIdentityError(error).pipe(Effect.as(null))),
-  Effect.map((installId) => ({ distinctId: installId, installId })),
-  Effect.withSpan("getTelemetryIdentity"),
-);
+export const getTelemetryIdentity = Effect.gen(function* () {
+  if (yield* RehearsalPolicy.isRehearsalActive) return { distinctId: null, installId: null };
+  return yield* upsertAnonymousId.pipe(
+    Effect.map(hashTelemetryId),
+    Effect.catch((error) => logTelemetryIdentityError(error).pipe(Effect.as(null))),
+    Effect.map((installId) => ({ distinctId: installId, installId })),
+    Effect.withSpan("getTelemetryIdentity"),
+  );
+});
 
 /**
  * The owner the server can read without a client: the linked T3 Connect
  * account. Clients add `connect` and `device` owners when they connect.
  */
 export const getServerOwners = Effect.gen(function* () {
+  if (yield* RehearsalPolicy.isRehearsalActive) return [];
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const connectUser = yield* secrets.get(CLOUD_LINKED_USER_ID).pipe(
     Effect.map(Option.map((bytes) => new TextDecoder().decode(bytes))),

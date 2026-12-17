@@ -130,7 +130,7 @@ export const cli = makeCli();
 
 export function runCli() {
   extendConnectionAttemptTimeout();
-  keepOutboundFetchOnHttp1();
+  if (process.env.R4CODE_REHEARSAL_SANDBOX_CHILD !== "1") keepOutboundFetchOnHttp1();
   offerCliInstall({
     args: process.argv.slice(2),
     // A child started over IPC (a service launcher) has no one to answer.

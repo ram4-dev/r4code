@@ -15,6 +15,7 @@ import * as Metrics from "../observability/Metrics.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import * as RelayDeliveryProof from "./RelayDeliveryProof.ts";
+import * as RehearsalPolicy from "../rehearsal/RehearsalPolicy.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 
 /** The relay enforces the same cap. */
@@ -54,6 +55,9 @@ export const layer = HttpApiBuilder.group(
       readonly params: { readonly hookId: string; readonly token: string };
       readonly request: HttpServerRequest.HttpServerRequest;
     }) {
+      if (yield* RehearsalPolicy.isRehearsalActive) {
+        return json(403, { error: "rehearsal_mode" }, "rehearsal_mode");
+      }
       // The router answers HEAD with the GET route; link checkers probe with HEAD.
       if (request.method === "HEAD") {
         return json(405, { error: "method_not_allowed" }, "method_not_allowed", {

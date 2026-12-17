@@ -31,6 +31,7 @@ import * as Layer from "effect/Layer";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as RehearsalPolicy from "./rehearsal/RehearsalPolicy.ts";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -2383,10 +2384,24 @@ const make = Effect.gen(function* () {
         ),
       ),
   );
-  const requestSweep = Ref.getAndSet(automaticSweepQueued, true).pipe(
-    Effect.flatMap((queued) => (queued ? Effect.void : worker.enqueue(undefined))),
-  );
+  const requestSweep = Effect.gen(function* () {
+    if (yield* RehearsalPolicy.isRehearsalActive) return;
+    const queued = yield* Ref.getAndSet(automaticSweepQueued, true);
+    if (!queued) yield* worker.enqueue(undefined);
+  });
   const runNow = Effect.gen(function* () {
+    if (yield* RehearsalPolicy.isRehearsalActive) {
+      const now = DateTime.formatIso(yield* DateTime.now);
+      return {
+        trigger: "manual",
+        startedAt: now,
+        finishedAt: now,
+        entries: [],
+        counts: { removed: 0, kept: 0, failed: 0 },
+        omittedCount: 0,
+        bytesFreed: 0,
+      } satisfies StorageCleanupReport;
+    }
     const completion = yield* Deferred.make<StorageCleanupReport, ServerSettingsError>();
     yield* worker.enqueue(completion);
     return yield* Deferred.await(completion);
@@ -2446,7 +2461,7 @@ const make = Effect.gen(function* () {
       ),
     );
   });
-  yield* start();
+  if (!(yield* RehearsalPolicy.isRehearsalActive)) yield* start();
   return StorageCleanup.of({
     runNow,
     latestReport: SubscriptionRef.get(reportRef),

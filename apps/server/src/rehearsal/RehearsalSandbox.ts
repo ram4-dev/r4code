@@ -1,0 +1,319 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
+
+import {
+  rehearsalWritableDirectories,
+  runRehearsalGitOperation,
+  validateRehearsalGitOperation,
+} from "./RehearsalBoundaries.ts";
+
+const REHEARSAL_PRELOAD_SENTINEL_KEY = "r4code.rehearsal.preload.sentinel";
+
+const resolvePreloadPath = (): string => {
+  const candidates = [
+    NodeURL.fileURLToPath(new URL("../rehearsal-preload.mjs", import.meta.url)),
+    NodeURL.fileURLToPath(new URL("./rehearsal-preload.mjs", import.meta.url)),
+    NodeURL.fileURLToPath(new URL("../../rehearsal-preload.mjs", import.meta.url)),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (NodeFS.statSync(candidate).isFile()) return candidate;
+    } catch {
+      // Try the next location.
+    }
+  }
+  return candidates[0]!;
+};
+
+export const REHEARSAL_PRELOAD_PATH = resolvePreloadPath();
+
+const rehearsalPreloadUrl = () => NodeURL.pathToFileURL(REHEARSAL_PRELOAD_PATH).href;
+
+export interface RehearsalSandboxNodeArgsInput {
+  readonly homeDir: string;
+  readonly host: string;
+  readonly port: number;
+}
+
+export const rehearsalSandboxNodeArgs = (
+  input: RehearsalSandboxNodeArgsInput,
+): ReadonlyArray<string> => [
+  "--permission",
+  "--allow-fs-read=*",
+  ...rehearsalWritableDirectories(input.homeDir).map((dir) => `--allow-fs-write=${dir}`),
+  "--allow-net",
+  "--import",
+  rehearsalPreloadUrl(),
+];
+
+export const REHEARSAL_OS_SANDBOX_LINUX = "linux-bwrap" as const;
+export type RehearsalOsSandboxKind = typeof REHEARSAL_OS_SANDBOX_LINUX;
+
+export const REHEARSAL_HTTP_FD = 3;
+const REHEARSAL_CONTROL_FD = 4;
+const REHEARSAL_CHILD_PATH = "/usr/bin:/bin";
+const REHEARSAL_CHILD_ENV_ALLOWLIST = new Set([
+  "CI",
+  "COLORTERM",
+  "FORCE_COLOR",
+  "LANG",
+  "LANGUAGE",
+  "LC_ALL",
+  "LC_CTYPE",
+  "LC_MESSAGES",
+  "LC_NUMERIC",
+  "LC_TIME",
+  "LOGNAME",
+  "NO_COLOR",
+  "TERM",
+  "TZ",
+  "USER",
+]);
+
+export interface RehearsalChildEnvInput {
+  readonly env: NodeJS.ProcessEnv;
+  readonly homeDir: string;
+  readonly host: string;
+  readonly port: number;
+  readonly osSandbox?: RehearsalOsSandboxKind | undefined;
+}
+
+export const rehearsalChildEnv = (input: RehearsalChildEnvInput): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(input.env)) {
+    if (value === undefined) continue;
+    if (REHEARSAL_CHILD_ENV_ALLOWLIST.has(key)) env[key] = value;
+  }
+  const tmpDir = NodePath.join(input.homeDir, "tmp");
+  env.R4CODE_HOME = input.homeDir;
+  env.HOME = input.homeDir;
+  env.PATH = REHEARSAL_CHILD_PATH;
+  env.R4CODE_REHEARSAL_SANDBOX_CHILD = "1";
+  env.R4CODE_REHEARSAL_HOME = input.homeDir;
+  env.R4CODE_REHEARSAL_LISTEN = `${input.host}:${input.port}`;
+  env.R4CODE_REHEARSAL_HTTP_FD = String(REHEARSAL_HTTP_FD);
+  env.R4CODE_REHEARSAL_CONTROL_FD = String(REHEARSAL_CONTROL_FD);
+  env.R4CODE_REHEARSAL_OS_SANDBOX = input.osSandbox ?? REHEARSAL_OS_SANDBOX_LINUX;
+  env.TMPDIR = tmpDir;
+  env.TEMP = tmpDir;
+  env.TMP = tmpDir;
+  return env;
+};
+
+export const rehearsalRuntimeSupportError = (version: string): string | undefined => {
+  const major = Number.parseInt(version.split(".")[0] ?? "0", 10);
+  if (!Number.isFinite(major) || major < 25) {
+    return `Rehearsal mode requires Node 25 or newer for --allow-net permission grants; found Node ${version}.`;
+  }
+  return undefined;
+};
+
+export interface RehearsalPermissionLike {
+  readonly has: (scope: string, resource?: string) => boolean;
+}
+
+export interface RehearsalSelfCheckInput {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly execArgv?: ReadonlyArray<string>;
+  readonly version?: string;
+  readonly permission?: RehearsalPermissionLike | undefined;
+  readonly homeDir?: string;
+  readonly preloadUrl?: string;
+  readonly hasSentinel?: boolean;
+  readonly platform?: NodeJS.Platform;
+}
+
+const hasPreloadSentinel = (): boolean => {
+  const descriptor = Object.getOwnPropertyDescriptor(
+    globalThis,
+    Symbol.for(REHEARSAL_PRELOAD_SENTINEL_KEY),
+  );
+  return descriptor !== undefined && descriptor.value === true && descriptor.enumerable === false;
+};
+
+const ancestorsOf = (target: string, platform: NodeJS.Platform): string[] => {
+  const ancestors: string[] = [];
+  let current = NodePath.dirname(target);
+  for (;;) {
+    ancestors.push(current);
+    const parent = NodePath.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  const root = platform === "win32" ? NodePath.parse(target).root : "/";
+  if (!ancestors.includes(root)) ancestors.push(root);
+  return [...new Set(ancestors)];
+};
+
+export const rehearsalSelfCheckError = (
+  input: RehearsalSelfCheckInput = {},
+): string | undefined => {
+  const env = input.env ?? process.env;
+  const execArgv = input.execArgv ?? process.execArgv;
+  const version = input.version ?? process.versions.node;
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- Preflight runs before any Effect service exists.
+  const platform = input.platform ?? process.platform;
+  const preloadUrl = input.preloadUrl ?? rehearsalPreloadUrl();
+  const supportError = rehearsalRuntimeSupportError(version);
+  if (supportError !== undefined) return supportError;
+
+  const nodeVariables = Object.keys(env).filter((key) => key.startsWith("NODE_"));
+  if (nodeVariables.length > 0) {
+    return `Rehearsal mode refuses NODE_* environment variables (${nodeVariables.sort().join(", ")}).`;
+  }
+
+  const homeDir = input.homeDir ?? env.R4CODE_REHEARSAL_HOME;
+  if (homeDir === undefined || homeDir.length === 0) {
+    return "Rehearsal mode requires R4CODE_REHEARSAL_HOME from the supervisor.";
+  }
+
+  const permission = input.permission ?? process.permission;
+  if (permission === undefined) {
+    return "Rehearsal mode requires the Node permission model before any layer starts.";
+  }
+  for (const scope of ["child", "worker", "addon", "wasi", "inspector"]) {
+    if (permission.has(scope)) {
+      return `Rehearsal mode refuses the ${scope} permission grant.`;
+    }
+  }
+  if (!permission.has("net")) {
+    return "Rehearsal mode requires the net permission for its own listener.";
+  }
+  const writableDirectories = rehearsalWritableDirectories(homeDir);
+  for (const directory of writableDirectories) {
+    if (!permission.has("fs.write", directory)) {
+      return `Rehearsal mode requires a write grant for its state directory (${directory}).`;
+    }
+  }
+  for (const ancestor of ancestorsOf(homeDir, platform)) {
+    if (permission.has("fs.write", ancestor)) {
+      return `Rehearsal mode refuses an extra fs.write grant outside the home (${ancestor}).`;
+    }
+  }
+  if (permission.has("fs.write", homeDir)) {
+    return "Rehearsal mode refuses a write grant for the rehearsal home itself.";
+  }
+
+  const expectedExecArgv = [
+    "--permission",
+    "--allow-fs-read=*",
+    ...writableDirectories.map((directory) => `--allow-fs-write=${directory}`),
+    "--allow-net",
+    "--import",
+    preloadUrl,
+  ];
+  if (
+    execArgv.length !== expectedExecArgv.length ||
+    execArgv.some((arg, index) => arg !== expectedExecArgv[index])
+  ) {
+    return "Rehearsal mode requires process.execArgv to match the supervisor sandbox flags exactly.";
+  }
+
+  if (env.R4CODE_REHEARSAL_OS_SANDBOX !== REHEARSAL_OS_SANDBOX_LINUX) {
+    return "Rehearsal mode requires the linux-bwrap OS sandbox marker from the supervisor.";
+  }
+  if (env.R4CODE_REHEARSAL_HTTP_FD !== String(REHEARSAL_HTTP_FD)) {
+    return `Rehearsal mode requires the supervisor's HTTP listener fd ${REHEARSAL_HTTP_FD}.`;
+  }
+  if (env.R4CODE_REHEARSAL_CONTROL_FD !== String(REHEARSAL_CONTROL_FD)) {
+    return `Rehearsal mode requires the supervisor's control channel fd ${REHEARSAL_CONTROL_FD}.`;
+  }
+
+  const sentinel = input.hasSentinel ?? hasPreloadSentinel();
+  if (!sentinel) {
+    return "Rehearsal mode requires the preload guard sentinel; refusing to start without it.";
+  }
+  return undefined;
+};
+
+export const REHEARSAL_SUPERVISOR_LIMITS = {
+  maxOutputBytes: 1_000_000,
+  timeoutMs: 30_000,
+} as const;
+
+export interface RehearsalSupervisorOptions {
+  readonly maxOutputBytes?: number;
+  readonly timeoutMs?: number;
+  readonly homeDir?: string;
+  readonly gitExecutable?: string;
+}
+
+export interface RehearsalSupervisorResult {
+  readonly ok: boolean;
+  readonly error?: string;
+  readonly exitCode?: number;
+  readonly stdout?: string;
+  readonly stderr?: string;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+export const handleRehearsalSupervisorMessage = async (
+  message: unknown,
+  options: RehearsalSupervisorOptions = {},
+): Promise<RehearsalSupervisorResult> => {
+  if (!isRecord(message) || message.type !== "git") {
+    return { ok: false, error: "Unsupported rehearsal supervisor message: only git is allowed." };
+  }
+  if (!isRecord(message.operation) || typeof message.cwd !== "string") {
+    return { ok: false, error: "Invalid git message: operation and cwd are required." };
+  }
+  const cwd = message.cwd;
+  if (cwd.length === 0) {
+    return { ok: false, error: "Invalid git cwd: must exist and be a directory." };
+  }
+  let isDirectory = false;
+  try {
+    isDirectory = NodeFS.statSync(cwd).isDirectory();
+  } catch {
+    isDirectory = false;
+  }
+  if (!isDirectory) {
+    return { ok: false, error: `Invalid git cwd: ${cwd} must exist and be a directory.` };
+  }
+  const operation = validateRehearsalGitOperation(message.operation);
+  if (operation === undefined) {
+    return { ok: false, error: "Git command rejected by the rehearsal allowlist." };
+  }
+  const homeDir =
+    options.homeDir ??
+    process.env.R4CODE_REHEARSAL_HOME ??
+    NodePath.join(NodeOS.tmpdir(), "r4code-rehearsal");
+  const maxOutputBytesLimit = options.maxOutputBytes ?? REHEARSAL_SUPERVISOR_LIMITS.maxOutputBytes;
+  const timeoutMsLimit = options.timeoutMs ?? REHEARSAL_SUPERVISOR_LIMITS.timeoutMs;
+  const requestedMaxOutputBytes = message.maxOutputBytes;
+  const requestedTimeoutMs = message.timeoutMs;
+  const maxOutputBytes =
+    typeof requestedMaxOutputBytes === "number" &&
+    Number.isFinite(requestedMaxOutputBytes) &&
+    requestedMaxOutputBytes > 0
+      ? Math.min(Math.floor(requestedMaxOutputBytes), maxOutputBytesLimit)
+      : maxOutputBytesLimit;
+  const timeoutMs =
+    typeof requestedTimeoutMs === "number" &&
+    Number.isFinite(requestedTimeoutMs) &&
+    requestedTimeoutMs > 0
+      ? Math.min(Math.floor(requestedTimeoutMs), timeoutMsLimit)
+      : timeoutMsLimit;
+  const result = await runRehearsalGitOperation({
+    cwd,
+    operation,
+    homeDir,
+    maxOutputBytes,
+    timeoutMs,
+    ...(options.gitExecutable === undefined ? {} : { gitExecutable: options.gitExecutable }),
+  });
+  if (result.error !== undefined) {
+    return { ok: false, error: result.error };
+  }
+  return {
+    ok: true,
+    exitCode: result.exitCode,
+    stdout: result.stdout,
+    stderr: result.stderr,
+  };
+};

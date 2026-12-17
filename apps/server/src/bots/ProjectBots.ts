@@ -23,6 +23,7 @@ import {
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as RehearsalPolicy from "../rehearsal/RehearsalPolicy.ts";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
@@ -382,6 +383,7 @@ export const make = Effect.gen(function* () {
     pumping
       .withPermits(1)(
         Effect.gen(function* () {
+          if (yield* RehearsalPolicy.isRehearsalActive) return;
           const found = yield* registry.bot(botId);
           if (Option.isNone(found) || found.value.status !== "active") return;
           const bot = found.value;
@@ -626,6 +628,7 @@ export const make = Effect.gen(function* () {
 
   const invoke: ProjectBots["Service"]["invoke"] = Effect.fn("ProjectBots.invoke")(
     function* (invocation) {
+      if (yield* RehearsalPolicy.isRehearsalActive) return "refused" as const;
       // Read and queued under the write lock: an archive's commit then either precedes the read or
       // its sweep follows the insert, so no queued run outlives the archive.
       const queued = yield* writing(
@@ -787,6 +790,7 @@ export const make = Effect.gen(function* () {
       ),
   );
   yield* Effect.gen(function* () {
+    if (yield* RehearsalPolicy.isRehearsalActive) return;
     for (const run of restarted) yield* recoverRun(run);
     const bots = yield* repository.listBots().pipe(Effect.orElseSucceed(() => []));
     yield* Effect.forEach(

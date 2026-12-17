@@ -48,11 +48,54 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   recorded migration ids diverge from its own and skips them by id, not by name. The old build can then
   fail on columns it does not know. Restore the backup instead of pointing an older version at a migrated
   database.
-- **Rehearse on a copy with external effects off.** Run the new build against a copy of the production
-  home in an isolated directory, on a different port, with no credentials and no outbound network if the
-  host allows it. A copy of production otherwise acts on the outside on startup: the server registers
-  scheduled tasks and resumes GitHub recipe deliveries left in `running` or `publishing`, and provider or
-  source-control credentials in the copy could publish reviews or open issues.
+- **Rehearse on a copy with `serve --rehearsal`.** Run the new build against a copy of the production
+  home in an isolated directory, on a different port, with `--rehearsal`. The server then applies an
+  immutable startup policy and re-executes itself as a supervised child under an OS-level sandbox plus
+  the Node permission model. Rehearsal runs on Linux only: `bwrap` (bubblewrap) is required and the
+  child is launched with `--unshare-all`, `--unshare-user`, `--die-with-parent`, `--cap-drop ALL`,
+  `--new-session`, `--disable-userns`, and `--assert-userns-disabled`, an allowlisted set of read-only
+  mounts (system `/usr`, `/bin`, `/lib`, `/lib64`, and selected `/etc` files; the rehearsal home; plus
+  the node executable, preload, and workspace or entry script needed to run), fresh tmpfs mounts over
+  `/tmp`, `/run`, and `/var/tmp`, read-only `/dev` and `/proc`, and writable bind mounts only for the
+  copy's `userdata/` and `tmp/` state directories. Extra read-only mount roots are refused when they
+  equal, contain, or lie inside the host's real `HOME`, `XDG_RUNTIME_DIR`, `/run`, or `/var`, and any
+  allowlisted mount that contains a Unix socket is refused before bubblewrap starts. The host root is
+  never mounted, so host Unix sockets (D-Bus, `systemd-run`, Docker, ssh-agent) are not reachable. The
+  child environment is allowlisted as well: locale and terminal basics, `PATH=/usr/bin:/bin`,
+  `HOME` and `R4CODE_HOME` set to the copy home, and `TMPDIR` set to its `tmp/`; `DBUS_SESSION_BUS_ADDRESS`,
+  `SSH_AUTH_SOCK`, cloud credentials, tokens, `T3CODE_*` settings, and every `NODE_*` variable are
+  stripped. macOS is not supported for rehearsal in this version: `serve --rehearsal` fails closed with
+  a clear error to run rehearsal on Linux; a macOS sandbox is a separate follow-up.
+
+  The child has no route to the host network namespace. Rehearsal is local-only: `serve --rehearsal`
+  refuses `--lan`, `T3CODE_LAN`, `--tailscale-serve`, `T3CODE_TAILSCALE_SERVE`, and non-loopback
+  `--host` values at startup, and the supervisor proxy listens only on loopback before forwarding to
+  the child's abstract Unix listener. The supervisor creates the HTTP/WebSocket listener and passes it
+  to the child as inherited file descriptor 3, and before spawning it closes inherited non-close-on-exec
+  descriptors so the probe and child receive only fds 0-4; the preload and startup probe fail closed if
+  any unexpected non-close-on-exec descriptor is present. The control channel is an unnamed libuv
+  stdio pipe socketpair on inherited fd 4, not a named listener, so no control socket name appears in
+  `/proc/net/unix`. Writes outside
+  `userdata/` and `tmp/` (including the rest of the copy home, repositories, and host paths) fail at the
+  OS boundary, and preload guards remain as defense in depth: child processes, worker threads, native
+  addons, WASI, FFI, inspector and VFS are denied; sqlite native classes, raw UDP/TCP handles, and
+  dangerous SQLite pragmas are refused; net.Server.listen is restricted to inherited fd 3; outbound
+  network (including loopback, DNS and Unix sockets) is denied except the inherited listener and
+  control fds; and only a single-verb hardened read-only git helper can spawn through the supervisor.
+  Before serving, a startup probe runs plain Node inside the same OS sandbox and with the same
+  read-only mounts as the child, and must fail to write outside the home, fail to connect to an
+  outside TCP listener, and fail to connect to a Unix socket the supervisor created on the host
+  outside the home, while still writing inside `userdata/`/`tmp/` and listening on a Unix socket. The
+  probe also rejects extra open inherited descriptors and verifies nested user-namespace creation is
+  disabled. If bubblewrap is unavailable, or the probe fails or times out, `serve --rehearsal` fails
+  closed with a clear error. Rehearsal requires Node 25 or newer (the repo
+  builds with Node 26) and refuses single-executable packaging, direct launches without the exact
+  permission flags, Linux OS sandbox marker, inherited listener and control fds, and preload, and
+  `NODE_*` variables; the supervisor strips every `NODE_*` variable from the child. The E2E CI job
+  installs bubblewrap when the runner lacks it and lifts Ubuntu 24.04's AppArmor restriction on
+  unprivileged user namespaces; the rehearsal E2E startup probe confirms confinement on the runner. A
+  host without bubblewrap or a working user-namespace sandbox cannot run rehearsal mode and must use
+  the neutralisation fallback below instead.
 
   ```sh
   SRC=/path/to/configured-home   # $R4CODE_HOME, --base-dir or ~/.r4code
@@ -62,11 +105,106 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   rm -rf "$REH/userdata/secrets" "$REH/userdata/server-owner.sqlite" \
     "$REH/userdata/server-runtime.json" "$REH/userdata/logs" "$REH/userdata/provider-processes"
   cp -a "$SRC/workflows" "$REH/workflows" 2>/dev/null || true
+  mkdir -p "$REH/repos"
+  cp -a /path/to/repo "$REH/repos/repo"   # copy each repository to inspect, outside userdata/ and tmp/
+  R4CODE_HOME="$REH" r4code project add "$REH/repos/repo" --base-dir "$REH"  # register the copy; do not edit the DB by hand
   ```
 
-  Then neutralise what the copy could do on startup, in its settings and database. A copy of
-  production keeps absolute paths that point at the production checkout and its repositories, so
-  removing remote credentials is not enough: the copy must not run settle scripts, worktree cleanup,
+  Copied projects from the production database still point at production working directories and fail
+  closed in rehearsal; register the copied repositories as new projects with `r4code project add` on
+  the copied home instead of editing the database. Do not add directories under `$REH/userdata` or
+  `$REH/tmp`: those are the only directories the sandboxed child can write.
+
+  `cp -a` preserves symlinks from the production home and copied repositories. Rehearsal mode resolves every path component
+  without following a symlink that leaves the copy, including dangling links, and refuses writes
+  through them. It also rejects git config origins or includes that resolve inside the copy's
+  writable `userdata/` or `tmp/` state directories, and symlinks in a copied repository's git dir
+  (such as `.git/config`, `.git/info/attributes`, `.git/hooks`, or any other file git reads) that
+  resolve into those directories or outside `$REH`. Before starting, remove or retarget any link
+  outside `$REH` and any link outside `userdata/` and `tmp/` whose target resolves inside them:
+
+  ```sh
+  outside=0
+  while IFS= read -r link; do
+    [ -n "$link" ] || continue
+    target=$(realpath -m "$link")
+    in_writable_source=0
+    case "$link" in
+      "$REH/userdata" | "$REH/userdata"/* | "$REH/tmp" | "$REH/tmp"/*) in_writable_source=1 ;;
+    esac
+    case "$target" in
+      "$REH/userdata" | "$REH/userdata"/* | "$REH/tmp" | "$REH/tmp"/*)
+        if [ "$in_writable_source" -eq 0 ]; then
+          echo "symlink into rehearsal writable state dir: $link -> $target" >&2
+          outside=1
+        fi
+        ;;
+      "$REH" | "$REH"/*) ;;
+      *)
+        echo "symlink outside rehearsal copy: $link -> $target" >&2
+        outside=1
+        ;;
+    esac
+  done < <(find "$REH" -type l)
+  [ "$outside" -eq 0 ] || exit 1
+  ```
+
+  With `--rehearsal`, do not edit the copied settings or database to neutralise it. Provider probes and
+  overrides, workflows, bots, scheduled tasks, GitHub recipes, webhook and hook routes, relay-held hooks,
+  settlement sweeps and settle scripts, checkpoint capture and rollback, storage cleanup, auto-pull,
+  periodic git fetch, analytics and telemetry identity are all suppressed even when copied rows or
+  settings enable them. Pending provider, checkpoint, settle-script, scheduled-webhook, recipe and bot
+  rows stay untouched. Hook deliveries answer `403` with `rehearsal_mode`. The only writes that proceed
+  are inside the copy's `userdata/` and `tmp/` state directories, including SQLite opens there;
+  ATTACH/DETACH, `VACUUM INTO`, extension loading, `PRAGMA temp_store_directory`/`data_store_directory`,
+  and the wrapped SQLite native class or its prototype escapes fail. The git helper only reads repositories whose cwd, git dir,
+  common dir, and worktree resolve inside the copy's home and outside those child-writable state
+  directories, so projects whose working directories are production paths fail closed instead of
+  running production repository config or touching their index. Over IPC the sandboxed server sends
+  only typed read-only operations (subcommand, structured options, revisions, paths, and an optional
+  grep pattern); the supervisor validates them against per-subcommand specs and a fixed format
+  allowlist without signature placeholders, rebuilds argv itself, separates revisions with
+  `--end-of-options` and paths with `--`, and keeps `--output` and unknown options inexpressible.
+  Before running git it checks that the repository is not writable by the sandboxed child and fails
+  closed if it cannot confirm that or resolve the layout; it rejects git dir symlinks into
+  child-writable state directories or outside the home, resolves physically component by component
+  (without lexical `..` collapsing across symlinks) every config origin, `include.path`,
+  `includeIf.*.path`, `core.attributesFile`, `core.excludesFile`, `core.hooksPath`, and every entry of
+  `objects/info/alternates`, recursively through nested alternates with physical canonicalization at
+  each level and a bounded depth, refusing anything outside the home, inside child-writable state
+  directories, dangling, or of the wrong type; pins an absolute git executable without a PATH lookup
+  per command, pins `GIT_DIR` and `GIT_WORK_TREE` to the checked paths, refuses filter enumeration or
+  index lookup errors and output limits, and runs `diff`-family commands against a temporary index
+  copy inside the home so the repository index is never rewritten. The preload guard adds a second layer before the OS boundary: it opens writable files with
+  `O_NOFOLLOW` through tracked descriptors, runs path-based mutating `fs` calls synchronously before
+  their callback or promise settles, refuses symlink creation, directory and symlink renames, hard
+  links to symlinks or directories, `cp` copies whose source tree contains a symlink, and
+  `process.kill`, `process._kill`, `process._debugProcess`, `process.execve`, `os.setPriority`, and
+  `fs.mkstemp`/`fs.mkstempSync` where present. It also hides the native `node:sqlite` classes behind a
+  `Reflect.construct` wrapper (rewriting prototype constructors so the original class is unreachable)
+  with ATTACH/DETACH and temp-store pragmas denied, replaces the dgram `Socket` constructor, restricts
+  `net.Server.listen` to inherited fd 3 (all path, TCP, and other-fd listeners are refused), rejects a
+  missing or non-Linux OS sandbox marker or wrong inherited fd env early, and hides raw listener handles
+  behind a guard. A test pins the Node 26 function inventory of `process`, `os`, `fs`, and
+  `fs.promises` so a new primitive fails the suite until it is classified. The OS sandbox is mandatory
+  because userland patching alone is not a reliable boundary: RCOD-148 recovered the native sqlite
+  class through prototypes, reached raw dgram UDP and TCP handles past preload patches, and used
+  SQLite pragmas to touch files outside the grants. A read-only mount of the host root was also
+  rejected because it left every host Unix socket connectable. Making bubblewrap mandatory on Linux
+  costs a system dependency (installed on rehearsal hosts and the E2E runner) and may refuse rehearsal
+  on hosts with user namespaces disabled or blocked by AppArmor. The startup write, network, and Unix
+  socket probe verifies that confinement is real and fails closed instead of booting unconfined.
+  macOS fails closed with a clear unsupported error in this version; no sandbox-exec profile ships and
+  the macOS sandbox is a follow-up.
+
+  The neutralisation script below remains as the documented fallback for hosts that cannot run
+  `--rehearsal`, and for the disposable copy in [restore step 6](#restore-from-a-backup) that must start
+  without it to execute a workflow definition. Use it only on a copy that is not started with
+  `--rehearsal`.
+
+  Without `--rehearsal`, neutralise what the copy could do on startup, in its settings and database. A
+  copy of production keeps absolute paths that point at the production checkout and its repositories,
+  so removing remote credentials is not enough: the copy must not run settle scripts, worktree cleanup,
   auto-settlement, checkpoint captures, auto-pull, provider turns, scheduled tasks or workflows. In
   `$REH/userdata/settings.json` this turns off workflows and every provider instance, lists `codex`
   and `claudeAgent` explicitly with `enabled: false` (unconfigured defaults would otherwise be
@@ -165,29 +303,32 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   `codex` and `claudeAgent` defaults are listed as disabled, so in this version no workflow or
   provider turn starts. This is a best-effort neutralisation of the startup paths this runbook knows
   in the copy's data and settings, not a sandbox: a future startup worker or an unlisted provider
-  default could still act on production. r4code#65 tracks the robust fix, a server-side rehearsal mode
-  that disables the effect workers at startup. Stopping the server and retrying is safe, because the
+  default could still act on production. `serve --rehearsal` above is the robust mode; this script
+  remains the documented fallback for hosts that cannot run rehearsal and for the restore step 6 copy
+  that must execute a workflow definition. Stopping the server and retrying is safe, because the
   settings and SQL above can be run again before the next start.
 
-  Start the copy with a minimal explicit environment: `env -i` with only `PATH`, the scratch `HOME`
-  and `GH_CONFIG_DIR`, and `R4CODE_HOME`, so no GitHub token, provider key (`ANTHROPIC_API_KEY`,
-  `OPENAI_API_KEY`, and the rest) or other operator variable is inherited. `env -u` alone is not
-  enough, because `gh` keeps its login in the user's home and the GitHub credential lookup falls back
-  to it. The first line stops the block if `REH` is not set in this shell, so `--base-dir` can never
-  fall back to an empty default home:
+  Start the copy with `--rehearsal` and a minimal explicit environment (`env -i` with only `PATH`, the
+  scratch `HOME` and `GH_CONFIG_DIR`, and `R4CODE_HOME`) so no secrets or operator variables are
+  inherited. The first line
+  stops the block if `REH` is not set, so `--base-dir` can never fall back to an empty default home:
 
   ```sh
   : "${REH:?set REH to the rehearsal copy directory}"
   REH_HOME=$(mktemp -d /var/tmp/r4code-rehearsal-home.XXXXXX)
   env -i PATH="$PATH" HOME="$REH_HOME" GH_CONFIG_DIR="$REH_HOME/.config/gh" \
-    R4CODE_HOME="$REH" r4code serve --base-dir "$REH" --port 4999 --no-browser
+    R4CODE_HOME="$REH" r4code serve --rehearsal --base-dir "$REH" --port 4999 --no-browser
   ```
 
+  When using the neutralisation fallback above instead, run the same command without `--rehearsal`.
+
   Check the copy with read-only client commands (`r4code board read`, `r4code thread show`, and `r4code
-  workflow list` for run history) or the web client, then stop it. While it runs, the copy's log and
-  database must show no `publishing` version left behind and no attempt to reach GitHub. Do not open
-  thread worktrees or post to the board from the copy: the projects' working directories are the
-  production paths. Never start a second server on the live home: the ownership lock refuses it.
+  workflow list` for run history), the web client, or MCP `t3_environment_read`, which reports
+  `rehearsal: true` only in this mode. While it runs, the copy's log and database must show no
+  `publishing` version left behind, no provider process spawned, no settle marker in a production
+  worktree and no attempt to reach GitHub. Do not open thread worktrees or post to the board from the
+  copy: the projects' working directories are the production paths. Never start a second server on the
+  live home: the ownership lock refuses it.
 
 - **Tell paired clients apart from old data.** A client built before the migration keeps working only while
   the protocol it speaks is the one the new server serves. See [rollback](#roll-back-to-the-last-compatible-release).
@@ -217,13 +358,20 @@ Use the home the server actually runs with (`$R4CODE_HOME`, the `--base-dir` giv
    device and session before pairing clients again.
 5. Start the server with the version that matches the backup's schema, or a newer one that migrates it.
 6. Verify that the definitions load, not only that history reads. `r4code workflow list` only lists runs;
-   to prove a definition is registered, start it on a copy of the restored home that has external
-   effects off as in [rehearsal](#upgrade-and-migration). That copy starts with `workflowsEnabled:
-   false`, which refuses `workflow start`, so set `"workflowsEnabled": true` in the copy's
-   `userdata/settings.json` for this check while providers stay disabled and no credentials or network
-   are available. Then `r4code workflow start <name> --input '<json>' --key restore-check-1 --json` must
-   create a run; cancel it (`r4code workflow cancel <run-id>`) and stop that copy's server when done. Do
-   not run a definition on the live restored deployment unless you know its first steps only ask. After
+   to prove a definition is registered, start it on a separate disposable copy of the restored home
+   that is not started with `--rehearsal` (rehearsal mode refuses workflow execution). Before starting
+   that copy, run the SQL and settings neutralisation script from
+   [Upgrade and migration](#upgrade-and-migration) against it. That script disables scheduled tasks,
+   retires GitHub recipe versions in `queued`, `running` or `publishing`, clears
+   `scheduled_task_webhook_pending`, `pending_settle_scripts` and `checkpoint.capture` effects, clears
+   every project's `auto_pull` and `scripts_json`, and disables every provider instance and project
+   provider override, `defaultAutoPull`, worktree cleanup and auto-settlement. Then set
+   `"workflowsEnabled": true` only in that copy and start it with an empty scratch `HOME` and no
+   credentials or network; if the copy preserves symlinks, apply the symlink check from
+   [Upgrade and migration](#upgrade-and-migration) to that copy too. Then
+   `r4code workflow start <name> --input '<json>' --key restore-check-1 --json` must create a run;
+   cancel it (`r4code workflow cancel <run-id>`) and stop that copy's server when done. Do not run a
+   definition on the live restored deployment unless you know its first steps only ask. After
    restoring only `userdata`, that command exits 1 with `No workflow named <name> is registered`. Then
    run `r4code doctor`, sign in from one paired client, and check that projects, board posts, open
    decisions and bot runs are the ones the backup held.
@@ -320,8 +468,8 @@ For each release that changes the server, in this order:
 1. Start trunk from a fresh home (empty board) with a project and keep its server running on a local
    port (`node apps/server/dist/bin.mjs serve --base-dir <trunk-home> --port <trunk-port> --no-browser`).
 2. Take a backup of the deployment home's `userdata`, `workflows/` (or the `T3CODE_WORKFLOWS` directory)
-   and `worktrees/` when there is unpublished work, and rehearse the upgrade on a copy with external
-   effects off as described under [Upgrade and migration](#upgrade-and-migration).
+   and `worktrees/` when there is unpublished work, and rehearse the upgrade on a copy with
+   `serve --rehearsal` as described under [Upgrade and migration](#upgrade-and-migration).
 3. Start the release the same way from its own fresh home on another local port and compare both live
    servers:
    `node scripts/release-load.ts --origin <release-origin> --home <release-home> --project <release-id> --baseline-origin <trunk-origin> --baseline-home <trunk-home> --baseline-project <trunk-id> --report load-compare.json`.

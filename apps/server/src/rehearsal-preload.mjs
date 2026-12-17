@@ -903,24 +903,26 @@ const denyNetwork = (what) => {
 };
 
 const nodeNet = require("node:net");
-const originalNetSocketConnect = nodeNet.Socket.prototype.connect;
 const listenRaw = process.env.R4CODE_REHEARSAL_LISTEN ?? "";
 const listenSeparator = listenRaw.lastIndexOf(":");
 const ownHost = listenSeparator >= 0 ? listenRaw.slice(0, listenSeparator) : "";
-const ownPort = listenSeparator >= 0 ? Number(listenRaw.slice(listenSeparator + 1)) : Number.NaN;
-const httpSocketRaw = process.env.R4CODE_REHEARSAL_HTTP_SOCKET ?? "";
-const expectedHttpSocket = preloadPath.join(home, "tmp", "rehearsal-http.sock");
-if (httpSocketRaw.length > 0 && preloadPath.resolve(httpSocketRaw) !== expectedHttpSocket) {
-  throw policyError("rehearsal HTTP socket path", httpSocketRaw);
+const httpFdRaw = process.env.R4CODE_REHEARSAL_HTTP_FD;
+const controlFdRaw = process.env.R4CODE_REHEARSAL_CONTROL_FD;
+const osSandboxRaw = process.env.R4CODE_REHEARSAL_OS_SANDBOX;
+const hasSandboxTransport =
+  httpFdRaw !== undefined || controlFdRaw !== undefined || osSandboxRaw !== undefined;
+if (hasSandboxTransport) {
+  if (osSandboxRaw !== "linux-bwrap") {
+    throw policyError("rehearsal OS sandbox marker", osSandboxRaw);
+  }
+  if (httpFdRaw !== "3") {
+    throw policyError("rehearsal HTTP listener fd", httpFdRaw);
+  }
+  if (controlFdRaw !== undefined && controlFdRaw !== "4") {
+    throw policyError("rehearsal control channel fd", controlFdRaw);
+  }
 }
-const ownHttpSocket = httpSocketRaw.length > 0 ? expectedHttpSocket : undefined;
-if (
-  ownHttpSocket !== undefined &&
-  process.env.R4CODE_REHEARSAL_OS_SANDBOX !== "linux-bwrap" &&
-  process.env.R4CODE_REHEARSAL_OS_SANDBOX !== "darwin-sandbox-exec"
-) {
-  throw policyError("rehearsal OS sandbox marker", process.env.R4CODE_REHEARSAL_OS_SANDBOX);
-}
+const ownHttpFd = hasSandboxTransport ? 3 : undefined;
 
 const parseListenArgs = (args) => {
   if (args.length === 0) return {};
@@ -933,6 +935,7 @@ const parseListenArgs = (args) => {
           : undefined,
       host: typeof first.host === "string" ? first.host : undefined,
       path: typeof first.path === "string" ? first.path : undefined,
+      fd: typeof first.fd === "number" ? first.fd : undefined,
     };
   }
   if (typeof first === "number" || (typeof first === "string" && /^\d+$/.test(first))) {
@@ -940,14 +943,12 @@ const parseListenArgs = (args) => {
       port: Number(first),
       host: typeof args[1] === "string" ? args[1] : undefined,
       path: undefined,
+      fd: undefined,
     };
   }
-  if (typeof first === "string") return { path: first };
-  return {};
+  if (typeof first === "string") return { path: first, fd: undefined };
+  return { fd: undefined };
 };
-
-const isWildcardHost = (host) => host === "0.0.0.0" || host === "::" || host === "";
-const normalizedHost = (host) => (host === "localhost" ? "127.0.0.1" : host);
 
 const guardedHandles = new WeakSet();
 const guardServerHandle = (handle) => {
@@ -991,22 +992,21 @@ const guardServerRawHandle = (server) => {
 const originalListen = nodeNet.Server.prototype.listen;
 nodeNet.Server.prototype.listen = function (...args) {
   const parsed = parseListenArgs(args);
-  if (ownHttpSocket !== undefined) {
-    if (parsed.path === undefined || preloadPath.resolve(parsed.path) !== ownHttpSocket) {
-      throw boundaryError(
-        "net.Server.listen",
-        parsed.path ?? `${parsed.host ?? ""}:${parsed.port ?? ""}`,
-      );
+  const target =
+    parsed.fd !== undefined
+      ? `fd:${parsed.fd}`
+      : (parsed.path ?? `${parsed.host ?? ""}:${parsed.port ?? ""}`);
+  if (ownHttpFd !== undefined) {
+    if (
+      parsed.fd !== ownHttpFd ||
+      parsed.path !== undefined ||
+      parsed.port !== undefined ||
+      parsed.host !== undefined
+    ) {
+      throw boundaryError("net.Server.listen", target);
     }
   } else {
-    if (parsed.path !== undefined) throw boundaryError("net.Server.listen", parsed.path);
-    const portMatches = Number.isFinite(ownPort) && parsed.port === ownPort;
-    const host = parsed.host === undefined ? undefined : normalizedHost(parsed.host);
-    const expectedHost = normalizedHost(ownHost);
-    const hostMatches = host !== undefined ? host === expectedHost : isWildcardHost(expectedHost);
-    if (!portMatches || !hostMatches) {
-      throw boundaryError("net.Server.listen", `${parsed.host ?? ""}:${parsed.port ?? ""}`);
-    }
+    throw boundaryError("net.Server.listen", target);
   }
   const result = originalListen.apply(this, args);
   guardServerRawHandle(this);
@@ -1206,13 +1206,8 @@ try {
   // Undici is optional in packaged builds; the transport and global guards still apply.
 }
 
-const controlSocketRaw = process.env.R4CODE_REHEARSAL_CONTROL_SOCKET ?? "";
-if (controlSocketRaw.length > 0 && typeof process.send !== "function") {
-  const expectedControlSocket = preloadPath.join(home, "tmp", "rehearsal-control.sock");
-  if (preloadPath.resolve(controlSocketRaw) !== expectedControlSocket) {
-    throw policyError("rehearsal control socket path", controlSocketRaw);
-  }
-  const controlSocket = new nodeNet.Socket();
+if (controlFdRaw !== undefined && typeof process.send !== "function") {
+  const controlSocket = new nodeNet.Socket({ fd: 4, readable: true, writable: true });
   let controlOpen = true;
   let controlBuffer = "";
   const closeControl = () => {
@@ -1243,15 +1238,7 @@ if (controlSocketRaw.length > 0 && typeof process.send !== "function") {
   });
   controlSocket.on("error", closeControl);
   controlSocket.on("close", closeControl);
-  controlSocket.once("connect", () => controlSocket.unref());
-  try {
-    originalNetSocketConnect.call(controlSocket, expectedControlSocket);
-  } catch (error) {
-    throw new Error(
-      `Rehearsal mode could not connect to the supervisor control socket: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
-    );
-  }
+  controlSocket.unref();
   process.send = function RehearsalSupervisorSend(message, ...args) {
     const callback = args.find((value) => typeof value === "function");
     if (!controlOpen) {

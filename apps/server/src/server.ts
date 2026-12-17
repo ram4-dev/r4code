@@ -41,6 +41,7 @@ import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
 import * as KeepAwake from "./background/KeepAwake.ts";
 import * as ServerConfig from "./config.ts";
 import * as RehearsalPolicy from "./rehearsal/RehearsalPolicy.ts";
+import { REHEARSAL_HTTP_FD } from "./rehearsal/RehearsalSandbox.ts";
 import * as RehearsalBoundaries from "./rehearsal/RehearsalBoundaries.ts";
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
 import * as ServerHttp from "./http.ts";
@@ -464,10 +465,16 @@ const layerHttpServer = Layer.unwrap(
     });
     yield* ManagedLimits.closeTailscaleServeTo(policy, { host: bindHost, port: config.port });
     const runSync = Effect.runSyncWith(yield* Effect.context<never>());
-    const rehearsalHttpSocket = config.rehearsal
-      ? // @effect-diagnostics-next-line processEnvInEffect:off -- The supervisor passes the rehearsal listener socket before config resolution.
-        process.env.R4CODE_REHEARSAL_HTTP_SOCKET
+    const rehearsalHttpFd = config.rehearsal
+      ? // @effect-diagnostics-next-line processEnvInEffect:off -- The supervisor passes the rehearsal listener fd before config resolution.
+        Number(process.env.R4CODE_REHEARSAL_HTTP_FD)
       : undefined;
+    const useRehearsalHttpFd = rehearsalHttpFd === REHEARSAL_HTTP_FD;
+    if (config.rehearsal && !useRehearsalHttpFd) {
+      return yield* Effect.die(
+        new Error(`Rehearsal mode requires the inherited HTTP listener fd ${REHEARSAL_HTTP_FD}.`),
+      );
+    }
     const createServer = () => {
       const server = rejectRequestsUntilServing(
         keepIdleConnections(guardHttpResponseWriteErrors(NodeHttp.createServer())),
@@ -475,6 +482,26 @@ const layerHttpServer = Layer.unwrap(
       );
       if (config.privateNetworkOnly) {
         runSync(closeNonPrivateNetworkConnections(server));
+      }
+      if (useRehearsalHttpFd) {
+        const originalAddress = server.address.bind(server) as () =>
+          | {
+              readonly address: string;
+              readonly family: string;
+              readonly port: number;
+              readonly flowlabel?: number;
+            }
+          | string
+          | null;
+        server.address = (() => {
+          const address = originalAddress();
+          if (address !== null) return address;
+          return {
+            address: bindHost,
+            family: bindHost.includes(":") ? "IPv6" : "IPv4",
+            port: config.port,
+          };
+        }) as typeof server.address;
       }
       return server;
     };
@@ -484,19 +511,18 @@ const layerHttpServer = Layer.unwrap(
     // to compress, so no size threshold is set (ws only honors
     // `threshold` when context takeover is disabled).
     const websocket = { perMessageDeflate: true } as const;
-    const serverLayer =
-      rehearsalHttpSocket !== undefined && rehearsalHttpSocket.length > 0
-        ? NodeHttpServer.layer(createServer, {
-            path: rehearsalHttpSocket,
-            gracefulShutdownTimeout,
-            websocket,
-          })
-        : NodeHttpServer.layer(createServer, {
-            host: bindHost,
-            port: config.port,
-            gracefulShutdownTimeout,
-            websocket,
-          });
+    const serverLayer = useRehearsalHttpFd
+      ? NodeHttpServer.layer(createServer, {
+          ...({ fd: rehearsalHttpFd } as {}),
+          gracefulShutdownTimeout,
+          websocket,
+        })
+      : NodeHttpServer.layer(createServer, {
+          host: bindHost,
+          port: config.port,
+          gracefulShutdownTimeout,
+          websocket,
+        });
     return serverLayer.pipe(Layer.merge(layerSpawner), Layer.merge(layerFileSystem));
   }),
 ).pipe(

@@ -51,27 +51,41 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
 - **Rehearse on a copy with `serve --rehearsal`.** Run the new build against a copy of the production
   home in an isolated directory, on a different port, with `--rehearsal`. The server then applies an
   immutable startup policy and re-executes itself as a supervised child under an OS-level sandbox plus
-  the Node permission model: on Linux it requires `bwrap` (bubblewrap) and runs the child with
-  `--unshare-all`, `--die-with-parent`, `--cap-drop ALL`, the system mounted read-only, and writable
-  bind mounts only for the copy's `userdata/` and `tmp/` state directories; on macOS it requires
-  `/usr/bin/sandbox-exec` with an equivalent write and network profile. The child has no route to the
-  host network namespace: its HTTP/WebSocket server listens only on a Unix socket in `tmp/`, and the
-  supervisor proxies the configured host and port to it from outside the sandbox. Writes outside
+  the Node permission model. Rehearsal runs on Linux only: `bwrap` (bubblewrap) is required and the
+  child is launched with `--unshare-all`, `--die-with-parent`, `--cap-drop ALL`, `--new-session`, an
+  allowlisted set of read-only mounts (system `/usr`, `/bin`, `/lib`, `/lib64`, and selected `/etc`
+  files; the rehearsal home; plus the node executable, preload, and workspace or entry script needed to
+  run), fresh tmpfs mounts over `/tmp`, `/run`, and `/var/tmp`, read-only `/dev` and `/proc`, and
+  writable bind mounts only for the copy's `userdata/` and `tmp/` state directories. The host root is
+  never mounted, so host Unix sockets (D-Bus, `systemd-run`, Docker, ssh-agent) are not reachable. The
+  child environment is allowlisted as well: locale and terminal basics, `PATH=/usr/bin:/bin`,
+  `HOME` and `R4CODE_HOME` set to the copy home, and `TMPDIR` set to its `tmp/`; `DBUS_SESSION_BUS_ADDRESS`,
+  `SSH_AUTH_SOCK`, cloud credentials, tokens, `T3CODE_*` settings, and every `NODE_*` variable are
+  stripped. macOS is not supported for rehearsal in this version: `serve --rehearsal` fails closed with
+  a clear error to run rehearsal on Linux; a macOS sandbox is a separate follow-up.
+
+  The child has no route to the host network namespace. The supervisor creates the HTTP/WebSocket
+  listener and a connected control channel and passes them to the child as inherited file descriptors 3
+  and 4, then proxies the configured host and port from outside the sandbox to its abstract Unix
+  listener; the supervisor never resolves a socket path inside child-writable state. Writes outside
   `userdata/` and `tmp/` (including the rest of the copy home, repositories, and host paths) fail at the
   OS boundary, and preload guards remain as defense in depth: child processes, worker threads, native
   addons, WASI, FFI, inspector and VFS are denied; sqlite native classes, raw UDP/TCP handles, and
-  dangerous SQLite pragmas are refused; outbound network (including loopback, DNS and Unix sockets) is
-  denied except the supervisor-proxied listener and internal control socket; and only a single-verb
-  hardened read-only git helper can spawn through the supervisor. Before serving, a startup probe runs
-  plain Node inside the same OS sandbox and must fail to write outside the home and fail to connect to
-  an outside TCP listener while still writing inside `userdata/`/`tmp/` and listening on the rehearsal
-  Unix socket. If bubblewrap or `sandbox-exec` is unavailable, or the probe fails or times out,
+  dangerous SQLite pragmas are refused; net.Server.listen is restricted to inherited fd 3; outbound
+  network (including loopback, DNS and Unix sockets) is denied except the inherited listener and
+  control fds; and only a single-verb hardened read-only git helper can spawn through the supervisor.
+  Before serving, a startup probe runs plain Node inside the same OS sandbox and must fail to write
+  outside the home, fail to connect to an outside TCP listener, and fail to connect to a Unix socket
+  the supervisor created on the host outside the home, while still writing inside `userdata/`/`tmp/`
+  and listening on a Unix socket. If bubblewrap is unavailable, or the probe fails or times out,
   `serve --rehearsal` fails closed with a clear error. Rehearsal requires Node 25 or newer (the repo
   builds with Node 26) and refuses single-executable packaging, direct launches without the exact
-  permission flags, OS sandbox marker, socket paths and preload, and `NODE_*` variables; the supervisor
-  strips every `NODE_*` variable from the child. The E2E runner needs bubblewrap available; a host
-  without bubblewrap or a working user-namespace sandbox cannot run rehearsal mode and must use the
-  neutralisation fallback below instead.
+  permission flags, Linux OS sandbox marker, inherited listener and control fds, and preload, and
+  `NODE_*` variables; the supervisor strips every `NODE_*` variable from the child. The E2E CI job
+  installs bubblewrap when the runner lacks it and lifts Ubuntu 24.04's AppArmor restriction on
+  unprivileged user namespaces; the rehearsal E2E startup probe confirms confinement on the runner. A
+  host without bubblewrap or a working user-namespace sandbox cannot run rehearsal mode and must use
+  the neutralisation fallback below instead.
 
   ```sh
   SRC=/path/to/configured-home   # $R4CODE_HOME, --base-dir or ~/.r4code
@@ -159,17 +173,19 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   `fs.mkstemp`/`fs.mkstempSync` where present. It also hides the native `node:sqlite` classes behind a
   `Reflect.construct` wrapper (rewriting prototype constructors so the original class is unreachable)
   with ATTACH/DETACH and temp-store pragmas denied, replaces the dgram `Socket` constructor, restricts
-  `net.Server.listen` to the supervised Unix socket, and hides raw listener handles behind a guard. A
-  test pins the Node 26 function inventory of `process`, `os`, `fs`, and `fs.promises` so a new
-  primitive fails the suite until it is classified. The OS sandbox is mandatory because userland
-  patching alone is not a reliable boundary: RCOD-148 recovered the native sqlite class through
-  prototypes, reached raw dgram UDP and TCP handles past preload patches, and used SQLite pragmas to
-  touch files outside the grants. Making bubblewrap and `sandbox-exec` mandatory costs a system
-  dependency (bubblewrap must be installed on rehearsal hosts and the E2E runner) and may refuse rehearsal on hosts
-  with user namespaces disabled or without a working macOS sandbox profile; the startup write/network
-  probe verifies that confinement is real and fails closed instead of booting unconfined. The macOS
-  profile must likewise be validated by the startup probe on that host; it is not exercised by the
-  Linux CI suite.
+  `net.Server.listen` to inherited fd 3 (all path, TCP, and other-fd listeners are refused), rejects a
+  missing or non-Linux OS sandbox marker or wrong inherited fd env early, and hides raw listener handles
+  behind a guard. A test pins the Node 26 function inventory of `process`, `os`, `fs`, and
+  `fs.promises` so a new primitive fails the suite until it is classified. The OS sandbox is mandatory
+  because userland patching alone is not a reliable boundary: RCOD-148 recovered the native sqlite
+  class through prototypes, reached raw dgram UDP and TCP handles past preload patches, and used
+  SQLite pragmas to touch files outside the grants. A read-only mount of the host root was also
+  rejected because it left every host Unix socket connectable. Making bubblewrap mandatory on Linux
+  costs a system dependency (installed on rehearsal hosts and the E2E runner) and may refuse rehearsal
+  on hosts with user namespaces disabled or blocked by AppArmor. The startup write, network, and Unix
+  socket probe verifies that confinement is real and fails closed instead of booting unconfined.
+  macOS fails closed with a clear unsupported error in this version; no sandbox-exec profile ships and
+  the macOS sandbox is a follow-up.
 
   The neutralisation script below remains as the documented fallback for hosts that cannot run
   `--rehearsal`, and for the disposable copy in [restore step 6](#restore-from-a-backup) that must start

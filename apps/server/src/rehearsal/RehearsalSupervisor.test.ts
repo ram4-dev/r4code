@@ -1359,6 +1359,19 @@ it("fails closed when the OS sandbox probe detects an outside write or TCP conne
     expect(command.args).toContain("--unshare-all");
     expect(command.args).toContain("--ro-bind");
     expect(command.args).toContain("--bind");
+    expect(command.args).toContain("--new-session");
+    const hasArgPair = (flag: string, value: string): boolean =>
+      command.args.some((arg, index) => arg === flag && command.args[index + 1] === value);
+    expect(hasArgPair("--cap-drop", "ALL")).toBe(true);
+    expect(hasArgPair("--remount-ro", "/proc")).toBe(true);
+    expect(hasArgPair("--tmpfs", "/tmp")).toBe(true);
+    expect(hasArgPair("--tmpfs", "/run")).toBe(true);
+    expect(
+      command.args.some(
+        (arg, index) =>
+          arg === "--ro-bind" && command.args[index + 1] === "/" && command.args[index + 2] === "/",
+      ),
+    ).toBe(false);
     await expect(
       verifyRehearsalOsSandbox({
         sandbox: writeEscape.sandbox,
@@ -1400,6 +1413,132 @@ it("fails closed when the OS sandbox probe detects an outside write or TCP conne
         env: { PATH: networkEscapeBin },
       }),
     ).rejects.toThrow(/OS sandbox probe failed.*TCP|outbound/i);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("refuses rehearsal on macOS and non-Linux platforms", () => {
+  const darwin = resolveRehearsalOsSandbox("darwin", { PATH: "/usr/bin:/bin" });
+  expect("error" in darwin).toBe(true);
+  if ("error" in darwin) {
+    expect(darwin.error).toMatch(/not supported on macOS.*Linux/i);
+  }
+  const win32 = resolveRehearsalOsSandbox("win32", {});
+  expect("error" in win32).toBe(true);
+  if ("error" in win32) {
+    expect(win32.error).toMatch(/not supported/i);
+  }
+});
+
+it("fails closed when the OS sandbox probe connects to a supervisor Unix socket", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-unix-"));
+  const home = NodePath.join(root, "home");
+  const userdata = NodePath.join(home, "userdata");
+  const tmp = NodePath.join(home, "tmp");
+  const bin = NodePath.join(root, "bin");
+  NodeFS.mkdirSync(userdata, { recursive: true });
+  NodeFS.mkdirSync(tmp, { recursive: true });
+  NodeFS.mkdirSync(bin, { recursive: true });
+  const fakeBwrap = NodePath.join(bin, "bwrap");
+  const preload = NodePath.join(root, "fake-write-and-tcp-guard.cjs");
+  NodeFS.writeFileSync(
+    preload,
+    [
+      'const fs = require("node:fs");',
+      'const net = require("node:net");',
+      "const originalWrite = fs.writeFileSync;",
+      "fs.writeFileSync = function (target, ...rest) {",
+      '  if (String(target).includes("r4code-rehearsal-os-probe-outside")) {',
+      '    const error = new Error("read-only");',
+      '    error.code = "EROFS";',
+      "    throw error;",
+      "  }",
+      "  return originalWrite.call(this, target, ...rest);",
+      "};",
+      "const originalConnect = net.connect;",
+      "net.connect = function (...args) {",
+      "  const first = args[0];",
+      '  const isUnix = typeof first === "string" || (first && typeof first === "object" && typeof first.path === "string");',
+      "  if (!isUnix) {",
+      "    const socket = new net.Socket();",
+      '    const error = new Error("network blocked");',
+      '    error.code = "ENETUNREACH";',
+      '    process.nextTick(() => socket.emit("error", error));',
+      "    return socket;",
+      "  }",
+      "  return originalConnect.apply(this, args);",
+      "};",
+      "",
+    ].join("\n"),
+  );
+  NodeFS.writeFileSync(
+    fakeBwrap,
+    [
+      "#!/bin/sh",
+      'while [ "$#" -gt 0 ]; do',
+      '  if [ "$1" = "--" ]; then shift; break; fi',
+      "  shift",
+      "done",
+      `export NODE_OPTIONS="--require ${preload}"`,
+      'exec "$@"',
+      "",
+    ].join("\n"),
+  );
+  NodeFS.chmodSync(fakeBwrap, 0o755);
+  try {
+    const resolved = resolveRehearsalOsSandbox("linux", { PATH: bin });
+    expect("sandbox" in resolved).toBe(true);
+    if (!("sandbox" in resolved)) return;
+    await expect(
+      verifyRehearsalOsSandbox({
+        sandbox: resolved.sandbox,
+        nodeExecutable: process.execPath,
+        homeDir: NodeFS.realpathSync(home),
+        env: { PATH: bin },
+      }),
+    ).rejects.toThrow(/OS sandbox probe failed.*(?:Unix|outside)|Unix socket connectivity/i);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("refuses to spawn the child when the runtime OS sandbox probe fails", async () => {
+  const root = NodeFS.mkdtempSync(
+    NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-runtime-probe-"),
+  );
+  const bin = NodePath.join(root, "bin");
+  NodeFS.mkdirSync(bin, { recursive: true });
+  const fakeGit = NodePath.join(bin, "git");
+  NodeFS.writeFileSync(fakeGit, "#!/bin/sh\nexit 0\n");
+  NodeFS.chmodSync(fakeGit, 0o755);
+  const fakeBwrap = NodePath.join(bin, "bwrap");
+  NodeFS.writeFileSync(
+    fakeBwrap,
+    [
+      "#!/bin/sh",
+      'while [ "$#" -gt 0 ]; do',
+      '  if [ "$1" = "--" ]; then shift; break; fi',
+      "  shift",
+      "done",
+      'exec "$@"',
+      "",
+    ].join("\n"),
+  );
+  NodeFS.chmodSync(fakeBwrap, 0o755);
+  const childScript = NodePath.join(root, "child.mjs");
+  NodeFS.writeFileSync(childScript, "process.exit(0);\n");
+  try {
+    await expect(
+      runRehearsalSupervisorProcess({
+        homeDir: NodePath.join(root, "home"),
+        host: "127.0.0.1",
+        port: 1,
+        cwd: root,
+        argv: [childScript],
+        env: { PATH: bin },
+      }),
+    ).rejects.toThrow(/OS sandbox probe failed.*write|write outside/i);
   } finally {
     NodeFS.rmSync(root, { recursive: true, force: true });
   }

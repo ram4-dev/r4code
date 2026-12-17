@@ -50,19 +50,28 @@ export const rehearsalSandboxNodeArgs = (
 ];
 
 export const REHEARSAL_OS_SANDBOX_LINUX = "linux-bwrap" as const;
-export const REHEARSAL_OS_SANDBOX_DARWIN = "darwin-sandbox-exec" as const;
-export type RehearsalOsSandboxKind =
-  | typeof REHEARSAL_OS_SANDBOX_LINUX
-  | typeof REHEARSAL_OS_SANDBOX_DARWIN;
+export type RehearsalOsSandboxKind = typeof REHEARSAL_OS_SANDBOX_LINUX;
 
-const REHEARSAL_HTTP_SOCKET_FILENAME = "rehearsal-http.sock";
-const REHEARSAL_CONTROL_SOCKET_FILENAME = "rehearsal-control.sock";
-
-export const rehearsalHttpSocketPath = (homeDir: string): string =>
-  NodePath.join(NodePath.resolve(homeDir), "tmp", REHEARSAL_HTTP_SOCKET_FILENAME);
-
-export const rehearsalControlSocketPath = (homeDir: string): string =>
-  NodePath.join(NodePath.resolve(homeDir), "tmp", REHEARSAL_CONTROL_SOCKET_FILENAME);
+export const REHEARSAL_HTTP_FD = 3;
+const REHEARSAL_CONTROL_FD = 4;
+const REHEARSAL_CHILD_PATH = "/usr/bin:/bin";
+const REHEARSAL_CHILD_ENV_ALLOWLIST = new Set([
+  "CI",
+  "COLORTERM",
+  "FORCE_COLOR",
+  "LANG",
+  "LANGUAGE",
+  "LC_ALL",
+  "LC_CTYPE",
+  "LC_MESSAGES",
+  "LC_NUMERIC",
+  "LC_TIME",
+  "LOGNAME",
+  "NO_COLOR",
+  "TERM",
+  "TZ",
+  "USER",
+]);
 
 export interface RehearsalChildEnvInput {
   readonly env: NodeJS.ProcessEnv;
@@ -76,18 +85,21 @@ export const rehearsalChildEnv = (input: RehearsalChildEnvInput): NodeJS.Process
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(input.env)) {
     if (value === undefined) continue;
-    if (key.startsWith("NODE_")) continue;
-    env[key] = value;
+    if (REHEARSAL_CHILD_ENV_ALLOWLIST.has(key)) env[key] = value;
   }
+  const tmpDir = NodePath.join(input.homeDir, "tmp");
+  env.R4CODE_HOME = input.homeDir;
+  env.HOME = input.homeDir;
+  env.PATH = REHEARSAL_CHILD_PATH;
   env.R4CODE_REHEARSAL_SANDBOX_CHILD = "1";
   env.R4CODE_REHEARSAL_HOME = input.homeDir;
   env.R4CODE_REHEARSAL_LISTEN = `${input.host}:${input.port}`;
-  env.R4CODE_REHEARSAL_HTTP_SOCKET = rehearsalHttpSocketPath(input.homeDir);
-  env.R4CODE_REHEARSAL_CONTROL_SOCKET = rehearsalControlSocketPath(input.homeDir);
-  if (input.osSandbox !== undefined) {
-    env.R4CODE_REHEARSAL_OS_SANDBOX = input.osSandbox;
-  }
-  env.TMPDIR = NodePath.join(input.homeDir, "tmp");
+  env.R4CODE_REHEARSAL_HTTP_FD = String(REHEARSAL_HTTP_FD);
+  env.R4CODE_REHEARSAL_CONTROL_FD = String(REHEARSAL_CONTROL_FD);
+  env.R4CODE_REHEARSAL_OS_SANDBOX = input.osSandbox ?? REHEARSAL_OS_SANDBOX_LINUX;
+  env.TMPDIR = tmpDir;
+  env.TEMP = tmpDir;
+  env.TMP = tmpDir;
   return env;
 };
 
@@ -158,23 +170,6 @@ export const rehearsalSelfCheckError = (
     return "Rehearsal mode requires R4CODE_REHEARSAL_HOME from the supervisor.";
   }
 
-  const httpSocket = env.R4CODE_REHEARSAL_HTTP_SOCKET;
-  const controlSocket = env.R4CODE_REHEARSAL_CONTROL_SOCKET;
-  const osSandbox = env.R4CODE_REHEARSAL_OS_SANDBOX;
-  if (httpSocket !== undefined || controlSocket !== undefined || osSandbox !== undefined) {
-    if (httpSocket !== rehearsalHttpSocketPath(homeDir)) {
-      return "Rehearsal mode requires the supervisor's HTTP socket path inside the rehearsal tmp directory.";
-    }
-    if (controlSocket !== rehearsalControlSocketPath(homeDir)) {
-      return "Rehearsal mode requires the supervisor's control socket path inside the rehearsal tmp directory.";
-    }
-    const expectedSandbox =
-      platform === "darwin" ? REHEARSAL_OS_SANDBOX_DARWIN : REHEARSAL_OS_SANDBOX_LINUX;
-    if (osSandbox !== expectedSandbox) {
-      return `Rehearsal mode requires the ${expectedSandbox} OS sandbox marker from the supervisor.`;
-    }
-  }
-
   const permission = input.permission ?? process.permission;
   if (permission === undefined) {
     return "Rehearsal mode requires the Node permission model before any layer starts.";
@@ -215,6 +210,16 @@ export const rehearsalSelfCheckError = (
     execArgv.some((arg, index) => arg !== expectedExecArgv[index])
   ) {
     return "Rehearsal mode requires process.execArgv to match the supervisor sandbox flags exactly.";
+  }
+
+  if (env.R4CODE_REHEARSAL_OS_SANDBOX !== REHEARSAL_OS_SANDBOX_LINUX) {
+    return "Rehearsal mode requires the linux-bwrap OS sandbox marker from the supervisor.";
+  }
+  if (env.R4CODE_REHEARSAL_HTTP_FD !== String(REHEARSAL_HTTP_FD)) {
+    return `Rehearsal mode requires the supervisor's HTTP listener fd ${REHEARSAL_HTTP_FD}.`;
+  }
+  if (env.R4CODE_REHEARSAL_CONTROL_FD !== String(REHEARSAL_CONTROL_FD)) {
+    return `Rehearsal mode requires the supervisor's control channel fd ${REHEARSAL_CONTROL_FD}.`;
   }
 
   const sentinel = input.hasSentinel ?? hasPreloadSentinel();

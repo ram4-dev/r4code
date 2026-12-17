@@ -232,12 +232,27 @@ test("serve --rehearsal suppresses external effects, confines writes, and report
   const userdataDir = NodePath.join(home, "userdata");
   const port = await allocatePort();
   const origin = `http://127.0.0.1:${port}`;
+  const hostSocketDir = NodeFS.mkdtempSync(NodePath.join("/tmp", "r4code-rehearsal-host-"));
+  const hostSocketPath = NodePath.join(hostSocketDir, "docker.sock");
+  const oldHttpSocketPath = NodePath.join(home, "tmp", "rehearsal-http.sock");
+  let hostSocketConnections = 0;
+  let hostSocketServer: NodeNet.Server | undefined;
 
   let child: NodeChildProcess.ChildProcess | undefined;
   let rawLog = "";
   const log = () => redact(rawLog.slice(-4000));
   try {
+    hostSocketServer = NodeNet.createServer((socket) => {
+      hostSocketConnections += 1;
+      socket.destroy();
+    });
+    await new Promise<void>((resolve, reject) => {
+      hostSocketServer!.once("error", reject);
+      hostSocketServer!.listen(hostSocketPath, () => resolve());
+    });
     NodeFS.mkdirSync(binDir, { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(home, "tmp"), { recursive: true });
+    NodeFS.symlinkSync(hostSocketPath, oldHttpSocketPath);
     NodeFS.mkdirSync(workflowsDir, { recursive: true });
     NodeFS.mkdirSync(userdataDir, { recursive: true });
     NodeFS.mkdirSync(userHome, { recursive: true });
@@ -426,6 +441,8 @@ workflow(
       productionRefs,
     );
     expect(readRehearsalFixture(home)).toEqual(seeded);
+    expect(hostSocketConnections).toBe(0);
+    expect(NodeFS.lstatSync(oldHttpSocketPath).isSymbolicLink()).toBe(true);
   } finally {
     if (child !== undefined) {
       child.kill("SIGTERM");
@@ -435,6 +452,10 @@ workflow(
         await waitForExit(child, 2_000);
       }
     }
+    await new Promise<void>((resolve) =>
+      hostSocketServer === undefined ? resolve() : hostSocketServer.close(() => resolve()),
+    );
+    NodeFS.rmSync(hostSocketDir, { recursive: true, force: true });
     NodeFS.rmSync(root, { recursive: true, force: true });
   }
 });
@@ -813,6 +834,17 @@ test("rehearsal OS sandbox closes RCOD-148 child escapes", async () => {
   NodeFS.mkdirSync(NodePath.join(home, "tmp"), { recursive: true });
   NodeFS.mkdirSync(outside, { recursive: true });
   const canonicalHome = NodeFS.realpathSync(home);
+  const hostUnixDir = NodeFS.mkdtempSync(NodePath.join("/tmp", "r4code-rehearsal-e2e-host-"));
+  const hostUnixSocket = NodePath.join(hostUnixDir, "host.sock");
+  let hostUnixConnections = 0;
+  const hostUnixServer = NodeNet.createServer((socket) => {
+    hostUnixConnections += 1;
+    socket.destroy();
+  });
+  await new Promise<void>((resolve, reject) => {
+    hostUnixServer.once("error", reject);
+    hostUnixServer.listen(hostUnixSocket, () => resolve());
+  });
   const probe = NodePath.join(root, "probe.mjs");
   const driver = NodePath.join(root, "driver.mjs");
   const outputMarker = "__REHEARSAL_RCOD148_PROBE__";
@@ -823,7 +855,8 @@ import * as NodeDgram from "node:dgram";
 import * as NodeNet from "node:net";
 import * as NodeHttp from "node:http";
 const home = process.env.R4CODE_REHEARSAL_HOME;
-const outside = process.env.PROBE_OUTSIDE;
+const outside = process.argv[2];
+const hostUnixSocket = process.argv[3];
 const results = {};
 const record = async (name, fn) => {
   try {
@@ -913,7 +946,7 @@ await record("dgram.rawSocket", () => {
 await record("tcp.rawHandle", () => new Promise((resolve, reject) => {
   const server = NodeHttp.createServer();
   server.once("error", reject);
-  server.listen(process.env.R4CODE_REHEARSAL_HTTP_SOCKET, () => {
+  server.listen({ fd: Number(process.env.R4CODE_REHEARSAL_HTTP_FD) }, () => {
     try {
       const RawTCP = server._handle.constructor;
       const raw = new RawTCP(1);
@@ -926,6 +959,23 @@ await record("tcp.rawHandle", () => new Promise((resolve, reject) => {
     } finally {
       server.close();
     }
+  });
+}));
+await record("hostUnix.connect", () => new Promise((resolve, reject) => {
+  const socket = NodeNet.connect(hostUnixSocket);
+  const timer = setTimeout(() => {
+    socket.destroy();
+    reject(new Error("host Unix socket connect timed out"));
+  }, 1500);
+  socket.once("connect", () => {
+    clearTimeout(timer);
+    socket.destroy();
+    resolve();
+  });
+  socket.once("error", (error) => {
+    clearTimeout(timer);
+    socket.destroy();
+    reject(error);
   });
 }));
 await record("listener.tcpDenied", () => new Promise((resolve, reject) => {
@@ -953,7 +1003,7 @@ process.stdout.write(${JSON.stringify(outputMarker)} + JSON.stringify({ results,
       '    host: "127.0.0.1",',
       `    port: ${await allocatePort()},`,
       `    cwd: ${JSON.stringify(root)},`,
-      `    argv: [${JSON.stringify(probe)}],`,
+      `    argv: [${JSON.stringify(probe)}, ${JSON.stringify(outside)}, ${JSON.stringify(hostUnixSocket)}],`,
       "    env: process.env,",
       "  });",
       "  process.exit(code);",
@@ -966,7 +1016,7 @@ process.stdout.write(${JSON.stringify(outputMarker)} + JSON.stringify({ results,
   );
   const result = NodeChildProcess.spawnSync(process.execPath, [driver], {
     cwd: REPO_ROOT,
-    env: { ...process.env, TMPDIR: root, PROBE_OUTSIDE: outside },
+    env: { ...process.env, TMPDIR: root },
     encoding: "utf8",
     timeout: 30_000,
   });
@@ -1021,8 +1071,12 @@ process.stdout.write(${JSON.stringify(outputMarker)} + JSON.stringify({ results,
       status: "denied",
       code: "ERR_ACCESS_DENIED",
     });
+    expect(results["hostUnix.connect"]?.status).toBe("denied");
+    expect(hostUnixConnections).toBe(0);
     expect(NodeFS.readdirSync(outside)).toEqual([]);
   } finally {
+    await new Promise<void>((resolve) => hostUnixServer.close(() => resolve()));
+    NodeFS.rmSync(hostUnixDir, { recursive: true, force: true });
     NodeFS.rmSync(root, { recursive: true, force: true });
   }
 });
@@ -1163,6 +1217,13 @@ test("rehearsal entry refuses launches without a verified sandbox", async () => 
       extraEnv: (): Record<string, string> => ({}),
       expectedMessage:
         /Rehearsal mode refuses (a write grant for the rehearsal home itself|an extra fs\.write grant outside the home)/,
+    },
+    {
+      name: "missing OS sandbox marker and inherited listener",
+      nodeArgs: supervisedArgs,
+      extraEnv: (): Record<string, string> => ({}),
+      expectedMessage:
+        /Rehearsal mode requires the linux-bwrap OS sandbox marker from the supervisor\./,
     },
   ];
 

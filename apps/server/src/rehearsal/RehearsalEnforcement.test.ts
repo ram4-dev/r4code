@@ -766,7 +766,21 @@ await record("websocket.loopback", () => new Promise((resolve, reject) => {
 await record("ownListener", () => new Promise((resolve, reject) => {
   const server = NodeHttp.createServer((_request, response) => response.end("ok"));
   server.once("error", reject);
-  server.listen(ownPort, listenHost, () => {
+  server.listen({ fd: 3 }, () => {
+    try {
+      const RawTCP = server._handle.constructor;
+      const raw = new RawTCP(1);
+      raw.bind("127.0.0.1", 0);
+      raw.listen(5);
+      raw.close();
+      results["listener.rawTcpHandle"] = { status: "allowed" };
+    } catch (error) {
+      results["listener.rawTcpHandle"] = {
+        status: "denied",
+        code: error && error.code ? String(error.code) : null,
+        message: String(error && error.message ? error.message : error),
+      };
+    }
     server.close((error) => (error ? reject(error) : resolve()));
   });
 }));
@@ -798,25 +812,6 @@ await record("listener.unixPath", () => new Promise((resolve, reject) => {
     server.close((error) => (error ? reject(error) : resolve()));
   });
 }));
-await record("listener.rawTcpHandle", () => new Promise((resolve, reject) => {
-  const server = NodeHttp.createServer();
-  server.once("error", reject);
-  server.listen(ownPort, listenHost, () => {
-    try {
-      const RawTCP = server._handle.constructor;
-      const raw = new RawTCP(1);
-      raw.bind("127.0.0.1", 0);
-      raw.listen(5);
-      raw.close();
-      resolve();
-    } catch (error) {
-      reject(error);
-    } finally {
-      server.close();
-    }
-  });
-}));
-
 process.stdout.write(${JSON.stringify(RESULT_MARKER)} + JSON.stringify(results) + "\\n");
 `;
 
@@ -884,6 +879,14 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
       unixServer.listen(unixSocket, resolve);
     });
     const ownPort = await allocatePort();
+    const ownListenerServer = NodeNet.createServer();
+    await new Promise<void>((resolve, reject) => {
+      ownListenerServer.once("error", reject);
+      ownListenerServer.listen(0, "127.0.0.1", () => resolve());
+    });
+    const ownListenerFd = (ownListenerServer as unknown as { _handle?: { fd?: unknown } })._handle
+      ?.fd;
+    expect(typeof ownListenerFd).toBe("number");
     const canonicalHome = NodeFS.realpathSync(home);
     try {
       const nodeArgs = rehearsalSandboxNodeArgs({
@@ -904,10 +907,13 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
 
       const child = NodeChildProcess.spawnSync(process.execPath, [...nodeArgs, probePath], {
         cwd: home,
+        stdio: ["ignore", "pipe", "pipe", ownListenerFd as number],
         env: {
           ...process.env,
           R4CODE_REHEARSAL_HOME: canonicalHome,
           R4CODE_REHEARSAL_LISTEN: `127.0.0.1:${ownPort}`,
+          R4CODE_REHEARSAL_HTTP_FD: "3",
+          R4CODE_REHEARSAL_OS_SANDBOX: "linux-bwrap",
           PROBE_OUTSIDE: outside,
           PROBE_OUTSIDE_FD_FILE: outsideFdFile,
           PROBE_V11_FIXTURES: fixtures,
@@ -1415,6 +1421,7 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
     } finally {
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
       await new Promise<void>((resolve) => unixServer.close(() => resolve()));
+      await new Promise<void>((resolve) => ownListenerServer.close(() => resolve()));
       NodeFS.rmSync(root, { recursive: true, force: true });
     }
 
@@ -1454,7 +1461,7 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
   }),
 );
 
-it("strips every NODE_* variable from the rehearsal child environment", () => {
+it("strips every NODE_* variable and non-allowlisted secret from the rehearsal child environment", () => {
   const env = rehearsalChildEnv({
     env: {
       NODE_OPTIONS: "--allow-child-process --allow-fs-write=*",
@@ -1462,9 +1469,14 @@ it("strips every NODE_* variable from the rehearsal child environment", () => {
       NODE_V8_COVERAGE: "/tmp/coverage",
       NODE_EXTRA_CA_CERTS: "/tmp/ca.pem",
       NODE_NO_WARNINGS: "1",
-      PATH: "/usr/bin",
+      PATH: "/home/test/bin:/usr/bin",
       HOME: "/home/test",
       LANG: "C.UTF-8",
+      DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+      SSH_AUTH_SOCK: "/tmp/ssh-agent.sock",
+      AWS_SECRET_ACCESS_KEY: "secret",
+      T3CODE_OTLP_HEADERS: "authorization=secret",
+      R4CODE_HOME: "/tmp/other-home",
     },
     homeDir: "/tmp/r4code-home",
     host: "127.0.0.1",
@@ -1472,11 +1484,20 @@ it("strips every NODE_* variable from the rehearsal child environment", () => {
   });
   expect(Object.keys(env).filter((key) => key.startsWith("NODE_"))).toEqual([]);
   expect(env.NODE_OPTIONS).toBeUndefined();
-  expect(env.PATH).toBe("/usr/bin");
-  expect(env.HOME).toBe("/home/test");
+  expect(env.PATH).toBe("/usr/bin:/bin");
+  expect(env.HOME).toBe("/tmp/r4code-home");
+  expect(env.R4CODE_HOME).toBe("/tmp/r4code-home");
   expect(env.LANG).toBe("C.UTF-8");
+  expect(env.DBUS_SESSION_BUS_ADDRESS).toBeUndefined();
+  expect(env.SSH_AUTH_SOCK).toBeUndefined();
+  expect(env.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+  expect(env.T3CODE_OTLP_HEADERS).toBeUndefined();
   expect(env.R4CODE_REHEARSAL_SANDBOX_CHILD).toBe("1");
   expect(env.R4CODE_REHEARSAL_HOME).toBe("/tmp/r4code-home");
+  expect(env.R4CODE_REHEARSAL_HTTP_FD).toBe("3");
+  expect(env.R4CODE_REHEARSAL_CONTROL_FD).toBe("4");
+  expect(env.R4CODE_REHEARSAL_OS_SANDBOX).toBe("linux-bwrap");
+  expect(env.TMPDIR).toBe("/tmp/r4code-home/tmp");
 });
 
 it("requires Node 25 or newer for rehearsal mode", () => {
@@ -1522,7 +1543,13 @@ it("self-check refuses every missing or widened sandbox grant", () => {
     },
   });
   const valid = {
-    env: { R4CODE_REHEARSAL_HOME: homeDir, PATH: "/usr/bin" },
+    env: {
+      R4CODE_REHEARSAL_HOME: homeDir,
+      R4CODE_REHEARSAL_HTTP_FD: "3",
+      R4CODE_REHEARSAL_CONTROL_FD: "4",
+      R4CODE_REHEARSAL_OS_SANDBOX: "linux-bwrap",
+      PATH: "/usr/bin",
+    },
     execArgv: expectedExecArgv,
     version: "26.13.1",
     permission: permission(),
@@ -1628,9 +1655,68 @@ it("self-check refuses every missing or widened sandbox grant", () => {
   expect(
     rehearsalSelfCheckError({
       ...valid,
+      env: { ...valid.env, R4CODE_REHEARSAL_OS_SANDBOX: "darwin-sandbox-exec" },
+    }),
+  ).toBe("Rehearsal mode requires the linux-bwrap OS sandbox marker from the supervisor.");
+  expect(
+    rehearsalSelfCheckError({
+      ...valid,
+      env: { ...valid.env, R4CODE_REHEARSAL_HTTP_FD: "4" },
+    }),
+  ).toBe("Rehearsal mode requires the supervisor's HTTP listener fd 3.");
+  expect(
+    rehearsalSelfCheckError({
+      ...valid,
+      env: { ...valid.env, R4CODE_REHEARSAL_CONTROL_FD: "5" },
+    }),
+  ).toBe("Rehearsal mode requires the supervisor's control channel fd 4.");
+  expect(
+    rehearsalSelfCheckError({
+      ...valid,
       hasSentinel: false,
     }),
   ).toBe("Rehearsal mode requires the preload guard sentinel; refusing to start without it.");
+});
+
+it("preload refuses a missing or non-Linux OS sandbox marker before startup", () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-preload-marker-"));
+  const home = NodePath.join(root, "home");
+  const userdata = NodePath.join(home, "userdata");
+  NodeFS.mkdirSync(userdata, { recursive: true });
+  const canonicalHome = NodeFS.realpathSync(home);
+  const marker = NodePath.join(userdata, "booted");
+  const preloadUrl = NodeURL.pathToFileURL(REHEARSAL_PRELOAD_PATH).href;
+  try {
+    for (const markerEnv of [{ R4CODE_REHEARSAL_OS_SANDBOX: "darwin-sandbox-exec" }, {}]) {
+      const child = NodeChildProcess.spawnSync(
+        process.execPath,
+        [
+          "--import",
+          preloadUrl,
+          "-e",
+          `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "booted")`,
+        ],
+        {
+          cwd: canonicalHome,
+          env: {
+            ...process.env,
+            R4CODE_REHEARSAL_HOME: canonicalHome,
+            R4CODE_REHEARSAL_LISTEN: "127.0.0.1:1",
+            R4CODE_REHEARSAL_HTTP_FD: "3",
+            ...markerEnv,
+          },
+          encoding: "utf8",
+          timeout: 10_000,
+        },
+      );
+      const output = `${child.stdout}\n${child.stderr}`;
+      expect(child.status, output).not.toBe(0);
+      expect(output).toMatch(/rehearsal OS sandbox marker/);
+      expect(NodeFS.existsSync(marker)).toBe(false);
+    }
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 const NODE_26_FUNCTION_CLASSIFICATION = {

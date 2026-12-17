@@ -33,7 +33,7 @@
           "content_hash": "f5f0382629bf08611252bec4b6870894a7fe954301a9aedcfef45791f4c171e1"
         },
         "apps/server/src/rehearsal/RehearsalEnforcement.test.ts": {
-          "content_hash": "eb1d9c4757eb20cdce2776cd703e0132822db532a56e412ca9cb02e4cb27b489"
+          "content_hash": "5d2839f1042225a49bb3033b824340077cd756508a3c12d5fdb15f4556256be4"
         },
         "apps/server/src/rehearsal/RehearsalHooks.test.ts": {
           "content_hash": "662b210341bf646e9c884f826447a281b4c58daa458c6c08e339f893f211753f"
@@ -45,10 +45,10 @@
           "content_hash": "465ddd2f82038120556f32b6bd95e668e8fa56bbbffaf130bf66e2b2703664e7"
         },
         "apps/server/src/rehearsal/RehearsalSupervisor.test.ts": {
-          "content_hash": "adf94cbb09bb2dcacae3a8ea68e2ac31f48ad1116ab2cf68c476e06fe0de44c4"
+          "content_hash": "58f3c51ef088129e80c00f983dcb35d30618b117d4647b9d6169c764db5bcb9b"
         },
         "scripts/e2e/rehearsal-server.spec.ts": {
-          "content_hash": "b40b6a699057618df2a2efe5ca47595f62fedeaf037b56e272d07395f9a57582"
+          "content_hash": "253573d99a3622616e8cb4b6c4329d33534b60dfedc50b344c2ba7fd9b51621a"
         }
       }
     },
@@ -304,6 +304,18 @@
         "apps::server::src::rehearsal::RehearsalGitOperations::validateRehearsalGitOperation": {
           "file": "apps/server/src/rehearsal/RehearsalGitOperations.ts",
           "signature_hash": "58595a87e7332853b591102dfcdc13c07e02a21e21da57b17c921db225b52c7f"
+        },
+        "apps::server::src::rehearsal::RehearsalOsSandbox::buildRehearsalOsSandboxCommand": {
+          "file": "apps/server/src/rehearsal/RehearsalOsSandbox.ts",
+          "signature_hash": "068923772ec68fb1a79d25c5784a19f145c779d0b2bb8e3a4286392304456587"
+        },
+        "apps::server::src::rehearsal::RehearsalOsSandbox::resolveRehearsalOsSandbox": {
+          "file": "apps/server/src/rehearsal/RehearsalOsSandbox.ts",
+          "signature_hash": "2aeed04fb6d14813392948c13d99a4c21102f025a1fdaa32c9847ef466e5dee2"
+        },
+        "apps::server::src::rehearsal::RehearsalOsSandbox::verifyRehearsalOsSandbox": {
+          "file": "apps/server/src/rehearsal/RehearsalOsSandbox.ts",
+          "signature_hash": "f03a3c95e18ffb8f4c5919607934579dd9ac53088b058e08f3cb823dfd9d488e"
         },
         "apps::server::src::rehearsal::RehearsalSandbox::handleRehearsalSupervisorMessage": {
           "file": "apps/server/src/rehearsal/RehearsalSandbox.ts",

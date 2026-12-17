@@ -28,10 +28,11 @@ jobs:
     timeout-minutes: 25
     permissions: { contents: read, pull-requests: write }
     steps:
-      # Drafts are not reviewed, but the run cannot be skipped: a skipped run that is the newest leaves the
-      # required check without a state. Take the PR as a draft only if both the payload and the live PR say draft:
-      # an old edited event carries draft=true and must run EDIT_ONLY, while ready_for_review must review even if
-      # the live read is stale.
+      # Drafts are not reviewed, but the run cannot be skipped or succeed: a skipped run that is the newest
+      # leaves the required check without a state, and a success would leave it green without a review if the
+      # ready transition created no run. Take the PR as a draft only if both the payload and the live PR say
+      # draft: an old edited event carries draft=true and must run EDIT_ONLY, while ready_for_review must review
+      # even if the live read is stale. A draft run fails below; ready_for_review starts the review.
       - name: Read the live draft state
         env:
           GH_TOKEN: ${{ github.token }}
@@ -41,6 +42,11 @@ jobs:
           case "$live" in true|false) ;; *) echo "::error::Could not read the PR draft state."; exit 1;; esac
           if [ "$live" = true ] && [ "$PAYLOAD_DRAFT" = true ]; then draft=true; else draft=false; fi
           echo "DRAFT=$draft" >> "$GITHUB_ENV"
+      - name: Fail draft PRs
+        if: env.DRAFT == 'true'
+        run: |
+          echo "::error::draft: la review se hace al pasar a ready."
+          exit 1
       - name: Refuse fork PRs
         if: env.DRAFT == 'false' && github.event.pull_request.head.repo.full_name != github.repository
         run: |

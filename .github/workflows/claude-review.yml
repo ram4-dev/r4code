@@ -15,8 +15,8 @@ jobs:
   claude:
     name: Claude
     # Never skip at the caller: a skipped run that is the newest leaves the required check without a state.
-    # agent-review.yml decides drafts from the live PR state, not from this event payload, which races with
-    # ready_for_review.
+    # agent-review.yml decides drafts from this event payload and the live PR state; a draft run fails
+    # without reviewing.
     uses: ./.github/workflows/agent-review.yml
     permissions: { contents: read, pull-requests: write }
     with: { reviewer: claude, title: Claude }

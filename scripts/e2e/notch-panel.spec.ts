@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
 import { expect, test } from "./fixtures.ts";
 import { startE2eWorkflow } from "./server-api.ts";
 import { installFakeDesktopBridge, type FakeDesktopBridgeControl } from "./notchBridge.ts";
@@ -26,7 +28,12 @@ test("notch panel shows and answers a workflow question, hiding it while locked"
   await expect(page.getByTestId("composer-editor")).toBeVisible({ timeout: 30_000 });
 
   const title = "Ship the notch";
-  startE2eWorkflow(e2e.home, "notch-decision", { title }, "e2e-notch-question");
+  startE2eWorkflow(
+    e2e.home,
+    "notch-decision",
+    { title },
+    `e2e-notch-question-${NodeCrypto.randomUUID()}`,
+  );
 
   const panel = await context.newPage();
   await panel.goto(`${e2e.origin}/#/notch?channel=e2e-notch-channel`);

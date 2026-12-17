@@ -3960,11 +3960,11 @@ export const layerWsRpc = (
             onSome: (registry) => {
               const memberId = projectMemberIdFromSubject(currentSession.subject);
               return registry.subscribe(clientId).pipe(
-                Stream.filter(
-                  (update) =>
-                    memberId === undefined ||
-                    (update.attribution.kind === "member" &&
-                      update.attribution.memberId === memberId),
+                Stream.filter((update) =>
+                  memberId === undefined
+                    ? update.attribution.kind === "owner"
+                    : update.attribution.kind === "member" &&
+                      update.attribution.memberId === memberId,
                 ),
                 Stream.map((update) => ({
                   clientId: update.clientId,

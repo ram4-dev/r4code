@@ -5,6 +5,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   NotchDisplayPreference,
+  type NotchDisplayRevision,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   ProviderInstanceId,
@@ -14,6 +15,7 @@ import {
   UNATTRIBUTABLE_MEMBER_ID,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -62,6 +64,7 @@ const grantsLayer = (members: ReadonlyArray<string> = ["ana", "beto"]) =>
 const registryLayer = (members: ReadonlyArray<string> = ["ana", "beto"]) =>
   Layer.mergeAll(NotchDisplayRegistry.layer, NotchAccessibilityRegistry.layer).pipe(
     Layer.provide(grantsLayer(members)),
+    Layer.provide(NodeCrypto.layer),
   );
 
 const report = (
@@ -70,6 +73,7 @@ const report = (
   clientId: string,
   display: "main" | "automatic",
   clientNumber: number,
+  revision?: NotchDisplayRevision,
 ) =>
   registry.report({
     sessionId: AuthSessionId.make(`session:${subject}`),
@@ -77,6 +81,7 @@ const report = (
     subject,
     clientId,
     display,
+    ...(revision === undefined ? {} : { revision }),
     observedAt: at,
   });
 
@@ -114,17 +119,43 @@ it.effect("keeps display reports in memory, clears them on disconnect, and scope
   }).pipe(Effect.provide(registryLayer())),
 );
 
-it.effect("owner MCP writes reach the connected device and member writes are refused", () =>
+it.effect("set changes only the caller's own device and fails closed cross-user", () =>
   Effect.gen(function* () {
     const registry = yield* NotchDisplayRegistry.NotchDisplayRegistry;
     yield* report(registry, "owner-session", "owner-mac", "main", 1);
     yield* report(registry, "member:ana", "ana-mac", "main", 2);
+    yield* report(registry, "member:beto", "beto-mac", "main", 3);
 
-    const owner = yield* registry.set(
-      { kind: "owner" },
+    const refused = yield* Effect.all([
+      Effect.exit(registry.set({ kind: "owner" }, { clientId: "ana-mac", display: "automatic" })),
+      Effect.exit(registry.set({ kind: "owner" }, { clientId: "beto-mac", display: "automatic" })),
+      Effect.exit(
+        registry.set(
+          { kind: "member", memberId: "ana" },
+          { clientId: "beto-mac", display: "automatic" },
+        ),
+      ),
+      Effect.exit(
+        registry.set(
+          { kind: "member", memberId: "ana" },
+          { clientId: "owner-mac", display: "automatic" },
+        ),
+      ),
+      Effect.exit(
+        registry.set(
+          { kind: "member", memberId: "carla" },
+          { clientId: "ana-mac", display: "main" },
+        ),
+      ),
+      Effect.exit(registry.set({ kind: "unattributable" }, { display: "automatic" })),
+    ]);
+    expect(refused.every(Exit.isFailure)).toBe(true);
+
+    const member = yield* registry.set(
+      { kind: "member", memberId: "ana" },
       { clientId: "ana-mac", display: "automatic" },
     );
-    expect(owner).toMatchObject({
+    expect(member).toMatchObject({
       clientId: "ana-mac",
       display: "automatic",
       attribution: { kind: "member", memberId: "ana" },
@@ -133,30 +164,52 @@ it.effect("owner MCP writes reach the connected device and member writes are ref
       "automatic",
     );
 
-    const pending = yield* registry.subscribe("ana-mac").pipe(Stream.take(1), Stream.runCollect);
-    expect([...pending]).toEqual([
-      {
-        clientId: "ana-mac",
-        display: "automatic",
-        revision: 1,
-        attribution: { kind: "member", memberId: "ana" },
-      },
-    ]);
-
-    const refused = yield* Effect.exit(
-      registry.set({ kind: "member", memberId: "ana" }, { clientId: "ana-mac", display: "main" }),
+    const otherMember = yield* registry.set(
+      { kind: "member", memberId: "beto" },
+      { display: "automatic" },
     );
-    expect(Exit.isFailure(refused)).toBe(true);
+    expect(otherMember).toMatchObject({ clientId: "beto-mac", display: "automatic" });
 
-    yield* report(registry, "member:ana", "ana-mac", "automatic", 2);
-    expect(
-      (yield* registry.read({ kind: "owner" })).find((device) => device.clientId === "ana-mac")
-        ?.display,
-    ).toBe("automatic");
+    const owner = yield* registry.set(
+      { kind: "owner" },
+      { clientId: "owner-mac", display: "automatic" },
+    );
+    expect(owner).toMatchObject({ clientId: "owner-mac", display: "automatic" });
   }).pipe(Effect.provide(registryLayer())),
 );
 
-it.effect("set requires an unambiguous connected device and validates the display values", () =>
+it.effect("set fails closed for an ambiguous clientId, an unknown device, and no own device", () =>
+  Effect.gen(function* () {
+    const registry = yield* NotchDisplayRegistry.NotchDisplayRegistry;
+    yield* report(registry, "owner-session", "shared-mac", "main", 1);
+    yield* report(registry, "member:ana", "shared-mac", "main", 2);
+
+    for (const view of [{ kind: "owner" as const }, { kind: "member" as const, memberId: "ana" }]) {
+      const result = yield* Effect.exit(
+        registry.set(view, { clientId: "shared-mac", display: "automatic" }),
+      );
+      expect(Exit.isFailure(result)).toBe(true);
+    }
+    expect(
+      (yield* registry.read({ kind: "owner" })).map(
+        (device) => `${device.clientId}:${device.display}`,
+      ),
+    ).toEqual(["shared-mac:main", "shared-mac:main"]);
+
+    const unknown = yield* Effect.exit(
+      registry.set({ kind: "owner" }, { clientId: "unknown-mac", display: "automatic" }),
+    );
+    expect(Exit.isFailure(unknown)).toBe(true);
+
+    yield* report(registry, "member:ana", "ana-ipad", "main", 3);
+    const noOwn = yield* Effect.exit(
+      registry.set({ kind: "member", memberId: "beto" }, { display: "automatic" }),
+    );
+    expect(Exit.isFailure(noOwn)).toBe(true);
+  }).pipe(Effect.provide(registryLayer())),
+);
+
+it.effect("set requires an unambiguous own clientId and validates the display values", () =>
   Effect.gen(function* () {
     const registry = yield* NotchDisplayRegistry.NotchDisplayRegistry;
     expect(
@@ -165,11 +218,19 @@ it.effect("set requires an unambiguous connected device and validates the displa
 
     yield* report(registry, "owner-session", "owner-mac", "main", 1);
     yield* report(registry, "member:ana", "ana-mac", "main", 2);
+    expect((yield* registry.set({ kind: "owner" }, { display: "automatic" })).clientId).toBe(
+      "owner-mac",
+    );
     expect(
-      Exit.isFailure(yield* Effect.exit(registry.set({ kind: "owner" }, { display: "automatic" }))),
-    ).toBe(true);
+      (yield* registry.read({ kind: "owner" })).find((device) => device.clientId === "ana-mac")
+        ?.display,
+    ).toBe("main");
+
+    yield* report(registry, "owner-session", "owner-ipad", "main", 4);
+    const ambiguous = yield* Effect.exit(registry.set({ kind: "owner" }, { display: "automatic" }));
+    expect(Exit.isFailure(ambiguous)).toBe(true);
     expect(
-      (yield* registry.set({ kind: "owner" }, { clientId: "owner-mac", display: "automatic" }))
+      (yield* registry.set({ kind: "owner" }, { clientId: "owner-ipad", display: "automatic" }))
         .display,
     ).toBe("automatic");
 
@@ -187,34 +248,106 @@ it.effect(
     Effect.gen(function* () {
       const registry = yield* NotchDisplayRegistry.NotchDisplayRegistry;
       yield* report(registry, "member:ana", "ana-mac", "main", 1);
-      yield* registry.set({ kind: "owner" }, { clientId: "ana-mac", display: "automatic" });
+      yield* registry.set(
+        { kind: "member", memberId: "ana" },
+        { clientId: "ana-mac", display: "automatic" },
+      );
+      const revision = Option.getOrThrow(
+        yield* Stream.runHead(registry.subscribe("ana-mac")),
+      ).revision;
 
       yield* report(registry, "member:ana", "ana-mac", "main", 1);
       expect((yield* registry.read({ kind: "owner" }))[0]?.display).toBe("automatic");
 
-      yield* registry.report({
-        sessionId: AuthSessionId.make("session:member:ana"),
-        rpcClientId: RpcClientId.make(1),
-        subject: "member:ana",
-        clientId: "ana-mac",
-        display: "main",
-        revision: 1,
-        observedAt: at,
-      });
+      yield* report(registry, "member:ana", "ana-mac", "main", 1, "other-boot:1");
+      expect((yield* registry.read({ kind: "owner" }))[0]?.display).toBe("automatic");
+
+      yield* report(registry, "member:ana", "ana-mac", "main", 1, revision);
       expect((yield* registry.read({ kind: "owner" }))[0]?.display).toBe("main");
     }).pipe(Effect.provide(registryLayer())),
 );
 
-it.effect("live subscriptions deliver a newer owner display change to the connected device", () =>
+it.effect("an older acknowledged revision does not clear a newer pending change", () =>
+  Effect.gen(function* () {
+    const registry = yield* NotchDisplayRegistry.NotchDisplayRegistry;
+    yield* report(registry, "member:ana", "ana-mac", "main", 1);
+    yield* registry.set(
+      { kind: "member", memberId: "ana" },
+      { clientId: "ana-mac", display: "automatic" },
+    );
+    const first = Option.getOrThrow(yield* Stream.runHead(registry.subscribe("ana-mac"))).revision;
+    yield* report(registry, "member:ana", "ana-mac", "automatic", 1, first);
+
+    yield* registry.set(
+      { kind: "member", memberId: "ana" },
+      { clientId: "ana-mac", display: "main" },
+    );
+    const second = Option.getOrThrow(yield* Stream.runHead(registry.subscribe("ana-mac"))).revision;
+    expect(second).not.toBe(first);
+    expect((yield* registry.read({ kind: "owner" }))[0]?.display).toBe("main");
+
+    yield* report(registry, "member:ana", "ana-mac", "automatic", 1, first);
+    expect((yield* registry.read({ kind: "owner" }))[0]?.display).toBe("main");
+
+    yield* report(registry, "member:ana", "ana-mac", "main", 1, second);
+    yield* report(registry, "member:ana", "ana-mac", "automatic", 1);
+    expect((yield* registry.read({ kind: "owner" }))[0]?.display).toBe("automatic");
+  }).pipe(Effect.provide(registryLayer())),
+);
+
+it.effect(
+  "a revision from a previous server boot never acknowledges a pending change after restart",
+  () =>
+    Effect.gen(function* () {
+      const firstRegistry = Context.get(
+        yield* Layer.build(registryLayer()),
+        NotchDisplayRegistry.NotchDisplayRegistry,
+      );
+      yield* report(firstRegistry, "member:ana", "ana-mac", "main", 1);
+      yield* firstRegistry.set(
+        { kind: "member", memberId: "ana" },
+        { clientId: "ana-mac", display: "automatic" },
+      );
+      const oldRevision = Option.getOrThrow(
+        yield* Stream.runHead(firstRegistry.subscribe("ana-mac")),
+      ).revision;
+
+      const restarted = Context.get(
+        yield* Layer.build(registryLayer()),
+        NotchDisplayRegistry.NotchDisplayRegistry,
+      );
+      yield* report(restarted, "member:ana", "ana-mac", "main", 1);
+      yield* restarted.set(
+        { kind: "member", memberId: "ana" },
+        { clientId: "ana-mac", display: "automatic" },
+      );
+      const newRevision = Option.getOrThrow(
+        yield* Stream.runHead(restarted.subscribe("ana-mac")),
+      ).revision;
+      expect(newRevision).not.toBe(oldRevision);
+
+      yield* report(restarted, "member:ana", "ana-mac", "main", 1, oldRevision);
+      expect((yield* restarted.read({ kind: "owner" }))[0]?.display).toBe("automatic");
+
+      yield* report(restarted, "member:ana", "ana-mac", "main", 1, newRevision);
+      expect((yield* restarted.read({ kind: "owner" }))[0]?.display).toBe("main");
+    }).pipe(Effect.scoped, Effect.provide(registryLayer())),
+);
+
+it.effect("live subscriptions deliver a newer own display change to the connected device", () =>
   Effect.gen(function* () {
     const registry = yield* NotchDisplayRegistry.NotchDisplayRegistry;
     yield* report(registry, "member:ana", "ana-mac", "main", 1);
     const next = yield* Stream.runHead(registry.subscribe("ana-mac")).pipe(Effect.forkChild);
     yield* Effect.yieldNow;
-    yield* registry.set({ kind: "owner" }, { clientId: "ana-mac", display: "automatic" });
+    yield* registry.set(
+      { kind: "member", memberId: "ana" },
+      { clientId: "ana-mac", display: "automatic" },
+    );
     expect(Option.getOrThrow(yield* Fiber.join(next))).toMatchObject({
       clientId: "ana-mac",
       display: "automatic",
+      attribution: { kind: "member", memberId: "ana" },
     });
   }).pipe(Effect.provide(registryLayer())),
 );
@@ -410,18 +543,24 @@ it.effect(
     }).pipe(Effect.provide(serverLayer())),
 );
 
-it.effect("t3_notch_display_set is owner-only and updates the registry", () =>
+it.effect("t3_notch_display_set changes only the caller's own device through MCP", () =>
   Effect.gen(function* () {
     const registry = yield* NotchDisplayRegistry.NotchDisplayRegistry;
     yield* report(registry, "owner-session", "owner-mac", "main", 1);
     yield* report(registry, "member:ana", "ana-mac", "main", 2);
 
-    const set = yield* callTool(threadScope(ownerThread), "t3_notch_display_set", {
+    const crossUser = yield* callTool(threadScope(ownerThread), "t3_notch_display_set", {
       clientId: "ana-mac",
       display: "automatic",
     });
-    expect(set.isError).not.toBe(true);
-    expect(set.structuredContent).toMatchObject({
+    expect(failureCode(crossUser)).toBe("capability_denied");
+
+    const member = yield* callTool(threadScope(memberThread), "t3_notch_display_set", {
+      clientId: "ana-mac",
+      display: "automatic",
+    });
+    expect(member.isError).not.toBe(true);
+    expect(member.structuredContent).toMatchObject({
       device: {
         clientId: "ana-mac",
         display: "automatic",
@@ -429,11 +568,26 @@ it.effect("t3_notch_display_set is owner-only and updates the registry", () =>
       },
     });
 
-    const member = yield* callTool(threadScope(memberThread), "t3_notch_display_set", {
-      clientId: "ana-mac",
+    const memberCrossUser = yield* callTool(threadScope(memberThread), "t3_notch_display_set", {
+      clientId: "owner-mac",
+      display: "automatic",
+    });
+    expect(failureCode(memberCrossUser)).toBe("capability_denied");
+
+    const owner = yield* callTool(threadScope(ownerThread), "t3_notch_display_set", {
+      clientId: "owner-mac",
+      display: "automatic",
+    });
+    expect(owner.isError).not.toBe(true);
+    expect(owner.structuredContent).toMatchObject({
+      device: { clientId: "owner-mac", display: "automatic", attribution: { kind: "owner" } },
+    });
+
+    const ownerClient = yield* callTool(clientScope(), "t3_notch_display_set", {
+      clientId: "owner-mac",
       display: "main",
     });
-    expect(failureCode(member)).toBe("capability_denied");
+    expect(ownerClient.isError).not.toBe(true);
 
     const invalid = yield* Effect.exit(
       callTool(threadScope(ownerThread), "t3_notch_display_set", {
@@ -448,6 +602,11 @@ it.effect("t3_notch_display_set is owner-only and updates the registry", () =>
       display: "automatic",
     });
     expect(readOnly.isError).toBe(true);
+    expect(
+      readOnly.content
+        .flatMap((part) => (part.type === "text" && part.text !== undefined ? [part.text] : []))
+        .join(""),
+    ).toContain("read-only");
 
     for (const scope of [
       () => threadScope(unattributableThread),
@@ -466,6 +625,11 @@ it.effect("t3_notch_display_set is owner-only and updates the registry", () =>
     ]) {
       const read = yield* callTool(scope(), "t3_notch_display_read");
       expect(failureCode(read)).toBe("capability_denied");
+      const write = yield* callTool(scope(), "t3_notch_display_set", {
+        clientId: "owner-mac",
+        display: "automatic",
+      });
+      expect(failureCode(write)).toBe("capability_denied");
     }
   }).pipe(Effect.provide(serverLayer())),
 );

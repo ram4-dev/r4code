@@ -1,4 +1,4 @@
-import { EnvironmentRegistry } from "@t3tools/client-runtime/connection";
+import { EnvironmentRegistry, EnvironmentSupervisor } from "@t3tools/client-runtime/connection";
 import {
   EnvironmentRpcSubscriptionObserver,
   request,
@@ -18,6 +18,7 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
@@ -32,6 +33,16 @@ const REPORT_TIMEOUT_MS = 15_000;
 const LEASE_TTL_MS = 45_000;
 const RECENT_INTERACTION_WINDOW_MS = LEASE_TTL_MS;
 const BASELINE_SCOPES: ReadonlyArray<BackgroundScope> = [{ type: "provider-status" }];
+
+const awaitRpcSession = Effect.gen(function* () {
+  const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+  const current = yield* SubscriptionRef.get(supervisor.session);
+  if (Option.isSome(current)) return;
+  yield* SubscriptionRef.changes(supervisor.session).pipe(
+    Stream.filter(Option.isSome),
+    Stream.runHead,
+  );
+});
 
 interface RetainedScope {
   readonly environmentId: EnvironmentId;
@@ -277,7 +288,6 @@ export const layer = Layer.effectDiscard(
     const passiveListenerOptions = { passive: true } as const;
 
     const report = Effect.gen(function* () {
-      const observedAtMs = yield* Clock.currentTimeMillis;
       const entries = yield* SubscriptionRef.get(registry.entries);
       yield* Effect.forEach(
         entries.keys(),
@@ -285,10 +295,14 @@ export const layer = Layer.effectDiscard(
           registry
             .run(
               environmentId,
-              request(
-                WS_METHODS.serverReportClientActivity,
-                createActivityReport(environmentId, lastInteractionAtMs, observedAtMs),
-              ),
+              Effect.gen(function* () {
+                yield* awaitRpcSession;
+                const observedAtMs = yield* Clock.currentTimeMillis;
+                return yield* request(
+                  WS_METHODS.serverReportClientActivity,
+                  createActivityReport(environmentId, lastInteractionAtMs, observedAtMs),
+                );
+              }),
             )
             // Not `ignore`: tearing down an environment mid-request interrupts its report,
             // and an interrupt leaking out here would end the reporting loop for good.

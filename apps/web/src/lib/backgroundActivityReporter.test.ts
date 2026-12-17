@@ -1,9 +1,10 @@
-import { EnvironmentRegistry } from "@t3tools/client-runtime/connection";
+import { EnvironmentRegistry, EnvironmentSupervisor } from "@t3tools/client-runtime/connection";
 import { EnvironmentId, WS_METHODS } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
@@ -83,6 +84,43 @@ describe("layer", () => {
 
       yield* TestClock.adjust("25 seconds");
       expect(calls).toBe(2);
+    }),
+  );
+
+  it.effect("waits for the environment's RPC session before sending a report", () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("environment-session-wait-test");
+      const entries = yield* SubscriptionRef.make(new Map([[environmentId, {}]]));
+      const session = yield* SubscriptionRef.make<Option.Option<unknown>>(Option.none());
+      const reports: Array<unknown> = [];
+      const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+        entries,
+        run: <A, E, R>(_environmentId: EnvironmentId, effect: Effect.Effect<A, E, R>) =>
+          Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, {
+            target: { environmentId, label: "test" },
+            session,
+          } as unknown as EnvironmentSupervisor.EnvironmentSupervisor["Service"]),
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+      yield* Layer.build(
+        layer.pipe(Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry))),
+      );
+      yield* TestClock.adjust("1 second");
+      expect(reports).toEqual([]);
+
+      yield* SubscriptionRef.set(
+        session,
+        Option.some({
+          client: {
+            [WS_METHODS.serverReportClientActivity]: (input: unknown) =>
+              Effect.sync(() => {
+                reports.push(input);
+              }),
+          },
+        }),
+      );
+      yield* TestClock.adjust("1 millis");
+      expect(reports).toHaveLength(1);
     }),
   );
 

@@ -33,7 +33,7 @@
           "content_hash": "03c32bd78c37c74995ab2403c46239845717ae8a4dddfb744d678c78e3bbfcf2"
         },
         "apps/server/src/rehearsal/RehearsalEnforcement.test.ts": {
-          "content_hash": "a1410320c6e47886b0a5dd776d7cba5dc783bc54f58930ec9eeeaddf007f4f1b"
+          "content_hash": "54d502cff39e3cd74a5d7eed736db71e15003310c427c6168f5f64ea19009fed"
         },
         "apps/server/src/rehearsal/RehearsalHooks.test.ts": {
           "content_hash": "662b210341bf646e9c884f826447a281b4c58daa458c6c08e339f893f211753f"
@@ -45,7 +45,7 @@
           "content_hash": "465ddd2f82038120556f32b6bd95e668e8fa56bbbffaf130bf66e2b2703664e7"
         },
         "apps/server/src/rehearsal/RehearsalSupervisor.test.ts": {
-          "content_hash": "01fd14b279cf8874760c8161a779e19bd48b3cd9cb97ef3f742228516dac36d0"
+          "content_hash": "2ac075d433bcc0cd3bc9e18cfa6e65e8508cb945df119f2a5bdeb65dbfb6ae63"
         },
         "scripts/e2e/rehearsal-server.spec.ts": {
           "content_hash": "256820402732cfb922ba0653eda78e9e978d911e38f1d61b642bdc4956a95ce6"

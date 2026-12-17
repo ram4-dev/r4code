@@ -83,6 +83,8 @@ import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
 import * as Feedback from "../feedback/FeedbackService.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import * as EnvironmentHandlers from "./toolkits/environment/handlers.ts";
+import * as NotchAccessibilityRegistry from "../notch/NotchAccessibilityRegistry.ts";
+import * as NotchDisplayRegistry from "../notch/NotchDisplayRegistry.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 import * as ThemeHandlers from "./toolkits/theme/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
@@ -1501,16 +1503,38 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX>,
 ) => {
   registeredToolkits.set(toolkit, toolkit);
-  return Layer.effectDiscard(
-    withToolAnalytics(
-      withToolResultCapture(
-        withToolSpans(
-          withClientInput(
-            withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
+  return Layer.effectContext(
+    Effect.gen(function* () {
+      const notchAccessibility = yield* Effect.serviceOption(
+        NotchAccessibilityRegistry.NotchAccessibilityRegistry,
+      );
+      const notchDisplay = yield* Effect.serviceOption(NotchDisplayRegistry.NotchDisplayRegistry);
+      yield* withToolAnalytics(
+        withToolResultCapture(
+          withToolSpans(
+            withClientInput(
+              withAdvertisedSchemas(
+                toolkit,
+                McpServer.registerToolkit(decodeAsAdvertised(toolkit)),
+              ),
+            ),
           ),
         ),
-      ),
-    ),
+      );
+      return Context.merge(
+        Option.match(notchAccessibility, {
+          onNone: () =>
+            Context.empty() as Context.Context<NotchAccessibilityRegistry.NotchAccessibilityRegistry>,
+          onSome: (service) =>
+            Context.make(NotchAccessibilityRegistry.NotchAccessibilityRegistry, service),
+        }),
+        Option.match(notchDisplay, {
+          onNone: () =>
+            Context.empty() as Context.Context<NotchDisplayRegistry.NotchDisplayRegistry>,
+          onSome: (service) => Context.make(NotchDisplayRegistry.NotchDisplayRegistry, service),
+        }),
+      );
+    }),
   ).pipe(
     Layer.provide(
       provideRegistrationServices<

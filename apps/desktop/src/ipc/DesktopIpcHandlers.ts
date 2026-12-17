@@ -103,6 +103,7 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(NotchIpc.showNotchPanel);
   yield* ipc.handle(NotchIpc.getNotchLayout);
   yield* ipc.handle(NotchIpc.getNotchLocked);
+  yield* ipc.handle(NotchIpc.requestNotchAccessibility);
   yield* PreviewIpc.installPreviewEventForwarding();
 
   yield* ipc.handle(AppActivationIpc.setReady);

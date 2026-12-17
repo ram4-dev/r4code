@@ -1,8 +1,17 @@
 import { NotchLayoutSchema, NotchPanelState } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Electron from "electron";
 
+import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
+import * as ElectronShell from "../../electron/ElectronShell.ts";
 import * as DesktopNotch from "../../notch/DesktopNotch.ts";
+import {
+  isAccessibilityTrusted,
+  notifyNotchAccessibilityChanged,
+  requestMacNotchAccessibility,
+} from "../../notch/notchAccessibility.ts";
+import * as MacPermissions from "../../permissions/MacPermissions.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 import * as IpcChannels from "../channels.ts";
 
@@ -43,5 +52,31 @@ export const getNotchLocked = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.notch.getLocked")(function* () {
     const notch = yield* DesktopNotch.DesktopNotch;
     return yield* notch.locked;
+  }),
+});
+
+export const requestNotchAccessibility = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.REQUEST_NOTCH_ACCESSIBILITY_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.notch.requestAccessibility")(function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    if (environment.platform !== "darwin") return;
+    const trusted = requestMacNotchAccessibility(environment);
+    notifyNotchAccessibilityChanged();
+    if (trusted === true) return;
+    const shell = yield* ElectronShell.ElectronShell;
+    const permissions = yield* MacPermissions.MacPermissions;
+    const opened = yield* shell.openSystemSettings("accessibility");
+    if (!opened) return;
+    const owner =
+      (
+        Electron as {
+          readonly BrowserWindow?: {
+            readonly getFocusedWindow?: () => Electron.BrowserWindow | null;
+          };
+        }
+      ).BrowserWindow?.getFocusedWindow?.() ?? null;
+    yield* permissions.showHelper("accessibility", owner, () => isAccessibilityTrusted() === true);
   }),
 });

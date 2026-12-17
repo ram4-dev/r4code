@@ -1,12 +1,21 @@
 import { useRouter } from "@tanstack/react-router";
+import type { NotchDisplayPreference, NotchDisplayRevision, NotchLayout } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
-import { useClientSettings } from "../../hooks/useSettings";
+import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
+import {
+  acknowledgeNotchDisplayRevision,
+  getClientId,
+  setNotchDisplayPreference,
+} from "../../lib/backgroundActivityReporter";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { usePrimaryEnvironmentId } from "../../state/environments";
+import { notchDisplayEnvironment } from "../../state/notchDisplay";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useEnvironmentQuery } from "../../state/query";
 import {
   notchChannelName,
   type NotchChannelMessage,
@@ -52,12 +61,26 @@ export function NotchDecisionCoordinator() {
     surface: current.notchDecisionSurface,
     silent: current.notchDecisionSilent,
     expiryMinutes: current.notchDecisionExpiryMinutes,
+    display: current.notchDisplay,
   }));
   const answer = useAtomCommand(serverEnvironment.answerWorkflowQuestion, {
     label: "notch answer",
     reportFailure: false,
   });
   const bridge = window.desktopBridge;
+  const notchSupported =
+    bridge !== undefined &&
+    typeof bridge.getClientPlatform === "function" &&
+    bridge.getClientPlatform() === "darwin";
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const [clientId] = useState(() => getClientId());
+  const notchDisplayQuery = useEnvironmentQuery(
+    notchSupported && primaryEnvironmentId !== null
+      ? notchDisplayEnvironment.state({ environmentId: primaryEnvironmentId, input: { clientId } })
+      : null,
+  );
+  const serverNotchDisplay = notchDisplayQuery.data?.display;
+  const serverNotchRevision = notchDisplayQuery.data?.revision;
 
   const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
   const [picked, setPicked] = useState<string | null>(null);
@@ -68,7 +91,8 @@ export function NotchDecisionCoordinator() {
   const [locked, setLocked] = useState<boolean | null>(null);
   // Any lock state but a confirmed "not locked" hides the decision's text and actions.
   const screenLocked = locked !== false;
-  const [menuBarHeight, setMenuBarHeight] = useState<number | null>(null);
+  const [layout, setLayout] = useState<NotchLayout | null>(null);
+  const [pointer, setPointer] = useState<{ readonly x: number; readonly y: number } | null>(null);
   const [contentHeight, setContentHeight] = useState(0);
   const [channelToken, setChannelToken] = useState<string | null>(null);
 
@@ -105,7 +129,9 @@ export function NotchDecisionCoordinator() {
     expanded,
     pending,
     problem,
-    menuBarHeight,
+    menuBarHeight: layout?.menuBarHeight ?? null,
+    ...(layout?.topBand === undefined ? {} : { topBand: layout.topBand }),
+    ...(layout?.accessibility === undefined ? {} : { accessibility: layout.accessibility }),
   });
 
   const channel = useRef<BroadcastChannel | null>(null);
@@ -258,6 +284,9 @@ export function NotchDecisionCoordinator() {
       case "height":
         setContentHeight(message.height);
         return;
+      case "pointer":
+        setPointer(message.pointer);
+        return;
       case "ready": {
         const latest = latestView.current;
         if (latest !== null) {
@@ -273,6 +302,28 @@ export function NotchDecisionCoordinator() {
         return;
     }
   });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports the notch display preference so the server can answer MCP reads
+  useEffect(() => {
+    if (!notchSupported) return;
+    setNotchDisplayPreference(settings.display);
+  }, [notchSupported, settings.display]);
+
+  const applyServerNotchDisplay = useEffectEvent(
+    (display: NotchDisplayPreference, revision: NotchDisplayRevision) => {
+      acknowledgeNotchDisplayRevision(revision);
+      if (display === settings.display) return;
+      void updateClientSettings({ notchDisplay: display });
+    },
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the server pushes a notch display change made through MCP into this device's client settings
+  useEffect(() => {
+    if (!notchSupported || serverNotchDisplay === undefined || serverNotchRevision === undefined) {
+      return;
+    }
+    applyServerNotchDisplay(serverNotchDisplay, serverNotchRevision);
+  }, [notchSupported, serverNotchDisplay, serverNotchRevision]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the notch window is another renderer of this app, reachable only through the channel the host names
   useEffect(() => {
@@ -321,11 +372,25 @@ export function NotchDecisionCoordinator() {
   useEffect(() => {
     if (!bridge) return;
     let live = true;
-    void bridge.getNotchLayout().then((value) => {
-      if (live) setMenuBarHeight(value?.menuBarHeight ?? null);
+    const apply = (value: NotchLayout | null) => {
+      if (live) setLayout(value);
+    };
+    const refresh = () => {
+      void bridge
+        .getNotchLayout()
+        .then(apply)
+        .catch(() => undefined);
+    };
+    refresh();
+    const stop = bridge.onNotchAccessibilityChange?.((value) => {
+      if (value === null) refresh();
+      else apply(value);
     });
+    window.addEventListener("focus", refresh);
     return () => {
       live = false;
+      stop?.();
+      window.removeEventListener("focus", refresh);
     };
   }, [bridge]);
 
@@ -356,10 +421,16 @@ export function NotchDecisionCoordinator() {
   useEffect(() => {
     void bridge?.setNotchPanel(
       wantsPanel
-        ? { visible: true, count: open.length, height: Math.round(contentHeight) }
-        : { visible: false, count: 0, height: 0 },
+        ? {
+            visible: true,
+            count: open.length,
+            height: Math.round(contentHeight),
+            notchDisplay: settings.display,
+            ...(pointer === null ? {} : { pointer }),
+          }
+        : { visible: false, count: 0, height: 0, notchDisplay: settings.display },
     );
-  }, [bridge, wantsPanel, open.length, contentHeight]);
+  }, [bridge, wantsPanel, open.length, contentHeight, pointer, settings.display]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the system notification center is an external surface that only changes with the decisions it announces
   useEffect(() => {

@@ -54,6 +54,7 @@ import {
   ProviderInstanceId,
   ProviderDriverKind,
 } from "./providerInstance.ts";
+import { DEFAULT_NOTCH_DISPLAY_PREFERENCE, NotchDisplayPreference } from "./notchDisplay.ts";
 import { PullRequestMergeMethod } from "./pullRequest.ts";
 import {
   CloudSpeechModelId,
@@ -454,6 +455,9 @@ export const ClientSettingsSchema = Schema.Struct({
   notchDecisionSilent: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   notchDecisionExpiryMinutes: NotchDecisionExpiryMinutes.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_NOTCH_DECISION_EXPIRY_MINUTES)),
+  ),
+  notchDisplay: NotchDisplayPreference.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_NOTCH_DISPLAY_PREFERENCE)),
   ),
   diffColorScheme: DiffColorScheme.pipe(
     Schema.withDecodingDefault(Effect.succeed("red-green" as const)),
@@ -2217,6 +2221,7 @@ export const ClientSettingsPatch = Schema.Struct({
   notchDecisionSurface: Schema.optionalKey(NotchDecisionSurface),
   notchDecisionSilent: Schema.optionalKey(Schema.Boolean),
   notchDecisionExpiryMinutes: Schema.optionalKey(NotchDecisionExpiryMinutes),
+  notchDisplay: Schema.optionalKey(NotchDisplayPreference),
   diffColorScheme: Schema.optionalKey(DiffColorScheme),
   chatWidth: Schema.optionalKey(ChatWidth),
   htmlPreviewWidth: Schema.optionalKey(HtmlPreviewWidth),

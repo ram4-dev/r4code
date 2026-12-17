@@ -237,6 +237,28 @@ workflow(
   NodeFS.writeFileSync(noModelPath, "#!/bin/sh\nexit 1\n");
   NodeFS.chmodSync(noModelPath, 0o755);
 
+  const workflowDefinitions = NodePath.join(home, "workflows");
+  NodeFS.mkdirSync(workflowDefinitions, { recursive: true });
+  NodeFS.writeFileSync(
+    NodePath.join(workflowDefinitions, "notch-decision.ts"),
+    `const { workflow, ask } = T3;
+export default workflow(
+  "notch-decision",
+  { version: 1, payload: Schema.Struct({ title: Schema.String }), returns: Schema.String },
+  Effect.fn(function* (payload) {
+    const answer = yield* ask("choose", {
+      title: payload.title,
+      choices: ["Ship", "Hold"],
+    });
+    return Option.match(answer, {
+      onNone: () => "withdrawn",
+      onSome: (it) => it.choice,
+    });
+  }),
+);
+`,
+  );
+
   const settings = {
     defaultModelSelection: { instanceId: "devReplay", model: "showcase" },
     linkedEnvironmentsEnabled: true,

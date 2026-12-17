@@ -244,6 +244,8 @@ export const writes = <P, A, E, R>(
   options?: {
     /** Whether a linked caller may make it, as for uploads its own sends need. */
     readonly linkedCallers?: "allowed";
+    /** Names what a fenced link cannot do, after "it cannot". */
+    readonly what?: string;
   },
 ) =>
   rememberDeclaration(
@@ -253,7 +255,10 @@ export const writes = <P, A, E, R>(
           Effect.tap((caller) =>
             options?.linkedCallers === "allowed"
               ? Effect.void
-              : assertNotLinked(caller, "change this environment's scheduled tasks"),
+              : assertNotLinked(
+                  caller,
+                  options?.what ?? "change this environment's scheduled tasks",
+                ),
           ),
           Effect.flatMap(() => handle(params)),
         ),
@@ -519,8 +524,11 @@ export const writesOwnerOnly = <P, A, E, R>(
     Effect.tap((caller) =>
       Effect.gen(function* () {
         if (caller.scope.thread !== undefined) {
-          const bots = yield* ProjectBotRegistry.ProjectBotRegistry;
-          if (yield* bots.isBotThread(caller.scope.thread.threadId)) {
+          const bots = yield* Effect.serviceOption(ProjectBotRegistry.ProjectBotRegistry);
+          if (
+            Option.isSome(bots) &&
+            (yield* bots.value.isBotThread(caller.scope.thread.threadId))
+          ) {
             return yield* new OrchestratorMcpFailure({
               code: "capability_denied",
               message: `This thread is a project bot's run, so it cannot ${what}.`,

@@ -145,7 +145,7 @@
         },
         "apps::server::src::mcp::sharedProjectConfinement::confineSharedProjectAgent": {
           "file": "apps/server/src/mcp/sharedProjectConfinement.ts",
-          "signature_hash": "b0de92aaf898baca3f7b38c75e83c2a0e2b001223bbecc7dc8a6ee7007af205f"
+          "signature_hash": "97654c0d29a058396cfd460c902faee179d9039a38cd1f7a55a20cb876533f24"
         }
       }
     },

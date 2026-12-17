@@ -44,7 +44,7 @@
     "invariant.notch_hides_locked_decisions": {
       "verifier_files": {
         "apps/desktop/src/notch/DesktopNotchLock.test.ts": {
-          "content_hash": "67f8e76f9915ba527349e058fbd41be1b2c268a11adf6ff5d9d94266f55096db"
+          "content_hash": "7fe1446c42b1c5dc198a3fd1156b7a2528806345f5d77038ad165928b9b35a67"
         },
         "apps/web/src/components/notch/NotchDecisionCoordinatorLock.browser.test.tsx": {
           "content_hash": "5d4ac52c306cf7015bc22148b8c3b08d826f5ce480094e004499f2caaffb3fb2"
@@ -54,6 +54,13 @@
         },
         "apps/web/src/components/notch/notchLock.logic.test.ts": {
           "content_hash": "c6abe24e38d36077ebaa0b3a9ca2edfea16b680c3df91a331400fd87ef055954"
+        }
+      }
+    },
+    "invariant.notch_surface_clears_menu_bar": {
+      "verifier_files": {
+        "apps/desktop/src/notch/notchSurfaceClearance.test.ts": {
+          "content_hash": "2fe2d6af260b0e692e82fe2f40ed58cd8f67176cdad939a2a6baa814fd7fae75"
         }
       }
     },
@@ -86,13 +93,6 @@
       "verifier_files": {
         "apps/server/src/orchestration-v2/RuntimeAnswerDeliveryTracking.test.ts": {
           "content_hash": "90894fb368c12bde8f1835fd834001edf0862f9a8e9873bcdbf068c9ad7116aa"
-        }
-      }
-    },
-    "invariant.notch_surface_clears_menu_bar": {
-      "verifier_files": {
-        "apps/desktop/src/notch/notchSurfaceClearance.test.ts": {
-          "content_hash": "2fe2d6af260b0e692e82fe2f40ed58cd8f67176cdad939a2a6baa814fd7fae75"
         }
       }
     },

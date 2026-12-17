@@ -134,6 +134,34 @@ describe("thread calls end once", () => {
     ),
   );
 
+  it.effect(
+    "a provider stop that dies during hangup still ends the call and frees the thread",
+    () =>
+      Effect.gen(function* () {
+        const { native } = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const { service, native } = yield* makeHarness({ stopFailsOnce: true });
+            const { callId } = yield* service.start({ threadId, offerSdp: "offer" }, owner);
+            const events = yield* collect(service.watch({ threadId, callId }, owner));
+            const exit = yield* Effect.exit(service.hangup({ threadId, callId }, owner));
+            assert.strictEqual(Exit.isFailure(exit), true);
+            assert.deepStrictEqual(yield* Fiber.join(events), [
+              { type: "live" },
+              { type: "ended", reason: "hangup" },
+            ]);
+            assert.strictEqual(native.stops, 1);
+            const again = yield* service.hangup({ threadId, callId }, owner).pipe(Effect.flip);
+            assert.strictEqual(again.reason, "not-found");
+            assert.strictEqual(native.stops, 1);
+            yield* service.start({ threadId, offerSdp: "again" }, owner);
+            assert.strictEqual(native.starts, 2);
+            return { native };
+          }),
+        );
+        assert.strictEqual(native.stops, 2);
+      }),
+  );
+
   it.effect("closing the service stops every call still active, once", () =>
     Effect.gen(function* () {
       const { native } = yield* Effect.scoped(

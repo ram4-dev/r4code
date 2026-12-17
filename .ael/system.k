@@ -1445,7 +1445,7 @@ impl.Bind(ref.invariant("voice_quoted_result_blocks_tasks")) {
 
 impl.Bind(ref.invariant("thread_call_ends_once")) {
     verified_by = [
-        impl.file("apps/server/src/threadCall/ThreadCallEndsOnce.test.ts", purpose = "Covers one call per thread, hangup ending once with one provider stop, service close stopping active and negotiating calls, provider closed/error mapping with one hangup only on error, access revocation hangup, real sideband close code mapping, and OpenAiRealtimeVoice hanging up once on an empty answer or interrupted read.")
+        impl.file("apps/server/src/threadCall/ThreadCallEndsOnce.test.ts", purpose = "Covers one call per thread, hangup ending once with one provider stop, a dying provider stop still ending the call and freeing the thread, service close stopping active and negotiating calls, provider closed/error mapping with one hangup only on error, access revocation hangup, real sideband close code mapping, and OpenAiRealtimeVoice hanging up once on an empty answer or interrupted read.")
     ]
 }
 
@@ -1512,6 +1512,6 @@ impl.Bind(ref.invariant("notch_hides_locked_decisions")) {
         impl.file("apps/desktop/src/notch/DesktopNotchLock.test.ts", purpose = "Covers lock broadcast to every window, startup locked state, unknown treated as locked, and lock tracking on platforms without a notch.")
         impl.file("apps/web/src/components/notch/notchLock.logic.test.ts", purpose = "Covers locked views hiding title, choices, thread link, and next action, redaction, lock precedence in answer blocking, hidden titles, and neutral notifications.")
         impl.file("apps/web/src/components/notch/NotchPanelLock.browser.test.tsx", purpose = "Covers the panel hiding actions while locked and following pushed lock changes without host IPC.")
-        impl.file("apps/web/src/components/notch/NotchDecisionCoordinatorLock.browser.test.tsx", purpose = "Covers the coordinator drawing a locked view with no decision text or actions until the lock is confirmed off and refusing answers when the lock recheck is locked or unreadable.")
+        impl.file("apps/web/src/components/notch/NotchDecisionCoordinatorLock.browser.test.tsx", purpose = "Covers the coordinator drawing a locked view with no decision text or actions until the lock is confirmed off and refusing answers when the lock recheck is locked, unknown, or unreadable.")
     ]
 }

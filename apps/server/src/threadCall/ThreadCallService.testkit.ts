@@ -139,6 +139,8 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options?: {
   readonly voiceGated?: true;
   /** Runs the real OpenAI adapter behind the service over an in-memory sideband. */
   readonly voice?: "real";
+  /** The provider's first stop dies, as an adapter failure would during a hangup. */
+  readonly stopFailsOnce?: true;
   /** Builds the service layer into this scope instead of the test's. */
   readonly scope?: Scope.Scope;
 }) {
@@ -243,9 +245,12 @@ export const makeHarness = Effect.fn("makeHarness")(function* (options?: {
                 return {
                   answerSdp: "answer-sdp",
                   closed: Deferred.await(providerClosed),
-                  stop: Effect.sync(() => void (native.stops += 1)).pipe(
-                    Effect.andThen(Deferred.succeed(native.stopped, undefined)),
-                  ),
+                  stop: Effect.sync(() => {
+                    native.stops += 1;
+                    if (options?.stopFailsOnce && native.stops === 1) {
+                      throw new Error("provider stop failed");
+                    }
+                  }).pipe(Effect.andThen(Deferred.succeed(native.stopped, undefined))),
                 };
               }),
           },

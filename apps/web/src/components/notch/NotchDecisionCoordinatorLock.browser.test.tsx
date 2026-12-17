@@ -71,7 +71,7 @@ function openChannel(token: string) {
   };
 }
 
-const bridgeFor = (getNotchLocked: () => Promise<boolean>) => ({
+const bridgeFor = (getNotchLocked: () => Promise<boolean | null>) => ({
   showNotchPanel: (visible: boolean) => Promise.resolve(visible ? "coord-lock-token" : null),
   setNotchPanel: () => Promise.resolve(),
   getNotchLocked: vi.fn(getNotchLocked),
@@ -122,12 +122,16 @@ describe("NotchDecisionCoordinator lock hiding", () => {
   });
 
   it.each([
-    { name: "locked", recheck: () => Promise.resolve(true) },
-    { name: "unreadable", recheck: () => Promise.reject(new Error("lock state unavailable")) },
+    { name: "locked", recheck: (): Promise<boolean | null> => Promise.resolve(true) },
+    { name: "unknown", recheck: (): Promise<boolean | null> => Promise.resolve(null) },
+    {
+      name: "unreadable",
+      recheck: (): Promise<boolean | null> => Promise.reject(new Error("lock state unavailable")),
+    },
   ])("refuses an answer when the lock recheck is $name", async ({ recheck }) => {
     state.answer.mockReset();
     state.answer.mockResolvedValue({ _tag: "Success" });
-    let current: () => Promise<boolean> = () => Promise.resolve(false);
+    let current: () => Promise<boolean | null> = () => Promise.resolve(false);
     const bridge = bridgeFor(() => current());
     using _bridge = stubGlobal("desktopBridge", bridge);
     await using _screen = await render(<NotchDecisionCoordinator />);

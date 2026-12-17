@@ -35,6 +35,31 @@ const home = (() => {
   }
 })();
 
+const checkInheritedFds = () => {
+  let entries;
+  try {
+    entries = preloadFs.readdirSync("/proc/self/fd");
+  } catch {
+    throw policyError("inspect inherited file descriptors", "/proc/self/fd");
+  }
+  for (const entry of entries) {
+    if (!/^[0-9]+$/.test(entry)) continue;
+    const fd = Number(entry);
+    if (fd <= 4) continue;
+    let info;
+    try {
+      info = preloadFs.readFileSync("/proc/self/fdinfo/" + fd, "utf8");
+    } catch {
+      continue;
+    }
+    const match = /^flags:\s+([0-7]+)$/m.exec(info);
+    if (!match) throw policyError("inspect inherited file descriptor", fd);
+    const flags = parseInt(match[1], 8);
+    if ((flags & 524288) === 0) throw policyError("inherited file descriptor", fd);
+  }
+};
+checkInheritedFds();
+
 const writableRoots = ["userdata", "tmp"].map((name) => preloadPath.join(home, name));
 const isWithinWritableRoot = (resolved) =>
   writableRoots.some(
@@ -903,6 +928,34 @@ const denyNetwork = (what) => {
 };
 
 const nodeNet = require("node:net");
+const allowedSocketFds = new Set([0, 1, 2, 3, 4]);
+nodeNet.Socket = new Proxy(nodeNet.Socket, {
+  construct(target, args, newTarget) {
+    const options = args[0];
+    if (
+      options !== null &&
+      typeof options === "object" &&
+      "fd" in options &&
+      options.fd !== undefined &&
+      (typeof options.fd !== "number" || !allowedSocketFds.has(options.fd))
+    ) {
+      throw denyNetwork("net.Socket({ fd })");
+    }
+    return Reflect.construct(target, args, newTarget);
+  },
+});
+const nodeTty = require("node:tty");
+if (typeof nodeTty.WriteStream === "function") {
+  nodeTty.WriteStream = new Proxy(nodeTty.WriteStream, {
+    construct(target, args, newTarget) {
+      const fd = args[0];
+      if (typeof fd !== "number" || fd < 0 || fd > 2) {
+        throw policyError("tty.WriteStream", fd);
+      }
+      return Reflect.construct(target, args, newTarget);
+    },
+  });
+}
 const listenRaw = process.env.R4CODE_REHEARSAL_LISTEN ?? "";
 const listenSeparator = listenRaw.lastIndexOf(":");
 const ownHost = listenSeparator >= 0 ? listenRaw.slice(0, listenSeparator) : "";

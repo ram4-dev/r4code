@@ -1,6 +1,10 @@
 import * as NetService from "@t3tools/shared/Net";
 import { Distribution } from "@t3tools/shared/distribution";
-import { isWildcardHost, normalizeHostname } from "@t3tools/shared/hostClassification";
+import {
+  isLocalLoopbackHost,
+  isWildcardHost,
+  normalizeHostname,
+} from "@t3tools/shared/hostClassification";
 import {
   OtlpHeadersFromString,
   OtlpProtocol,
@@ -377,6 +381,39 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   }
   const serverTracePath = env.traceFile ?? derivedPaths.serverTracePath;
   const rehearsal = Option.getOrElse(normalizedFlags.rehearsal, () => false);
+  if (rehearsal) {
+    if (Option.getOrElse(normalizedFlags.lan, () => false) || env.lan === true) {
+      const message = "Rehearsal mode is local-only and refuses --lan or T3CODE_LAN.";
+      return yield* new CliError.UserError({ cause: message, userMessage: message });
+    }
+    if (
+      Option.getOrElse(normalizedFlags.tailscaleServeEnabled, () => false) ||
+      env.tailscaleServeEnabled === true ||
+      bootstrap?.tailscaleServeEnabled === true
+    ) {
+      const message =
+        "Rehearsal mode is local-only and refuses --tailscale-serve or T3CODE_TAILSCALE_SERVE.";
+      return yield* new CliError.UserError({ cause: message, userMessage: message });
+    }
+    const requestedHost = Option.getOrElse(
+      resolveOptionPrecedence(
+        normalizedFlags.host,
+        Option.fromUndefinedOr(env.host),
+        Option.fromUndefinedOr(bootstrap?.host),
+      ),
+      () => undefined,
+    );
+    if (requestedHost !== undefined) {
+      const normalizedHost =
+        normalizeHostname(requestedHost) === "localhost"
+          ? "127.0.0.1"
+          : normalizeHostname(requestedHost);
+      if (!isLocalLoopbackHost(normalizedHost)) {
+        const message = `Rehearsal mode is local-only and only listens on loopback; refusing --host ${requestedHost}.`;
+        return yield* new CliError.UserError({ cause: message, userMessage: message });
+      }
+    }
+  }
   if (options?.prepareDirectories !== false) {
     if (!rehearsal) yield* fs.makeDirectory(cwd, { recursive: true });
     yield* ServerConfig.ensureServerDirectories(derivedPaths, { rehearsal });

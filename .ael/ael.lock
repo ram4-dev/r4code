@@ -45,10 +45,10 @@
           "content_hash": "465ddd2f82038120556f32b6bd95e668e8fa56bbbffaf130bf66e2b2703664e7"
         },
         "apps/server/src/rehearsal/RehearsalSupervisor.test.ts": {
-          "content_hash": "8952b1101a3c9527e9103ce0cfb67c96ab2d57f038e906e8e2054470c4ae7cb8"
+          "content_hash": "297782429952db3c7dbfb5e4898ae7f094d7e81b34bb3101ee55e1313ad16dc1"
         },
         "scripts/e2e/rehearsal-server.spec.ts": {
-          "content_hash": "8787c257a9d8bec54c5999299d8ec40c5833dae803313609fc905670b0448d2a"
+          "content_hash": "161d4c9bd4eabb3744964bae734f3c22d431ce2150e8ce7efaeb3efaf2f5d858"
         }
       }
     },

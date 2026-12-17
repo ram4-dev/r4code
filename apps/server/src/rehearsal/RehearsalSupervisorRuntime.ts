@@ -5,12 +5,14 @@ import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 
+import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import { rehearsalWritableDirectories } from "./RehearsalBoundaries.ts";
 import {
   buildRehearsalOsSandboxCommand,
   resolveRehearsalOsSandbox,
+  sanitizeRehearsalInheritedFileDescriptors,
   verifyRehearsalOsSandbox,
 } from "./RehearsalOsSandbox.ts";
 import {
@@ -253,6 +255,11 @@ export const runRehearsalSupervisorProcess = async (
 ): Promise<number> => {
   const env = input.env ?? process.env;
   const platform = HostProcess.Platform.defaultValue();
+  if (!isLocalLoopbackHost(input.host)) {
+    throw new Error(
+      `Rehearsal mode only listens on loopback and refuses host ${JSON.stringify(input.host)}.`,
+    );
+  }
   const gitExecutable = resolveSupervisorGitExecutable(env);
   if (gitExecutable === undefined) {
     throw new Error("Rehearsal mode requires a git executable on PATH.");
@@ -265,6 +272,7 @@ export const runRehearsalSupervisorProcess = async (
   if ("error" in resolution) {
     throw new Error(resolution.error);
   }
+  sanitizeRehearsalInheritedFileDescriptors();
   const nodeExecutable = resolveRealPath(input.executable ?? process.execPath);
   const siblingArgs = input.argv ?? process.argv.slice(1);
   const nodeArgs = [
@@ -347,6 +355,11 @@ export const runRehearsalSupervisorProcess = async (
       stdio: ["inherit", "inherit", "inherit", httpFd, "pipe"],
     });
     child = runningChild;
+    const childExitPromise = new Promise<number>((resolve, reject) => {
+      runningChild.once("error", reject);
+      runningChild.once("exit", (code, signal) => resolve(code ?? (signal === null ? 1 : 1)));
+    });
+    void childExitPromise.catch(() => undefined);
     await closeNodeServer(httpListener);
     httpListener = undefined;
     const parentControl = runningChild.stdio[4];
@@ -383,12 +396,7 @@ export const runRehearsalSupervisorProcess = async (
     onSigterm = () => forwardSignal?.("SIGTERM");
     process.on("SIGINT", onSigint);
     process.on("SIGTERM", onSigterm);
-    return await new Promise<number>((resolve, reject) => {
-      runningChild.once("error", reject);
-      runningChild.once("exit", (code, signal) => {
-        resolve(code ?? (signal === null ? 1 : 1));
-      });
-    });
+    return await childExitPromise;
   } finally {
     await cleanup();
   }

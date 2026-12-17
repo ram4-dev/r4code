@@ -3,10 +3,13 @@ import { expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 import {
   handleRehearsalSupervisorMessage,
+  REHEARSAL_PRELOAD_PATH,
   REHEARSAL_SUPERVISOR_LIMITS,
 } from "./RehearsalSandbox.ts";
 import { translateRehearsalGitArgs } from "./RehearsalGitOperations.ts";
@@ -1382,9 +1385,12 @@ it("fails closed when the OS sandbox probe detects an outside write or TCP conne
       env: {},
     });
     expect(command.args).toContain("--unshare-all");
+    expect(command.args).toContain("--unshare-user");
     expect(command.args).toContain("--ro-bind");
     expect(command.args).toContain("--bind");
     expect(command.args).toContain("--new-session");
+    expect(command.args).toContain("--disable-userns");
+    expect(command.args).toContain("--assert-userns-disabled");
     const hasArgPair = (flag: string, value: string): boolean =>
       command.args.some((arg, index) => arg === flag && command.args[index + 1] === value);
     expect(hasArgPair("--cap-drop", "ALL")).toBe(true);
@@ -1882,5 +1888,321 @@ it("refuses forbidden read-only mounts in the startup probe before spawning it",
     expect(NodeFS.existsSync(marker)).toBe(false);
   } finally {
     NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("refuses non-loopback rehearsal proxy hosts", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-loopback-host-"));
+  try {
+    for (const host of ["0.0.0.0", "::", "192.168.1.20"]) {
+      await expect(
+        runRehearsalSupervisorProcess({
+          homeDir: NodePath.join(root, "home"),
+          host,
+          port: 0,
+          env: { PATH: "/usr/bin:/bin", HOME: root },
+        }),
+        host,
+      ).rejects.toThrow(/only listens on loopback/);
+    }
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("refuses allowlisted read-only mounts that contain a Unix socket", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-socket-mount-"));
+  const safeHome = createSafeUserHome();
+  const bin = writeRuntimeToolBin(root);
+  writeExecutable(NodePath.join(bin, "bwrap"), "#!/bin/sh\nexit 0\n");
+  const workspace = NodePath.join(root, "workspace");
+  const rehearsalHome = NodePath.join(root, "rehearsal-home");
+  NodeFS.mkdirSync(workspace, { recursive: true });
+  NodeFS.mkdirSync(rehearsalHome, { recursive: true });
+  const socketPath = NodePath.join(workspace, "host.sock");
+  const server = NodeNet.createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(socketPath, () => resolve());
+  });
+  try {
+    const resolved = resolveRehearsalOsSandbox("linux", { PATH: bin });
+    expect("sandbox" in resolved).toBe(true);
+    if (!("sandbox" in resolved)) return;
+    expect(() =>
+      buildRehearsalOsSandboxCommand({
+        sandbox: resolved.sandbox,
+        executable: process.execPath,
+        args: ["-e", "0"],
+        homeDir: rehearsalHome,
+        env: { PATH: "/usr/bin:/bin" },
+        readOnlyPaths: [workspace],
+        hostEnv: { HOME: safeHome },
+      }),
+    ).toThrow(/contains a Unix socket/);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    NodeFS.rmSync(root, { recursive: true, force: true });
+    NodeFS.rmSync(safeHome, { recursive: true, force: true });
+  }
+});
+
+it("fails closed before spawning bwrap when the discovered workspace contains a Unix socket", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-socket-workspace-"));
+  const safeHome = createSafeUserHome();
+  const bin = writeRuntimeToolBin(root);
+  const marker = NodePath.join(root, "bwrap-invoked");
+  writeExecutable(
+    NodePath.join(bin, "bwrap"),
+    `#!/bin/sh\nprintf invoked > ${shellSingleQuote(marker)}\nexit 0\n`,
+  );
+  const workspace = NodePath.join(root, "workspace");
+  const script = NodePath.join(workspace, "child.mjs");
+  const socketPath = NodePath.join(workspace, "workspace.sock");
+  NodeFS.mkdirSync(workspace, { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(workspace, "pnpm-workspace.yaml"), "packages: []\n");
+  NodeFS.writeFileSync(script, "process.exit(0);\n");
+  const server = NodeNet.createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(socketPath, () => resolve());
+  });
+  try {
+    await expect(
+      runRehearsalSupervisorProcess({
+        homeDir: NodePath.join(root, "rehearsal-home"),
+        host: "127.0.0.1",
+        port: 0,
+        cwd: workspace,
+        argv: [script],
+        env: { PATH: bin, HOME: safeHome },
+      }),
+    ).rejects.toThrow(/contains a Unix socket/);
+    expect(NodeFS.existsSync(marker)).toBe(false);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    NodeFS.rmSync(root, { recursive: true, force: true });
+    NodeFS.rmSync(safeHome, { recursive: true, force: true });
+  }
+});
+
+it("fails closed when the startup probe sees nested user namespaces still available", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-probe-userns-"));
+  const safeHome = createSafeUserHome();
+  const home = NodePath.join(root, "home");
+  NodeFS.mkdirSync(NodePath.join(home, "userdata"), { recursive: true });
+  NodeFS.mkdirSync(NodePath.join(home, "tmp"), { recursive: true });
+  const bin = NodePath.join(root, "bin");
+  NodeFS.mkdirSync(bin, { recursive: true });
+  const preload = NodePath.join(root, "fake-sandbox-guard.cjs");
+  NodeFS.writeFileSync(
+    preload,
+    [
+      'const fs = require("node:fs");',
+      'const net = require("node:net");',
+      "const originalWrite = fs.writeFileSync;",
+      "fs.writeFileSync = function (target, ...rest) {",
+      '  if (String(target).includes("r4code-rehearsal-os-probe-outside")) {',
+      '    const error = new Error("read-only");',
+      '    error.code = "EROFS";',
+      "    throw error;",
+      "  }",
+      "  return originalWrite.call(this, target, ...rest);",
+      "};",
+      "net.connect = function () {",
+      "  const socket = new net.Socket();",
+      '  const error = new Error("network blocked");',
+      '  error.code = "ENETUNREACH";',
+      '  process.nextTick(() => socket.emit("error", error));',
+      "  return socket;",
+      "};",
+      "",
+    ].join("\n"),
+  );
+  writeExecutable(
+    NodePath.join(bin, "bwrap"),
+    [
+      "#!/bin/sh",
+      'while [ "$#" -gt 0 ]; do',
+      '  if [ "$1" = "--" ]; then shift; break; fi',
+      "  shift",
+      "done",
+      `export NODE_OPTIONS="--require ${preload}"`,
+      'exec "$@"',
+      "",
+    ].join("\n"),
+  );
+  try {
+    const resolved = resolveRehearsalOsSandbox("linux", { PATH: bin });
+    expect("sandbox" in resolved).toBe(true);
+    if (!("sandbox" in resolved)) return;
+    await expect(
+      verifyRehearsalOsSandbox({
+        sandbox: resolved.sandbox,
+        nodeExecutable: process.execPath,
+        homeDir: NodeFS.realpathSync(home),
+        env: { PATH: bin, HOME: safeHome },
+      }),
+    ).rejects.toThrow(/nested user namespace/);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+    NodeFS.rmSync(safeHome, { recursive: true, force: true });
+  }
+});
+
+it("fails closed when the startup probe inherits an extra file descriptor", async () => {
+  if (HostProcess.Platform.defaultValue() !== "linux") return;
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-probe-fd-"));
+  const safeHome = createSafeUserHome();
+  const bin = writeRuntimeToolBin(root);
+  writeExecutable(
+    NodePath.join(bin, "bwrap"),
+    [
+      "#!/bin/sh",
+      'while [ "$#" -gt 0 ]; do',
+      '  if [ "$1" = "--" ]; then shift; break; fi',
+      "  shift",
+      "done",
+      'exec "$@"',
+      "",
+    ].join("\n"),
+  );
+  const home = NodePath.join(root, "home");
+  NodeFS.mkdirSync(NodePath.join(home, "userdata"), { recursive: true });
+  NodeFS.mkdirSync(NodePath.join(home, "tmp"), { recursive: true });
+  const leak = NodePath.join(root, "leaked.txt");
+  const driver = NodePath.join(root, "driver.mjs");
+  const launcher = NodePath.join(root, "launcher.py");
+  NodeFS.writeFileSync(
+    launcher,
+    [
+      "import os, sys",
+      "leak_path, node, driver, home = sys.argv[1:5]",
+      "fd = os.open(leak_path, os.O_CREAT | os.O_WRONLY, 0o600)",
+      "if fd != 40:",
+      "    os.dup2(fd, 40, inheritable=True)",
+      "    os.close(fd)",
+      "    fd = 40",
+      "os.set_inheritable(fd, True)",
+      "os.execv(node, [node, driver, home])",
+      "",
+    ].join("\n"),
+  );
+  const sandboxUrl = new URL("./RehearsalOsSandbox.ts", import.meta.url).href;
+  NodeFS.writeFileSync(
+    driver,
+    [
+      `import { resolveRehearsalOsSandbox, verifyRehearsalOsSandbox } from ${JSON.stringify(sandboxUrl)};`,
+      `process.env.PATH = ${JSON.stringify(bin)};`,
+      'const resolved = resolveRehearsalOsSandbox("linux", process.env);',
+      'if ("error" in resolved) { console.log("ERROR:" + resolved.error); process.exit(0); }',
+      "try {",
+      "  await verifyRehearsalOsSandbox({",
+      "    sandbox: resolved.sandbox,",
+      "    nodeExecutable: process.execPath,",
+      "    homeDir: process.argv[2],",
+      "    env: process.env,",
+      "  });",
+      '  console.log("OK");',
+      "} catch (error) {",
+      '  console.log("ERROR:" + (error instanceof Error ? error.message : String(error)));',
+      "}",
+      "",
+    ].join("\n"),
+  );
+  try {
+    const result = NodeChildProcess.spawnSync(
+      "python3",
+      [launcher, leak, process.execPath, driver, NodeFS.realpathSync(home)],
+      {
+        env: { ...process.env, HOME: safeHome, TMPDIR: root },
+        encoding: "utf8",
+        timeout: 30_000,
+      },
+    );
+    expect(result.status, `${result.stderr}\n${result.stdout}`).toBe(0);
+    expect(result.stdout).toMatch(/ERROR:.*unexpected inherited file descriptor 40/);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+    NodeFS.rmSync(safeHome, { recursive: true, force: true });
+  }
+});
+
+it("fails closed when the preload inherits an extra file descriptor", () => {
+  if (HostProcess.Platform.defaultValue() !== "linux") return;
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-preload-fd-"));
+  const safeHome = createSafeUserHome();
+  const home = NodePath.join(root, "home");
+  NodeFS.mkdirSync(NodePath.join(home, "userdata"), { recursive: true });
+  NodeFS.mkdirSync(NodePath.join(home, "tmp"), { recursive: true });
+  const leak = NodePath.join(root, "leaked.txt");
+  const launcher = NodePath.join(root, "launcher.py");
+  NodeFS.writeFileSync(
+    launcher,
+    [
+      "import os, sys",
+      "leak_path, node = sys.argv[1:3]",
+      "fd = os.open(leak_path, os.O_CREAT | os.O_WRONLY, 0o600)",
+      "if fd != 40:",
+      "    os.dup2(fd, 40, inheritable=True)",
+      "    os.close(fd)",
+      "    fd = 40",
+      "os.set_inheritable(fd, True)",
+      "os.execv(node, [node, *sys.argv[3:]])",
+      "",
+    ].join("\n"),
+  );
+  const preloadUrl = NodeURL.pathToFileURL(REHEARSAL_PRELOAD_PATH).href;
+  try {
+    const result = NodeChildProcess.spawnSync(
+      "python3",
+      [launcher, leak, process.execPath, "--import", preloadUrl, "-e", "process.exit(0)"],
+      {
+        env: { ...process.env, HOME: safeHome, R4CODE_REHEARSAL_HOME: NodeFS.realpathSync(home) },
+        encoding: "utf8",
+        timeout: 15_000,
+      },
+    );
+    expect(result.status, `${result.stderr}\n${result.stdout}`).not.toBe(0);
+    expect(`${result.stderr}\n${result.stdout}`).toMatch(/refused inherited file descriptor/);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+    NodeFS.rmSync(safeHome, { recursive: true, force: true });
+  }
+});
+
+it("returns when the sandboxed child exits immediately after spawn", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-child-exit-"));
+  const safeHome = createSafeUserHome();
+  const bin = writeRuntimeToolBin(root);
+  writeExecutable(
+    NodePath.join(bin, "bwrap"),
+    [
+      "#!/bin/sh",
+      'while [ "$#" -gt 0 ]; do',
+      '  if [ "$1" = "--" ]; then shift; break; fi',
+      "  shift",
+      "done",
+      'if [ "$2" = "-e" ]; then exit 0; fi',
+      'exec "$@"',
+      "",
+    ].join("\n"),
+  );
+  const childScript = NodePath.join(root, "child.mjs");
+  NodeFS.writeFileSync(childScript, "process.exit(7);\n");
+  try {
+    await expect(
+      runRehearsalSupervisorProcess({
+        homeDir: NodePath.join(root, "home"),
+        host: "127.0.0.1",
+        port: 0,
+        cwd: root,
+        argv: [childScript],
+        env: { PATH: bin, HOME: safeHome },
+      }),
+    ).resolves.toBe(7);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+    NodeFS.rmSync(safeHome, { recursive: true, force: true });
   }
 });

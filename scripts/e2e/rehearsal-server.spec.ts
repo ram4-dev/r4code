@@ -1289,3 +1289,178 @@ test("rehearsal entry refuses launches without a verified sandbox", async () => 
     }
   }
 });
+
+test("serve --rehearsal refuses LAN and Tailscale Serve startup options", async () => {
+  const cases: ReadonlyArray<{
+    readonly name: string;
+    readonly args: ReadonlyArray<string>;
+    readonly env: Record<string, string>;
+    readonly pattern: RegExp;
+  }> = [
+    {
+      name: "--lan",
+      args: ["--lan"],
+      env: {},
+      pattern: /Rehearsal mode is local-only and refuses --lan or T3CODE_LAN\./,
+    },
+    {
+      name: "T3CODE_LAN",
+      args: [],
+      env: { T3CODE_LAN: "true" },
+      pattern: /Rehearsal mode is local-only and refuses --lan or T3CODE_LAN\./,
+    },
+    {
+      name: "--tailscale-serve",
+      args: ["--tailscale-serve"],
+      env: {},
+      pattern:
+        /Rehearsal mode is local-only and refuses --tailscale-serve or T3CODE_TAILSCALE_SERVE\./,
+    },
+    {
+      name: "T3CODE_TAILSCALE_SERVE",
+      args: [],
+      env: { T3CODE_TAILSCALE_SERVE: "true" },
+      pattern:
+        /Rehearsal mode is local-only and refuses --tailscale-serve or T3CODE_TAILSCALE_SERVE\./,
+    },
+  ];
+  for (const testCase of cases) {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "r4code-rehearsal-lan-"));
+    const home = NodePath.join(root, "home");
+    NodeFS.mkdirSync(home, { recursive: true });
+    const port = await allocatePort();
+    try {
+      const result = NodeChildProcess.spawnSync(
+        process.execPath,
+        [
+          SERVER_BIN,
+          "serve",
+          "--base-dir",
+          home,
+          "--host",
+          "127.0.0.1",
+          "--port",
+          String(port),
+          "--rehearsal",
+          ...testCase.args,
+        ],
+        {
+          cwd: REPO_ROOT,
+          env: { ...cliEnv(home), TMPDIR: home, ...testCase.env },
+          encoding: "utf8",
+          timeout: 15_000,
+        },
+      );
+      const output = `${result.stdout}\n${result.stderr}`;
+      expect(result.status, `${testCase.name}: ${output}`).not.toBe(0);
+      expect(output, testCase.name).toMatch(testCase.pattern);
+      expect(NodeFS.existsSync(NodePath.join(home, "userdata")), testCase.name).toBe(false);
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("rehearsal strips inherited launcher file descriptors from the sandboxed child", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "r4code-rehearsal-fdleak-"));
+  const userHome = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "r4code-rehearsal-fdhome-"));
+  const leakDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "r4code-rehearsal-fdh-"));
+  const home = NodePath.join(root, "home");
+  const workspace = NodePath.join(root, "workspace");
+  NodeFS.mkdirSync(NodePath.join(home, "userdata"), { recursive: true });
+  NodeFS.mkdirSync(NodePath.join(home, "tmp"), { recursive: true });
+  NodeFS.mkdirSync(workspace, { recursive: true });
+  const leakPath = NodePath.join(leakDir, "leaked.txt");
+  const leakSocket = NodePath.join(leakDir, "leaked.sock");
+  const probe = NodePath.join(workspace, "probe.mjs");
+  const driver = NodePath.join(workspace, "driver.mjs");
+  const launcher = NodePath.join(workspace, "launcher.py");
+  const outputMarker = "__REHEARSAL_FD_LEAK_PROBE__";
+  const probeSource = `
+import * as NodeFS from "node:fs";
+const fds = [];
+for (const entry of NodeFS.readdirSync("/proc/self/fd")) {
+  if (!/^[0-9]+$/.test(entry)) continue;
+  let target = "";
+  try { target = NodeFS.readlinkSync("/proc/self/fd/" + entry); } catch {}
+  fds.push({ fd: Number(entry), target });
+}
+process.stdout.write(${JSON.stringify(outputMarker)} + JSON.stringify({ fds, sandbox: process.env.R4CODE_REHEARSAL_OS_SANDBOX }) + "\\n");
+`;
+  NodeFS.writeFileSync(probe, probeSource);
+  NodeFS.writeFileSync(
+    launcher,
+    [
+      "import os, pty, socket, sys",
+      "leak_path, socket_path, node, driver = sys.argv[1:5]",
+      "file_fd = os.open(leak_path, os.O_CREAT | os.O_WRONLY, 0o600)",
+      "master_fd, slave_fd = pty.openpty()",
+      "unix_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)",
+      "unix_socket.bind(socket_path)",
+      "unix_socket.listen(1)",
+      "kept = []",
+      "for source, target in ((file_fd, 40), (master_fd, 41), (slave_fd, 42), (unix_socket.fileno(), 43)):",
+      "    if source != target:",
+      "        os.dup2(source, target, inheritable=True)",
+      "    os.set_inheritable(target, True)",
+      "    kept.append(target)",
+      "os.execv(node, [node, driver])",
+      "",
+    ].join("\n"),
+  );
+  const runtimeUrl = NodeURL.pathToFileURL(
+    NodePath.join(REPO_ROOT, "apps/server/src/rehearsal/RehearsalSupervisorRuntime.ts"),
+  ).href;
+  NodeFS.writeFileSync(
+    driver,
+    [
+      `import { runRehearsalSupervisorProcess } from ${JSON.stringify(runtimeUrl)};`,
+      'process.env.PATH = "/usr/bin:/bin";',
+      "try {",
+      "  const code = await runRehearsalSupervisorProcess({",
+      `    homeDir: ${JSON.stringify(NodeFS.realpathSync(home))},`,
+      '    host: "127.0.0.1",',
+      `    port: ${await allocatePort()},`,
+      `    cwd: ${JSON.stringify(workspace)},`,
+      `    argv: [${JSON.stringify(probe)}],`,
+      "    env: process.env,",
+      "  });",
+      "  process.exit(code);",
+      "} catch (error) {",
+      "  process.stderr.write(String(error && error.message ? error.message : error));",
+      "  process.exit(1);",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  const result = NodeChildProcess.spawnSync(
+    "python3",
+    [launcher, leakPath, leakSocket, process.execPath, driver],
+    {
+      cwd: REPO_ROOT,
+      env: { ...process.env, HOME: userHome, TMPDIR: root },
+      encoding: "utf8",
+      timeout: 30_000,
+    },
+  );
+  try {
+    expect(result.error).toBeUndefined();
+    expect(result.status, `${result.stderr}\n${result.stdout}`).toBe(0);
+    const markerIndex = result.stdout.lastIndexOf(outputMarker);
+    expect(markerIndex, result.stdout).toBeGreaterThanOrEqual(0);
+    const parsed = JSON.parse(result.stdout.slice(markerIndex + outputMarker.length)) as {
+      readonly sandbox: string;
+      readonly fds: ReadonlyArray<{ readonly fd: number; readonly target: string }>;
+    };
+    expect(parsed.sandbox).toBe("linux-bwrap");
+    const targets = parsed.fds.map((entry) => entry.target);
+    expect(targets).not.toContain(leakPath);
+    expect(targets.some((target) => target.includes("leaked.txt"))).toBe(false);
+    expect(targets.some((target) => target.includes("/dev/ptmx"))).toBe(false);
+    expect(targets.some((target) => target.includes(leakSocket))).toBe(false);
+  } finally {
+    NodeFS.rmSync(leakDir, { recursive: true, force: true });
+    NodeFS.rmSync(root, { recursive: true, force: true });
+    NodeFS.rmSync(userHome, { recursive: true, force: true });
+  }
+});

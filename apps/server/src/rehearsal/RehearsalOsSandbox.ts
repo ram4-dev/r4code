@@ -103,6 +103,111 @@ export interface RehearsalOsSandboxCommand {
 const isWithinRoot = (target: string, root: string): boolean =>
   target === root || target.startsWith(`${root}${NodePath.sep}`);
 
+const O_CLOEXEC = 0o2000000;
+
+const errorCode = (error: unknown): unknown =>
+  typeof error === "object" && error !== null && "code" in error
+    ? (error as { readonly code?: unknown }).code
+    : undefined;
+
+const describeError = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+export const sanitizeRehearsalInheritedFileDescriptors = (): void => {
+  let entries: ReadonlyArray<string>;
+  try {
+    entries = NodeFS.readdirSync("/proc/self/fd");
+  } catch (error) {
+    throw new Error(
+      `Rehearsal mode could not inspect inherited file descriptors: ${describeError(error)}`,
+      { cause: error },
+    );
+  }
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    const fd = Number(entry);
+    if (fd <= 2) continue;
+    let flags: number;
+    try {
+      const info = NodeFS.readFileSync(`/proc/self/fdinfo/${fd}`, "utf8");
+      const match = /^flags:\s+([0-7]+)$/m.exec(info);
+      if (match?.[1] === undefined) continue;
+      flags = Number.parseInt(match[1], 8);
+    } catch {
+      continue;
+    }
+    if ((flags & O_CLOEXEC) !== 0) continue;
+    try {
+      NodeFS.closeSync(fd);
+    } catch {
+      // Best-effort close; a transient readdir descriptor may already be gone.
+    }
+  }
+};
+
+const isPermissionError = (error: unknown): boolean => {
+  const code = errorCode(error);
+  return code === "EACCES" || code === "EPERM";
+};
+
+const findRehearsalMountSocket = (root: string, allowUnreadable: boolean): string | undefined => {
+  let stats: NodeFS.Stats;
+  try {
+    stats = NodeFS.lstatSync(root);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return undefined;
+    throw new Error(`Rehearsal mode could not inspect mount ${root}: ${describeError(error)}`, {
+      cause: error,
+    });
+  }
+  if (stats.isSocket()) return root;
+  if (!stats.isDirectory()) return undefined;
+  const pending = [root];
+  while (pending.length > 0) {
+    const directory = pending.pop();
+    if (directory === undefined) continue;
+    let entries: ReadonlyArray<NodeFS.Dirent>;
+    try {
+      entries = NodeFS.readdirSync(directory, { withFileTypes: true });
+    } catch (error) {
+      if (allowUnreadable && isPermissionError(error)) continue;
+      throw new Error(
+        `Rehearsal mode could not inspect mount ${directory}: ${describeError(error)}`,
+        { cause: error },
+      );
+    }
+    for (const entry of entries) {
+      const path = NodePath.join(directory, entry.name);
+      if (entry.isSocket()) return path;
+      if (entry.isDirectory()) pending.push(path);
+    }
+  }
+  return undefined;
+};
+
+const assertRehearsalMountsContainNoSockets = (roots: ReadonlyArray<string>): void => {
+  const resolvedSystemRoots = SYSTEM_READ_ONLY_ROOTS.map(resolveRealPath);
+  const seen = new Set<string>();
+  for (const rawRoot of [...SYSTEM_READ_ONLY_ROOTS, ...SYSTEM_READ_ONLY_ETC_FILES, ...roots]) {
+    const resolved = resolveRealPath(rawRoot);
+    if (seen.has(resolved)) continue;
+    seen.add(resolved);
+    if (
+      resolvedSystemRoots.some(
+        (systemRoot) => systemRoot !== resolved && isWithinRoot(resolved, systemRoot),
+      )
+    ) {
+      continue;
+    }
+    const socket = findRehearsalMountSocket(resolved, resolvedSystemRoots.includes(resolved));
+    if (socket !== undefined) {
+      throw new Error(
+        `Rehearsal mode refuses to mount ${rawRoot}: the mount contains a Unix socket at ${socket}.`,
+      );
+    }
+  }
+};
+
 const rehearsalMountRootOverlap = (
   mountRoot: string,
   forbiddenRoot: string,
@@ -178,12 +283,16 @@ export const buildRehearsalOsSandboxCommand = (
     homeDir,
     input.hostEnv,
   );
+  assertRehearsalMountsContainNoSockets([...readOnlyPaths, homeDir]);
   const args: string[] = [
     "--unshare-all",
+    "--unshare-user",
     "--die-with-parent",
     "--cap-drop",
     "ALL",
     "--new-session",
+    "--disable-userns",
+    "--assert-userns-disabled",
   ];
   for (const root of SYSTEM_READ_ONLY_ROOTS) {
     args.push("--ro-bind-try", root, root);
@@ -246,6 +355,7 @@ const buildProbeScript = (input: {
   readonly homeDir: string;
   readonly port: number;
   readonly outsideUnixSocket: string;
+  readonly bwrapExecutable: string;
 }): string => {
   const [userdataDir, tmpDir] = rehearsalWritableDirectories(input.homeDir);
   const outside = NodePath.join(input.homeDir, `.r4code-rehearsal-os-probe-outside-${process.pid}`);
@@ -257,6 +367,8 @@ const buildProbeScript = (input: {
   return `
 const fs = require("node:fs");
 const net = require("node:net");
+const childProcess = require("node:child_process");
+const bwrapExecutable = ${JSON.stringify(input.bwrapExecutable)};
 const outside = ${JSON.stringify(outside)};
 const insideUserdata = ${JSON.stringify(insideUserdata)};
 const insideTmp = ${JSON.stringify(insideTmp)};
@@ -266,6 +378,43 @@ const port = ${JSON.stringify(input.port)};
 const fail = (code, message) => {
   process.stderr.write("rehearsal OS sandbox probe: " + message + "\\n");
   process.exit(code);
+};
+const checkInheritedFds = () => {
+  let entries;
+  try {
+    entries = fs.readdirSync("/proc/self/fd");
+  } catch {
+    fail(19, "could not inspect inherited file descriptors");
+  }
+  for (const entry of entries) {
+    if (!/^[0-9]+$/.test(entry)) continue;
+    const fd = Number(entry);
+    if (fd <= 2) continue;
+    let info;
+    try {
+      info = fs.readFileSync("/proc/self/fdinfo/" + fd, "utf8");
+    } catch {
+      continue;
+    }
+    const match = info.match(/^flags:\\s+([0-7]+)$/m);
+    if (!match) fail(19, "could not inspect inherited file descriptor " + fd);
+    const flags = parseInt(match[1], 8);
+    if ((flags & 524288) === 0) fail(19, "unexpected inherited file descriptor " + fd);
+  }
+};
+checkInheritedFds();
+const checkUsernsDisabled = () => {
+  const nested = childProcess.spawnSync(
+    bwrapExecutable,
+    ["--unshare-user", "--ro-bind", "/", "/", "--", "/bin/true"],
+    { stdio: "ignore", timeout: 1500 },
+  );
+  if (nested.error) {
+    fail(20, "could not verify nested user namespace denial: " + nested.error.message);
+  }
+  if (nested.status === 0) {
+    fail(20, "nested user namespace creation escaped the sandbox");
+  }
 };
 const timeout = setTimeout(() => fail(15, "Unix socket listener probe timed out"), 3500);
 try {
@@ -318,6 +467,7 @@ server.on("error", () => fail(12, "listening on a Unix socket failed"));
 server.listen(listenSocket, () => {
   server.close(() => {
     checkTcp(() => checkUnix(() => {
+      checkUsernsDisabled();
       clearTimeout(timeout);
       process.exit(0);
     }));
@@ -383,6 +533,7 @@ export const verifyRehearsalOsSandbox = async (
       homeDir,
       port: probePort,
       outsideUnixSocket,
+      bwrapExecutable: resolveRealPath(input.sandbox.executable),
     });
     const command = buildRehearsalOsSandboxCommand({
       sandbox: input.sandbox,

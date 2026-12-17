@@ -661,4 +661,59 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       });
     }),
   );
+
+  it.effect("refuses LAN and Tailscale Serve options in rehearsal mode and allows loopback", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({
+        prefix: "t3-cli-config-rehearsal-local-",
+      });
+      const resolveRehearsal = (input: {
+        readonly host?: string;
+        readonly lan?: boolean;
+        readonly tailscaleServe?: boolean;
+        readonly env?: Record<string, string>;
+      }) =>
+        resolveServerConfig(
+          {
+            ...minimalWebFlags(baseDir),
+            rehearsal: Option.some(true),
+            host: input.host === undefined ? Option.none<string>() : Option.some(input.host),
+            lan: input.lan === undefined ? Option.none<boolean>() : Option.some(input.lan),
+            tailscaleServeEnabled:
+              input.tailscaleServe === undefined
+                ? Option.none<boolean>()
+                : Option.some(input.tailscaleServe),
+          },
+          Option.none(),
+          { prepareDirectories: false },
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              input.env === undefined
+                ? ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))
+                : ConfigProvider.layer(ConfigProvider.fromEnv({ env: input.env })),
+              NetService.layer,
+            ),
+          ),
+        );
+
+      const lanFlag = yield* resolveRehearsal({ lan: true }).pipe(Effect.flip);
+      expect(String(lanFlag)).toContain("refuses --lan or T3CODE_LAN");
+      const lanEnv = yield* resolveRehearsal({ env: { T3CODE_LAN: "true" } }).pipe(Effect.flip);
+      expect(String(lanEnv)).toContain("refuses --lan or T3CODE_LAN");
+      const tailscaleFlag = yield* resolveRehearsal({ tailscaleServe: true }).pipe(Effect.flip);
+      expect(String(tailscaleFlag)).toContain(
+        "refuses --tailscale-serve or T3CODE_TAILSCALE_SERVE",
+      );
+      const tailscaleEnv = yield* resolveRehearsal({
+        env: { T3CODE_TAILSCALE_SERVE: "true" },
+      }).pipe(Effect.flip);
+      expect(String(tailscaleEnv)).toContain("refuses --tailscale-serve or T3CODE_TAILSCALE_SERVE");
+      const wildcardHost = yield* resolveRehearsal({ host: "0.0.0.0" }).pipe(Effect.flip);
+      expect(String(wildcardHost)).toContain("only listens on loopback");
+      const loopback = yield* resolveRehearsal({ host: "127.0.0.1" });
+      expect(loopback).toMatchObject({ rehearsal: true, host: "127.0.0.1" });
+    }),
+  );
 });

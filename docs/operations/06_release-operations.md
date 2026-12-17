@@ -52,25 +52,29 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   home in an isolated directory, on a different port, with `--rehearsal`. The server then applies an
   immutable startup policy and re-executes itself as a supervised child under an OS-level sandbox plus
   the Node permission model. Rehearsal runs on Linux only: `bwrap` (bubblewrap) is required and the
-  child is launched with `--unshare-all`, `--die-with-parent`, `--cap-drop ALL`, `--new-session`, an
-  allowlisted set of read-only mounts (system `/usr`, `/bin`, `/lib`, `/lib64`, and selected `/etc`
-  files; the rehearsal home; plus the node executable, preload, and workspace or entry script needed to
-  run), fresh tmpfs mounts over `/tmp`, `/run`, and `/var/tmp`, read-only `/dev` and `/proc`, and
-  writable bind mounts only for the copy's `userdata/` and `tmp/` state directories. Extra read-only
-  mount roots are refused when they equal, contain, or lie inside the host's real `HOME`,
-  `XDG_RUNTIME_DIR`, `/run`, or `/var`. The host root is never mounted, so host Unix sockets (D-Bus,
-  `systemd-run`, Docker, ssh-agent) are not reachable. The
+  child is launched with `--unshare-all`, `--unshare-user`, `--die-with-parent`, `--cap-drop ALL`,
+  `--new-session`, `--disable-userns`, and `--assert-userns-disabled`, an allowlisted set of read-only
+  mounts (system `/usr`, `/bin`, `/lib`, `/lib64`, and selected `/etc` files; the rehearsal home; plus
+  the node executable, preload, and workspace or entry script needed to run), fresh tmpfs mounts over
+  `/tmp`, `/run`, and `/var/tmp`, read-only `/dev` and `/proc`, and writable bind mounts only for the
+  copy's `userdata/` and `tmp/` state directories. Extra read-only mount roots are refused when they
+  equal, contain, or lie inside the host's real `HOME`, `XDG_RUNTIME_DIR`, `/run`, or `/var`, and any
+  allowlisted mount that contains a Unix socket is refused before bubblewrap starts. The host root is
+  never mounted, so host Unix sockets (D-Bus, `systemd-run`, Docker, ssh-agent) are not reachable. The
   child environment is allowlisted as well: locale and terminal basics, `PATH=/usr/bin:/bin`,
   `HOME` and `R4CODE_HOME` set to the copy home, and `TMPDIR` set to its `tmp/`; `DBUS_SESSION_BUS_ADDRESS`,
   `SSH_AUTH_SOCK`, cloud credentials, tokens, `T3CODE_*` settings, and every `NODE_*` variable are
   stripped. macOS is not supported for rehearsal in this version: `serve --rehearsal` fails closed with
   a clear error to run rehearsal on Linux; a macOS sandbox is a separate follow-up.
 
-  The child has no route to the host network namespace. The supervisor creates the HTTP/WebSocket
-  listener and passes it to the child as inherited file descriptor 3, then proxies the configured host
-  and port from outside the sandbox to its abstract Unix listener; the supervisor never resolves a
-  socket path inside child-writable state. The control channel is an unnamed libuv stdio pipe
-  socketpair on inherited fd 4, not a named listener, so no control socket name appears in
+  The child has no route to the host network namespace. Rehearsal is local-only: `serve --rehearsal`
+  refuses `--lan`, `T3CODE_LAN`, `--tailscale-serve`, `T3CODE_TAILSCALE_SERVE`, and non-loopback
+  `--host` values at startup, and the supervisor proxy listens only on loopback before forwarding to
+  the child's abstract Unix listener. The supervisor creates the HTTP/WebSocket listener and passes it
+  to the child as inherited file descriptor 3, and before spawning it closes inherited non-close-on-exec
+  descriptors so the probe and child receive only fds 0-4; the preload and startup probe fail closed if
+  any unexpected non-close-on-exec descriptor is present. The control channel is an unnamed libuv
+  stdio pipe socketpair on inherited fd 4, not a named listener, so no control socket name appears in
   `/proc/net/unix`. Writes outside
   `userdata/` and `tmp/` (including the rest of the copy home, repositories, and host paths) fail at the
   OS boundary, and preload guards remain as defense in depth: child processes, worker threads, native
@@ -81,8 +85,10 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   Before serving, a startup probe runs plain Node inside the same OS sandbox and with the same
   read-only mounts as the child, and must fail to write outside the home, fail to connect to an
   outside TCP listener, and fail to connect to a Unix socket the supervisor created on the host
-  outside the home, while still writing inside `userdata/`/`tmp/` and listening on a Unix socket. If bubblewrap is unavailable, or the probe fails or times out,
-  `serve --rehearsal` fails closed with a clear error. Rehearsal requires Node 25 or newer (the repo
+  outside the home, while still writing inside `userdata/`/`tmp/` and listening on a Unix socket. The
+  probe also rejects extra open inherited descriptors and verifies nested user-namespace creation is
+  disabled. If bubblewrap is unavailable, or the probe fails or times out, `serve --rehearsal` fails
+  closed with a clear error. Rehearsal requires Node 25 or newer (the repo
   builds with Node 26) and refuses single-executable packaging, direct launches without the exact
   permission flags, Linux OS sandbox marker, inherited listener and control fds, and preload, and
   `NODE_*` variables; the supervisor strips every `NODE_*` variable from the child. The E2E CI job

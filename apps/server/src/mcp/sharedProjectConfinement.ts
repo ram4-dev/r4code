@@ -104,12 +104,7 @@ const outsideProject = (what: string, reason = SHARED_REASON) =>
     message: `${reason} ${what} is outside it.`,
   });
 
-/**
- * An agent in a project some member can open acts for people the owner did not give the rest of
- * the environment, so it reaches only its own project. Agents in the owner's own projects, and
- * outside clients the owner approved, keep what they had.
- */
-export const confineSharedProjectAgent = Effect.fn("mcp.confineSharedProjectAgent")(function* (
+const confine = Effect.fn("mcp.confineSharedProjectAgent")(function* (
   toolName: string,
   params: unknown,
   /** The call goes to a linked environment, which is outside every project here. */
@@ -212,3 +207,20 @@ export const confineSharedProjectAgent = Effect.fn("mcp.confineSharedProjectAgen
         }
       : result;
 });
+
+/**
+ * An agent in a project some member can open acts for people the owner did not give the rest of
+ * the environment, so it reaches only its own project. Agents in the owner's own projects, and
+ * outside clients the owner approved, keep what they had.
+ */
+export function confineSharedProjectAgent(
+  toolName: string,
+  params: unknown,
+  remote: boolean,
+): Effect.Effect<
+  ((result: unknown) => unknown) | undefined,
+  OrchestratorMcpFailure,
+  McpInvocationContext.McpInvocationContext
+> {
+  return confine(toolName, params, remote);
+}

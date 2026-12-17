@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off - the test reads its own source to guard the AEL anchor shape.
+import * as NodeFS from "node:fs";
+
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -189,3 +192,12 @@ it.effect("leaves organize and watches unconfined for an agent in an unshared pr
     ).toBeUndefined();
   }),
 );
+
+it("anchors confineSharedProjectAgent on a narrow function declaration", () => {
+  const source = NodeFS.readFileSync(
+    new URL("./sharedProjectConfinement.ts", import.meta.url),
+    "utf8",
+  );
+  expect(source).toMatch(/^export function confineSharedProjectAgent\(/m);
+  expect(source).not.toMatch(/^export const confineSharedProjectAgent\b/m);
+});

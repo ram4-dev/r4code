@@ -300,7 +300,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const firstRegistry = Context.get(
-        yield* Layer.build(registryLayer()),
+        yield* Layer.build(Layer.fresh(registryLayer())),
         NotchDisplayRegistry.NotchDisplayRegistry,
       );
       yield* report(firstRegistry, "member:ana", "ana-mac", "main", 1);
@@ -313,7 +313,7 @@ it.effect(
       ).revision;
 
       const restarted = Context.get(
-        yield* Layer.build(registryLayer()),
+        yield* Layer.build(Layer.fresh(registryLayer())),
         NotchDisplayRegistry.NotchDisplayRegistry,
       );
       yield* report(restarted, "member:ana", "ana-mac", "main", 1);

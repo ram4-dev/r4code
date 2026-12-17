@@ -16,6 +16,7 @@ import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandE
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as NotchAccessibilityRegistry from "../../../notch/NotchAccessibilityRegistry.ts";
+import * as NotchDisplayRegistry from "../../../notch/NotchDisplayRegistry.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
@@ -288,83 +289,77 @@ const access = Effect.gen(function* () {
 const notchAccessibilityDenied = (message: string) =>
   new OrchestratorMcpFailure({ code: "capability_denied", message });
 
-const resolveNotchAccessibilityView = Effect.fn("EnvironmentToolkit.resolveNotchAccessibilityView")(
-  function* () {
-    const scope = yield* McpInvocationContext.McpInvocationContext;
-    if (!scope.capabilities.has("orchestration")) {
+const resolveNotchDeviceView = Effect.fn("EnvironmentToolkit.resolveNotchDeviceView")(function* (
+  subject: string,
+) {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  if (!scope.capabilities.has("orchestration")) {
+    return yield* notchAccessibilityDenied(`This credential cannot read notch ${subject}.`);
+  }
+  const environment = yield* Environment.ServerEnvironment;
+  const descriptor = yield* environment.getDescriptor;
+  if (descriptor.environmentId !== scope.environmentId) {
+    return yield* notchAccessibilityDenied("This credential belongs to another environment.");
+  }
+  if (scope.client?.linked === true) {
+    return yield* notchAccessibilityDenied(`A linked client cannot read notch ${subject}.`);
+  }
+  if (scope.client?.senderThread !== undefined) {
+    return yield* notchAccessibilityDenied(`A forwarded client call cannot read notch ${subject}.`);
+  }
+  if (scope.thread === undefined) {
+    if (scope.client === undefined) {
       return yield* notchAccessibilityDenied(
-        "This credential cannot read notch Accessibility states.",
+        "The caller cannot be attributed to an owner or member.",
       );
     }
-    const environment = yield* Environment.ServerEnvironment;
-    const descriptor = yield* environment.getDescriptor;
-    if (descriptor.environmentId !== scope.environmentId) {
-      return yield* notchAccessibilityDenied("This credential belongs to another environment.");
-    }
-    if (scope.client?.linked === true) {
-      return yield* notchAccessibilityDenied(
-        "A linked client cannot read notch Accessibility states.",
-      );
-    }
-    if (scope.client?.senderThread !== undefined) {
-      return yield* notchAccessibilityDenied(
-        "A forwarded client call cannot read notch Accessibility states.",
-      );
-    }
-    if (scope.thread === undefined) {
-      if (scope.client === undefined) {
-        return yield* notchAccessibilityDenied(
-          "The caller cannot be attributed to an owner or member.",
-        );
-      }
-      return { kind: "owner" as const };
-    }
-    const threads = yield* ThreadManagementService.ThreadManagementService;
-    const shell = yield* threads
-      .getThreadShell(scope.thread.threadId)
-      .pipe(Effect.catchCause(() => Effect.succeed(null)));
-    if (shell === null || shell.deletedAt !== null) {
-      return yield* notchAccessibilityDenied("The calling thread could not be read.");
-    }
-    if (shell.linkOrigin !== undefined && shell.linkOrigin !== null) {
-      return yield* notchAccessibilityDenied(
-        "A linked-environment thread cannot read notch Accessibility states.",
-      );
-    }
-    const activeRunId = shell.activeRunId;
-    if (activeRunId === null || activeRunId === undefined) {
-      return yield* notchAccessibilityDenied("The calling thread has no active run.");
-    }
-    const records = yield* threads
-      .getProjectThreadRecords({ projectId: shell.projectId, threadId: scope.thread.threadId }, [
-        "runs",
-      ])
-      .pipe(Effect.catchCause(() => Effect.succeed(null)));
-    const runs = (records as { readonly runs?: unknown } | null)?.runs;
-    if (!Array.isArray(runs)) {
-      return yield* notchAccessibilityDenied("The calling thread's runs could not be read.");
-    }
-    const run = runs.find(
-      (candidate) =>
-        typeof candidate === "object" &&
-        candidate !== null &&
-        (candidate as { readonly id?: unknown }).id === activeRunId,
-    ) as { readonly requestedByMemberId?: unknown } | undefined;
-    if (run === undefined) {
-      return yield* notchAccessibilityDenied("The active run could not be attributed.");
-    }
-    const memberId = run.requestedByMemberId;
-    if (memberId === undefined || memberId === null || memberId === "") {
-      return { kind: "owner" as const };
-    }
-    if (typeof memberId !== "string" || isUnattributableMemberId(memberId)) {
-      return yield* notchAccessibilityDenied(
-        "The calling run cannot be attributed to an owner or member.",
-      );
-    }
-    return { kind: "member" as const, memberId };
-  },
-);
+    return { kind: "owner" as const };
+  }
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const shell = yield* threads
+    .getThreadShell(scope.thread.threadId)
+    .pipe(Effect.catchCause(() => Effect.succeed(null)));
+  if (shell === null || shell.deletedAt !== null) {
+    return yield* notchAccessibilityDenied("The calling thread could not be read.");
+  }
+  if (shell.linkOrigin !== undefined && shell.linkOrigin !== null) {
+    return yield* notchAccessibilityDenied(
+      `A linked-environment thread cannot read notch ${subject}.`,
+    );
+  }
+  const activeRunId = shell.activeRunId;
+  if (activeRunId === null || activeRunId === undefined) {
+    return yield* notchAccessibilityDenied("The calling thread has no active run.");
+  }
+  const records = yield* threads
+    .getProjectThreadRecords({ projectId: shell.projectId, threadId: scope.thread.threadId }, [
+      "runs",
+    ])
+    .pipe(Effect.catchCause(() => Effect.succeed(null)));
+  const runs = (records as { readonly runs?: unknown } | null)?.runs;
+  if (!Array.isArray(runs)) {
+    return yield* notchAccessibilityDenied("The calling thread's runs could not be read.");
+  }
+  const run = runs.find(
+    (candidate) =>
+      typeof candidate === "object" &&
+      candidate !== null &&
+      (candidate as { readonly id?: unknown }).id === activeRunId,
+  ) as { readonly requestedByMemberId?: unknown } | undefined;
+  if (run === undefined) {
+    return yield* notchAccessibilityDenied("The active run could not be attributed.");
+  }
+  const memberId = run.requestedByMemberId;
+  if (memberId === undefined || memberId === null || memberId === "") {
+    return { kind: "owner" as const };
+  }
+  if (typeof memberId !== "string" || isUnattributableMemberId(memberId)) {
+    return yield* notchAccessibilityDenied(
+      "The calling run cannot be attributed to an owner or member.",
+    );
+  }
+  return { kind: "member" as const, memberId };
+});
 
 export const layer = McpToolAccess.toLayer(
   EnvironmentToolkit,
@@ -372,10 +367,11 @@ export const layer = McpToolAccess.toLayer(
     const notchAccessibility = yield* Effect.serviceOption(
       NotchAccessibilityRegistry.NotchAccessibilityRegistry,
     );
+    const notchDisplay = yield* Effect.serviceOption(NotchDisplayRegistry.NotchDisplayRegistry);
     return {
       t3_notch_accessibility_read: McpToolAccess.reads(({ clientId }) =>
         Effect.gen(function* () {
-          const view = yield* resolveNotchAccessibilityView();
+          const view = yield* resolveNotchDeviceView("Accessibility states");
           if (Option.isNone(notchAccessibility)) {
             return yield* notchAccessibilityDenied("Notch Accessibility states are unavailable.");
           }
@@ -397,6 +393,48 @@ export const layer = McpToolAccess.toLayer(
                 : devices.filter((device) => device.clientId === clientId),
           };
         }),
+      ),
+      t3_notch_display_read: McpToolAccess.reads(({ clientId }) =>
+        Effect.gen(function* () {
+          const view = yield* resolveNotchDeviceView("display settings");
+          if (Option.isNone(notchDisplay)) {
+            return yield* notchAccessibilityDenied("Notch display settings are unavailable.");
+          }
+          const devices = yield* notchDisplay.value
+            .read(view)
+            .pipe(
+              Effect.catchCause(() =>
+                Effect.fail(
+                  notchAccessibilityDenied(
+                    "Notch display settings are unavailable to this caller.",
+                  ),
+                ),
+              ),
+            );
+          return {
+            devices:
+              clientId === undefined
+                ? devices
+                : devices.filter((device) => device.clientId === clientId),
+          };
+        }),
+      ),
+      t3_notch_display_set: McpToolAccess.writesOwnerOnly(
+        "change the macOS notch display",
+        ({ clientId, display }) =>
+          Effect.gen(function* () {
+            const view = yield* resolveNotchDeviceView("display settings");
+            if (view.kind !== "owner") {
+              return yield* notchAccessibilityDenied(
+                "Only this environment's owner can change the notch display.",
+              );
+            }
+            if (Option.isNone(notchDisplay)) {
+              return yield* notchAccessibilityDenied("Notch display settings are unavailable.");
+            }
+            const device = yield* notchDisplay.value.set(view, { clientId, display });
+            return { device };
+          }),
       ),
       t3_environment_read: McpToolAccess.reads(() =>
         Effect.gen(function* () {

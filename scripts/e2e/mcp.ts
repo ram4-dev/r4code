@@ -328,8 +328,17 @@ function pairingApprovalCode(pairingUrl: string): string {
   return token;
 }
 
+export interface ConnectE2eMcpClientOptions {
+  readonly access?: "full-access" | "read-only";
+  readonly clientName?: string;
+}
+
 /** Signs in as an outside MCP client through the real OAuth + PKCE flow and returns a tool caller. */
-export async function connectE2eMcpClient(home: string, origin: string): Promise<E2eMcpClient> {
+export async function connectE2eMcpClient(
+  home: string,
+  origin: string,
+  options: ConnectE2eMcpClientOptions = {},
+): Promise<E2eMcpClient> {
   const redirectUri = "http://127.0.0.1/callback";
   const verifier = base64Url(NodeCrypto.randomBytes(32));
   const challenge = base64Url(NodeCrypto.createHash("sha256").update(verifier).digest());
@@ -339,7 +348,7 @@ export async function connectE2eMcpClient(home: string, origin: string): Promise
     method: "POST",
     headers: jsonHeaders,
     body: JSON.stringify({
-      client_name: "E2E notch client",
+      client_name: options.clientName ?? "E2E notch client",
       redirect_uris: [redirectUri],
     }),
   });
@@ -364,7 +373,11 @@ export async function connectE2eMcpClient(home: string, origin: string): Promise
     headers: jsonHeaders,
     body: JSON.stringify({
       authorization,
-      decision: { _tag: "pairing-code", access: "full-access", code: approvalCode },
+      decision: {
+        _tag: "pairing-code",
+        access: options.access ?? "full-access",
+        code: approvalCode,
+      },
     }),
   });
   const decision = await readRpcBody(decisionResponse);

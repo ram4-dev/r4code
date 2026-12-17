@@ -12,7 +12,7 @@ import * as NodeCrypto from "node:crypto";
 
 import * as Electron from "electron";
 
-import type { NotchLayout, NotchPanelState } from "@t3tools/contracts";
+import type { NotchDisplayPreference, NotchLayout, NotchPanelState } from "@t3tools/contracts";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { getDesktopUrl } from "../electron/ElectronProtocol.ts";
@@ -97,6 +97,7 @@ export const make = Effect.gen(function* () {
   let lastPointer: { readonly x: number; readonly y: number } | undefined;
   let lastIgnoreMouse: boolean | null = null;
   let lastIgnoreWindow: PanelWindow | null = null;
+  let displayPreference: NotchDisplayPreference = "main";
 
   const livePanel = (): PanelWindow | null =>
     panel !== null && !panel.isDestroyed() ? panel : null;
@@ -139,7 +140,7 @@ export const make = Effect.gen(function* () {
           ? []
           : [primary];
     const helper = yield* Effect.promise(() => readMacNotchHelper(environment));
-    const selection = selectMacNotchDisplay(displays, helper, primary);
+    const selection = selectMacNotchDisplay(displays, helper, primary, displayPreference);
     const accessibility = readNotchAccessibilityState(environment);
     const menuBarHeight = Math.max(0, selection.display.workArea.y - selection.display.bounds.y);
     const contentHeight =
@@ -381,6 +382,9 @@ export const make = Effect.gen(function* () {
     supported,
     setPanel: Effect.fn("desktop.notch.setPanel")(function* (state) {
       if (!supported) return;
+      const preferencesChanged =
+        state.notchDisplay !== undefined && state.notchDisplay !== displayPreference;
+      if (state.notchDisplay !== undefined) displayPreference = state.notchDisplay;
       const current = livePanel();
       if (!state.visible) {
         current?.hide();
@@ -391,10 +395,13 @@ export const make = Effect.gen(function* () {
       if (state.pointer !== undefined) lastPointer = state.pointer;
       const window = current ?? (yield* openPanel(surface));
       if (window === null) return;
-      if (state.height > 0) {
+      if (state.height > 0 || preferencesChanged) {
         yield* Effect.sync(() => setPanelBounds(window, surface.bounds));
       }
       applyMousePassthrough(window, surface, lastPointer);
+      if (preferencesChanged) {
+        yield* electronWindow.sendAll(NOTCH_ACCESSIBILITY_CHANGED_CHANNEL, toNotchLayout(surface));
+      }
       if (!(yield* watchMainWindow())) return;
       // showInactive: the panel appears without taking focus from the app the user is typing in.
       window.showInactive();

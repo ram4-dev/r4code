@@ -17,6 +17,7 @@ import { type ClientSettings, type QuitConfirmationMode, SnapShotShortcut } from
 import type { EditorId } from "./editor.ts";
 import { KeybindingShortcut, type PreviewForwardedShortcut } from "./keybindings.ts";
 import { NotchAccessibilityState } from "./notchAccessibility.ts";
+import { NotchDisplayPreference } from "./notchDisplay.ts";
 
 import type {
   DesktopAppActivationRequest,
@@ -1135,6 +1136,8 @@ export const NotchPanelState = Schema.Struct({
       y: Schema.Number,
     }),
   ),
+  /** Which display the notch targets; omitted by older clients and defaults to main. */
+  notchDisplay: Schema.optionalKey(NotchDisplayPreference),
 });
 export type NotchPanelState = typeof NotchPanelState.Type;
 

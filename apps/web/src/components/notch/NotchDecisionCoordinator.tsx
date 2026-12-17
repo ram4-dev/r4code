@@ -1,13 +1,21 @@
 import { useRouter } from "@tanstack/react-router";
-import type { NotchLayout } from "@t3tools/contracts";
+import type { NotchDisplayPreference, NotchLayout } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
-import { useClientSettings } from "../../hooks/useSettings";
+import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
+import {
+  acknowledgeNotchDisplayRevision,
+  getClientId,
+  setNotchDisplayPreference,
+} from "../../lib/backgroundActivityReporter";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { usePrimaryEnvironmentId } from "../../state/environments";
+import { notchDisplayEnvironment } from "../../state/notchDisplay";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useEnvironmentQuery } from "../../state/query";
 import {
   notchChannelName,
   type NotchChannelMessage,
@@ -53,12 +61,26 @@ export function NotchDecisionCoordinator() {
     surface: current.notchDecisionSurface,
     silent: current.notchDecisionSilent,
     expiryMinutes: current.notchDecisionExpiryMinutes,
+    display: current.notchDisplay,
   }));
   const answer = useAtomCommand(serverEnvironment.answerWorkflowQuestion, {
     label: "notch answer",
     reportFailure: false,
   });
   const bridge = window.desktopBridge;
+  const notchSupported =
+    bridge !== undefined &&
+    typeof bridge.getClientPlatform === "function" &&
+    bridge.getClientPlatform() === "darwin";
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const [clientId] = useState(() => getClientId());
+  const notchDisplayQuery = useEnvironmentQuery(
+    notchSupported && primaryEnvironmentId !== null
+      ? notchDisplayEnvironment.state({ environmentId: primaryEnvironmentId, input: { clientId } })
+      : null,
+  );
+  const serverNotchDisplay = notchDisplayQuery.data?.display;
+  const serverNotchRevision = notchDisplayQuery.data?.revision;
 
   const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
   const [picked, setPicked] = useState<string | null>(null);
@@ -281,6 +303,28 @@ export function NotchDecisionCoordinator() {
     }
   });
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports the notch display preference so the server can answer MCP reads
+  useEffect(() => {
+    if (!notchSupported) return;
+    setNotchDisplayPreference(settings.display);
+  }, [notchSupported, settings.display]);
+
+  const applyServerNotchDisplay = useEffectEvent(
+    (display: NotchDisplayPreference, revision: number) => {
+      acknowledgeNotchDisplayRevision(revision);
+      if (display === settings.display) return;
+      void updateClientSettings({ notchDisplay: display });
+    },
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the server pushes a notch display change made through MCP into this device's client settings
+  useEffect(() => {
+    if (!notchSupported || serverNotchDisplay === undefined || serverNotchRevision === undefined) {
+      return;
+    }
+    applyServerNotchDisplay(serverNotchDisplay, serverNotchRevision);
+  }, [notchSupported, serverNotchDisplay, serverNotchRevision]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the notch window is another renderer of this app, reachable only through the channel the host names
   useEffect(() => {
     if (channelToken === null || typeof BroadcastChannel === "undefined") return;
@@ -381,11 +425,12 @@ export function NotchDecisionCoordinator() {
             visible: true,
             count: open.length,
             height: Math.round(contentHeight),
+            notchDisplay: settings.display,
             ...(pointer === null ? {} : { pointer }),
           }
-        : { visible: false, count: 0, height: 0 },
+        : { visible: false, count: 0, height: 0, notchDisplay: settings.display },
     );
-  }, [bridge, wantsPanel, open.length, contentHeight, pointer]);
+  }, [bridge, wantsPanel, open.length, contentHeight, pointer, settings.display]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the system notification center is an external surface that only changes with the decisions it announces
   useEffect(() => {

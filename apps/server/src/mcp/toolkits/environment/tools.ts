@@ -5,6 +5,9 @@ import {
   HostPressureLevel,
   McpServerName,
   NotchAccessibilityDevice,
+  NotchDisplayClientId,
+  NotchDisplayDevice,
+  NotchDisplayPreference,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   ProjectId,
@@ -92,6 +95,25 @@ const NotchAccessibilityReadTool = Tool.make("t3_notch_accessibility_read", {
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
+const NotchDisplayReadTool = Tool.make("t3_notch_display_read", {
+  ...shared,
+  description:
+    "Read which display the macOS notch uses on connected desktop clients: main or automatic.",
+  parameters: Schema.Struct({ clientId: Schema.optionalKey(NotchDisplayClientId) }),
+  success: Schema.Struct({ devices: Schema.Array(NotchDisplayDevice) }),
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+const NotchDisplaySetTool = Tool.make("t3_notch_display_set", {
+  ...shared,
+  description:
+    "Set which display the macOS notch uses on a connected desktop client: main (macOS main display, simulated notch when it has no cutout) or automatic (prefer a hardware-notch display). Updates the desktop app live and matches Settings. Only this environment's owner can change it.",
+  parameters: Schema.Struct({
+    clientId: Schema.optionalKey(NotchDisplayClientId),
+    display: NotchDisplayPreference,
+  }),
+  success: Schema.Struct({ device: NotchDisplayDevice }),
+}).annotate(Tool.Destructive, true);
 const EnvironmentPreferencesTool = Tool.make("t3_environment_preferences_update", {
   ...shared,
   description:
@@ -163,6 +185,8 @@ const McpServerUpdateTool = Tool.make("t3_mcp_server_update", {
 export const EnvironmentToolkit = Toolkit.make(
   EnvironmentReadTool,
   NotchAccessibilityReadTool,
+  NotchDisplayReadTool,
+  NotchDisplaySetTool,
   EnvironmentPreferencesTool,
   McpServersReadTool,
   McpServerUpdateTool,

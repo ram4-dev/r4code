@@ -829,6 +829,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("notch notification surface")],
   },
   {
+    id: "notch-display",
+    title: msg("Notch display"),
+    to: "/settings/general",
+    searchTerms: [msg("notch display monitor external main automatic simulated")],
+  },
+  {
     id: "notch-decision-silence",
     title: msg("Keep decisions quiet"),
     to: "/settings/general",

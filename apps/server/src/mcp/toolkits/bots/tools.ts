@@ -40,7 +40,7 @@ const botSettings = {
 
 const BotListTool = Tool.make("t3_bot_list", {
   description:
-    "List a project's bots, recent runs and events. Anyone who can read the project may list them. For a linked environment, pass environmentId with projectId.",
+    "List a project's bots, runs, events. Anyone who can read the project may list them; projectId defaults to your thread's project. For a linked environment, pass environmentId and its projectId.",
   parameters: Schema.Struct({ environmentId: OrchestratorMcpEnvironmentTarget, projectId }),
   success: ProjectBotsSnapshot,
   failure: OrchestratorMcpFailure,

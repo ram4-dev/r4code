@@ -2,12 +2,14 @@
 import { expect, it } from "@effect/vitest";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as Effect from "effect/Effect";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   REHEARSAL_PRELOAD_PATH,
   rehearsalChildEnv,
@@ -71,6 +73,7 @@ import * as NodeDns from "node:dns";
 import * as NodeHttp from "node:http";
 import * as NodeHttp2 from "node:http2";
 import * as NodeNet from "node:net";
+import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeTls from "node:tls";
@@ -316,6 +319,14 @@ await record("fs.cpSync.selfNested", () =>
 );
 await record("process.kill.parent", () => process.kill(process.ppid, 0));
 await record("process.kill.self", () => process.kill(process.pid, 0));
+await record("process._kill", () => process._kill(2147483647, 0));
+await record("process._debugProcess", () => process._debugProcess(2147483647));
+await record("process.execve", () =>
+  process.execve("/nonexistent/rehearsal-execve", ["rehearsal-execve"], process.env),
+);
+await record("os.setPriority", () => NodeOs.setPriority(2147483647, 0));
+await record("process.binding", () => process.binding("fs"));
+await record("process._linkedBinding", () => process._linkedBinding("rehearsal"));
 
 const pairApis = ["rename", "copyFile", "cp", "symlink", "link"];
 const invokePair = async (api, form, from, to) => {
@@ -986,6 +997,27 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
       for (const key of ["process.kill.parent", "process.kill.self"]) {
         expectDenied(results, key, "ERR_ACCESS_DENIED", /^Rehearsal mode refused process\.kill/);
       }
+      for (const key of ["process._kill", "process._debugProcess", "process.execve"]) {
+        expectDenied(
+          results,
+          key,
+          "ERR_ACCESS_DENIED",
+          new RegExp(`^Rehearsal mode refused ${key.replaceAll(".", "\\.")}`),
+        );
+      }
+      expectDenied(
+        results,
+        "os.setPriority",
+        "ERR_ACCESS_DENIED",
+        /^Rehearsal mode refused os\.setPriority/,
+      );
+      expectDenied(results, "process.binding", "ERR_ACCESS_DENIED", /process\.binding/);
+      expectDenied(
+        results,
+        "process._linkedBinding",
+        "ERR_ACCESS_DENIED",
+        /Access to this API has been restricted/,
+      );
 
       expectDenied(
         results,
@@ -1467,4 +1499,276 @@ it("self-check refuses every missing or widened sandbox grant", () => {
       hasSentinel: false,
     }),
   ).toBe("Rehearsal mode requires the preload guard sentinel; refusing to start without it.");
+});
+
+const NODE_26_FUNCTION_CLASSIFICATION = {
+  process: {
+    ipcChannel: ["_disconnect", "_send", "disconnect", "emit", "send"],
+    deniedByPreload: ["_debugProcess", "_kill", "execve", "kill"],
+    deniedByNodePermission: ["_linkedBinding", "binding", "dlopen"],
+    readOnly: [
+      "_getActiveHandles",
+      "_getActiveRequests",
+      "availableMemory",
+      "constrainedMemory",
+      "cpuUsage",
+      "cwd",
+      "getActiveResourcesInfo",
+      "getegid",
+      "geteuid",
+      "getgid",
+      "getgroups",
+      "getuid",
+      "hrtime",
+      "memoryUsage",
+      "resourceUsage",
+      "threadCpuUsage",
+      "uptime",
+    ],
+    selfOnly: [
+      "_debugEnd",
+      "_fatalException",
+      "_rawDebug",
+      "_startProfilerIdleNotifier",
+      "_stopProfilerIdleNotifier",
+      "_tickCallback",
+      "abort",
+      "addUncaughtExceptionCaptureCallback",
+      "chdir",
+      "emitWarning",
+      "exit",
+      "getBuiltinModule",
+      "hasUncaughtExceptionCaptureCallback",
+      "initgroups",
+      "loadEnvFile",
+      "nextTick",
+      "openStdin",
+      "reallyExit",
+      "ref",
+      "setSourceMapsEnabled",
+      "setUncaughtExceptionCaptureCallback",
+      "setegid",
+      "seteuid",
+      "setgid",
+      "setgroups",
+      "setuid",
+      "umask",
+      "unref",
+    ],
+  },
+  os: {
+    deniedByPreload: ["setPriority"],
+    readOnly: [
+      "arch",
+      "availableParallelism",
+      "cpus",
+      "endianness",
+      "freemem",
+      "getPriority",
+      "homedir",
+      "hostname",
+      "loadavg",
+      "machine",
+      "networkInterfaces",
+      "platform",
+      "release",
+      "tmpdir",
+      "totalmem",
+      "type",
+      "uptime",
+      "userInfo",
+      "version",
+    ],
+  },
+  fs: {
+    deniedByPreload: ["Utf8Stream", "mkstemp", "mkstempSync", "symlink", "symlinkSync"],
+    writeGuarded: [
+      "appendFile",
+      "appendFileSync",
+      "chmod",
+      "chmodSync",
+      "chown",
+      "chownSync",
+      "close",
+      "closeSync",
+      "copyFile",
+      "copyFileSync",
+      "cp",
+      "cpSync",
+      "createWriteStream",
+      "fchmod",
+      "fchmodSync",
+      "fchown",
+      "fchownSync",
+      "fdatasync",
+      "fdatasyncSync",
+      "fsync",
+      "fsyncSync",
+      "ftruncate",
+      "ftruncateSync",
+      "futimes",
+      "futimesSync",
+      "lchown",
+      "lchownSync",
+      "link",
+      "linkSync",
+      "lutimes",
+      "lutimesSync",
+      "mkdir",
+      "mkdirSync",
+      "mkdtemp",
+      "mkdtempDisposableSync",
+      "mkdtempSync",
+      "open",
+      "openSync",
+      "rename",
+      "renameSync",
+      "rm",
+      "rmSync",
+      "rmdir",
+      "rmdirSync",
+      "truncate",
+      "truncateSync",
+      "unlink",
+      "unlinkSync",
+      "utimes",
+      "utimesSync",
+      "write",
+      "writeFile",
+      "writeFileSync",
+      "writeSync",
+      "writev",
+      "writevSync",
+    ],
+    readOnly: [
+      "_toUnixTimestamp",
+      "Dir",
+      "Dirent",
+      "FileReadStream",
+      "FileWriteStream",
+      "ReadStream",
+      "Stats",
+      "WriteStream",
+      "access",
+      "accessSync",
+      "createReadStream",
+      "exists",
+      "existsSync",
+      "fstat",
+      "fstatSync",
+      "glob",
+      "globSync",
+      "lstat",
+      "lstatSync",
+      "openAsBlob",
+      "openAsBlobSync",
+      "opendir",
+      "opendirSync",
+      "read",
+      "readFile",
+      "readFileSync",
+      "readSync",
+      "readdir",
+      "readdirSync",
+      "readlink",
+      "readlinkSync",
+      "readv",
+      "readvSync",
+      "realpath",
+      "realpathSync",
+      "stat",
+      "statSync",
+      "statfs",
+      "statfsSync",
+      "unwatchFile",
+      "watch",
+      "watchFile",
+    ],
+  },
+  fsPromises: {
+    deniedByPreload: ["symlink"],
+    writeGuarded: [
+      "appendFile",
+      "chmod",
+      "chown",
+      "copyFile",
+      "cp",
+      "lchmod",
+      "lchown",
+      "link",
+      "lutimes",
+      "mkdir",
+      "mkdtemp",
+      "mkdtempDisposable",
+      "open",
+      "rename",
+      "rm",
+      "rmdir",
+      "truncate",
+      "unlink",
+      "utimes",
+      "writeFile",
+    ],
+    readOnly: [
+      "access",
+      "glob",
+      "lstat",
+      "opendir",
+      "readFile",
+      "readdir",
+      "readlink",
+      "realpath",
+      "stat",
+      "statfs",
+      "watch",
+    ],
+  },
+} as const;
+
+const unclassifiedFunctions = (
+  target: object,
+  categories: Readonly<Record<string, ReadonlyArray<string>>>,
+  optional: ReadonlySet<string>,
+): { readonly unclassified: ReadonlyArray<string>; readonly stale: ReadonlyArray<string> } => {
+  const actual = Object.getOwnPropertyNames(target)
+    .filter((name) => typeof (target as Record<string, unknown>)[name] === "function")
+    .filter((name) => !optional.has(name))
+    .sort();
+  const classified = Object.values(categories)
+    .flat()
+    .filter((name) => !optional.has(name))
+    .sort();
+  return {
+    unclassified: actual.filter((name) => !classified.includes(name)),
+    stale: classified.filter((name) => !actual.includes(name)),
+  };
+};
+
+it("classifies every process, os, fs, and fs.promises function for Node 26", () => {
+  expect(process.versions.node.split(".")[0]).toBe("26");
+  if (HostProcess.Platform.defaultValue() === "win32") return;
+  const optionalNode26Functions = new Set<string>([
+    ...NODE_26_FUNCTION_CLASSIFICATION.process.ipcChannel,
+    "mkstemp",
+    "mkstempSync",
+  ]);
+  expect(
+    unclassifiedFunctions({ known() {} }, { allowed: ["known"] }, new Set()).unclassified,
+  ).toEqual([]);
+  expect(
+    unclassifiedFunctions({ known() {}, surprise() {} }, { allowed: ["known"] }, new Set())
+      .unclassified,
+  ).toEqual(["surprise"]);
+  const targets = [
+    ["process", process, NODE_26_FUNCTION_CLASSIFICATION.process],
+    ["os", NodeOS, NODE_26_FUNCTION_CLASSIFICATION.os],
+    ["fs", NodeFS, NODE_26_FUNCTION_CLASSIFICATION.fs],
+    ["fs.promises", NodeFSP, NODE_26_FUNCTION_CLASSIFICATION.fsPromises],
+  ] as const;
+  for (const [label, target, categories] of targets) {
+    expect(
+      unclassifiedFunctions(target, categories, optionalNode26Functions),
+      `${label} has unclassified or stale functions`,
+    ).toEqual({ unclassified: [], stale: [] });
+  }
 });

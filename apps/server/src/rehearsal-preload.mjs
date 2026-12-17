@@ -439,6 +439,17 @@ const patchFsModule = (module) => {
     };
   }
 
+  for (const name of ["mkstemp", "mkstempSync"]) {
+    if (typeof module[name] !== "function") continue;
+    module[name] = function (prefix, ...rest) {
+      const error = policyError(name, prefix);
+      if (name === "mkstempSync") throw error;
+      return runSyncForCallback(rest, () => {
+        throw error;
+      });
+    };
+  }
+
   if (typeof module.Utf8Stream === "function") {
     Object.defineProperty(module, "Utf8Stream", {
       configurable: true,
@@ -751,6 +762,21 @@ if (preloadFsPromises !== preloadFs.promises) patchFsPromises(preloadFsPromises)
 process.kill = function RehearsalDeniedProcessKill(pid) {
   throw policyError("process.kill", pid);
 };
+
+const denyProcessPrimitive = (name) => {
+  if (typeof process[name] !== "function") return;
+  process[name] = function RehearsalDeniedProcessPrimitive(...args) {
+    throw policyError(`process.${name}`, args[0]);
+  };
+};
+for (const name of ["_kill", "_debugProcess", "execve"]) denyProcessPrimitive(name);
+
+const nodeOs = require("node:os");
+if (typeof nodeOs.setPriority === "function") {
+  nodeOs.setPriority = function RehearsalDeniedSetPriority(pid) {
+    throw policyError("os.setPriority", pid);
+  };
+}
 
 const sqlite = require("node:sqlite");
 const sqliteConstants = sqlite.constants ?? {};

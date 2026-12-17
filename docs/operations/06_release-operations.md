@@ -131,15 +131,19 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   child-writable state directories or outside the home, resolves physically component by component
   (without lexical `..` collapsing across symlinks) every config origin, `include.path`,
   `includeIf.*.path`, `core.attributesFile`, `core.excludesFile`, `core.hooksPath`, and every entry of
-  `objects/info/alternates`, refusing anything outside the home, inside child-writable state
+  `objects/info/alternates`, recursively through nested alternates with physical canonicalization at
+  each level and a bounded depth, refusing anything outside the home, inside child-writable state
   directories, dangling, or of the wrong type; pins an absolute git executable without a PATH lookup
   per command, pins `GIT_DIR` and `GIT_WORK_TREE` to the checked paths, refuses filter enumeration or
   index lookup errors and output limits, and runs `diff`-family commands against a temporary index
   copy inside the home so the repository index is never rewritten. The preload guard opens writable
   files with `O_NOFOLLOW` through tracked descriptors, runs path-based mutating `fs` calls
   synchronously before their callback or promise settles, refuses symlink creation, directory and
-  symlink renames, hard links to symlinks or directories, and `cp` copies whose source tree contains a
-  symlink, and refuses `process.kill`. Keeping confinement in the Node permission model plus those
+  symlink renames, hard links to symlinks or directories, `cp` copies whose source tree contains a
+  symlink, and `process.kill`, `process._kill`, `process._debugProcess`, `process.execve`,
+  `os.setPriority`, and `fs.mkstemp`/`fs.mkstempSync` where present. A test pins the Node 26 function
+  inventory of `process`, `os`, `fs`, and `fs.promises` so a new primitive fails the suite until it
+  is classified. Keeping confinement in the Node permission model plus those
   preload invariants instead of a kernel namespace was deliberate: making bubblewrap mandatory would
   fail on CI runners that do not provide it, and `sandbox-exec` is deprecated and macOS-only. The cost
   is that an OS-level sandbox is absent, so the invariants against creating symlinks or renaming

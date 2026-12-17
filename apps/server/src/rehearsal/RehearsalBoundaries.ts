@@ -448,19 +448,55 @@ const auditRehearsalGitConfig = (
 };
 
 const MAX_REHEARSAL_GIT_ALTERNATES_BYTES = 1024 * 1024;
+const MAX_REHEARSAL_GIT_ALTERNATES_DEPTH = 5;
 
 const auditRehearsalGitAlternates = (repo: RehearsalGitRepositoryInfo): string | undefined => {
   const objectsDirectories = [
     ...new Set([NodePath.join(repo.commonDir, "objects"), NodePath.join(repo.gitDir, "objects")]),
   ];
-  for (const objectsDirectory of objectsDirectories) {
-    const alternatesPath = NodePath.join(objectsDirectory, "info", "alternates");
+  const visited = new Set<string>();
+  const visiting = new Set<string>();
+  const visit = (objectsDirectory: string, depth: number): string | undefined => {
+    if (depth > MAX_REHEARSAL_GIT_ALTERNATES_DEPTH) {
+      return `Rehearsal mode refused git alternates: nesting exceeded depth limit: ${objectsDirectory}`;
+    }
+    const canonicalObjects = canonicalExistingPath(objectsDirectory);
+    if (canonicalObjects === undefined) {
+      try {
+        NodeFS.lstatSync(objectsDirectory);
+      } catch (error) {
+        const code = error instanceof Error && "code" in error ? error.code : undefined;
+        if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+        return `Rehearsal mode refused git alternates that cannot be inspected: ${objectsDirectory}`;
+      }
+      return `Rehearsal mode refused git alternates that cannot be resolved: ${objectsDirectory}`;
+    }
+    if (
+      !isPathWithin(canonicalObjects, repo.home) ||
+      isChildWritablePath(canonicalObjects, repo.home)
+    ) {
+      return `Rehearsal mode refused git objects directory: ${objectsDirectory}`;
+    }
+    const canonicalInfo = canonicalPhysicalPath(canonicalObjects, "info", {
+      allowMissingFinal: true,
+    });
+    if (canonicalInfo === undefined) {
+      return `Rehearsal mode refused git alternates that cannot be resolved: ${objectsDirectory}`;
+    }
+    const infoValidation = validateRehearsalGitConfigPath(
+      "alternates",
+      canonicalInfo,
+      NodePath.join(objectsDirectory, "info"),
+      repo.home,
+    );
+    if (infoValidation.error !== undefined) return infoValidation.error;
+    const alternatesPath = NodePath.join(canonicalInfo, "alternates");
     let stats: NodeFS.Stats;
     try {
       stats = NodeFS.lstatSync(alternatesPath);
     } catch (error) {
       const code = error instanceof Error && "code" in error ? error.code : undefined;
-      if (code === "ENOENT" || code === "ENOTDIR") continue;
+      if (code === "ENOENT" || code === "ENOTDIR") return undefined;
       return `Rehearsal mode refused git alternates that cannot be inspected: ${alternatesPath}`;
     }
     if (!stats.isFile()) {
@@ -469,46 +505,58 @@ const auditRehearsalGitAlternates = (repo: RehearsalGitRepositoryInfo): string |
     if (stats.size > MAX_REHEARSAL_GIT_ALTERNATES_BYTES) {
       return `Rehearsal mode refused git alternates: file exceeded limit: ${alternatesPath}`;
     }
-    const canonicalObjects = canonicalExistingPath(objectsDirectory);
-    if (
-      canonicalObjects === undefined ||
-      !isPathWithin(canonicalObjects, repo.home) ||
-      isChildWritablePath(canonicalObjects, repo.home)
-    ) {
-      return `Rehearsal mode refused git objects directory: ${objectsDirectory}`;
+    if (visiting.has(canonicalObjects)) {
+      return `Rehearsal mode refused git alternates cycle: ${canonicalObjects}`;
     }
+    if (visited.has(canonicalObjects)) return undefined;
     let content: string;
     try {
       content = NodeFS.readFileSync(alternatesPath, "utf8");
     } catch {
       return `Rehearsal mode refused git alternates that cannot be read: ${alternatesPath}`;
     }
-    for (const rawLine of content.split("\n")) {
-      const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-      if (line.length === 0) continue;
-      if (line.includes("\0")) {
-        return "Rehearsal mode refused git alternates entry with a NUL byte.";
+    visiting.add(canonicalObjects);
+    try {
+      for (const rawLine of content.split("\n")) {
+        const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+        if (line.length === 0) continue;
+        if (line.includes("\0")) {
+          return "Rehearsal mode refused git alternates entry with a NUL byte.";
+        }
+        const alternateCanonical = line.startsWith("/")
+          ? canonicalPhysicalPath("/", line)
+          : canonicalPhysicalPath(canonicalObjects, line);
+        const validation = validateRehearsalGitConfigPath(
+          "alternates",
+          alternateCanonical,
+          line,
+          repo.home,
+        );
+        if (validation.error !== undefined) return validation.error;
+        let alternateStats: NodeFS.Stats;
+        try {
+          alternateStats = NodeFS.statSync(validation.canonical!);
+        } catch {
+          return `Rehearsal mode refused git alternates that cannot be resolved: ${line}`;
+        }
+        if (!alternateStats.isDirectory()) {
+          return `Rehearsal mode refused git alternates that is not a directory: ${line}`;
+        }
+        if (depth >= MAX_REHEARSAL_GIT_ALTERNATES_DEPTH) {
+          return `Rehearsal mode refused git alternates: nesting exceeded depth limit: ${line}`;
+        }
+        const nested = visit(validation.canonical!, depth + 1);
+        if (nested !== undefined) return nested;
       }
-      const alternateCanonical = line.startsWith("/")
-        ? canonicalPhysicalPath("/", line)
-        : canonicalPhysicalPath(canonicalObjects, line);
-      const validation = validateRehearsalGitConfigPath(
-        "alternates",
-        alternateCanonical,
-        line,
-        repo.home,
-      );
-      if (validation.error !== undefined) return validation.error;
-      let alternateStats: NodeFS.Stats;
-      try {
-        alternateStats = NodeFS.statSync(validation.canonical!);
-      } catch {
-        return `Rehearsal mode refused git alternates that cannot be resolved: ${line}`;
-      }
-      if (!alternateStats.isDirectory()) {
-        return `Rehearsal mode refused git alternates that is not a directory: ${line}`;
-      }
+      return undefined;
+    } finally {
+      visiting.delete(canonicalObjects);
+      visited.add(canonicalObjects);
     }
+  };
+  for (const objectsDirectory of objectsDirectories) {
+    const error = visit(objectsDirectory, 0);
+    if (error !== undefined) return error;
   }
   return undefined;
 };

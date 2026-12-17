@@ -1200,3 +1200,91 @@ it("fails closed while a child alternates a physically resolved symlink include"
     NodeFS.rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("audits nested git alternates recursively with physical canonicalization and a depth limit", async () => {
+  const root = NodeFS.mkdtempSync(
+    NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-alternates-"),
+  );
+  const home = NodePath.join(root, "home");
+  const repo = NodePath.join(home, "repos", "r");
+  const userdata = NodePath.join(home, "userdata");
+  try {
+    NodeFS.mkdirSync(userdata, { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(home, "tmp"), { recursive: true });
+    NodeFS.mkdirSync(repo, { recursive: true });
+    runGit(repo, ["init", "-q", "-b", "main"]);
+    NodeFS.writeFileSync(NodePath.join(repo, "file.txt"), "one\n");
+    runGit(repo, ["add", "-A"]);
+    runGit(repo, [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    ]);
+    const objectsDirectory = NodePath.join(repo, ".git", "objects");
+    NodeFS.mkdirSync(NodePath.join(objectsDirectory, "info"), { recursive: true });
+    const alternatesFile = NodePath.join(objectsDirectory, "info", "alternates");
+    const writeAlternates = (directory: string, lines: ReadonlyArray<string>) => {
+      NodeFS.mkdirSync(NodePath.join(directory, "info"), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(directory, "info", "alternates"),
+        lines.map((line) => `${line}\n`).join(""),
+      );
+    };
+    const status = () =>
+      handleRehearsalSupervisorMessage(gitMessage(["status", "--porcelain=v2"], repo), {
+        homeDir: home,
+      });
+
+    const writableAlternate = NodePath.join(userdata, "objs");
+    NodeFS.mkdirSync(writableAlternate, { recursive: true });
+    const nestedWritable = NodePath.join(home, "nested-writable");
+    writeAlternates(nestedWritable, [writableAlternate]);
+    NodeFS.writeFileSync(alternatesFile, `${nestedWritable}\n`);
+    const writableResult = await status();
+    expect(writableResult.ok).toBe(false);
+    expect(writableResult.error).toMatch(/alternates.*writable/i);
+
+    NodeFS.symlinkSync(userdata, NodePath.join(home, "alt-link"));
+    writeAlternates(nestedWritable, ["../alt-link/objs"]);
+    const symlinkResult = await status();
+    expect(symlinkResult.ok).toBe(false);
+    expect(symlinkResult.error).toMatch(/alternates.*writable/i);
+
+    const nestedValid = NodePath.join(home, "nested-valid");
+    const nestedValidLeaf = NodePath.join(home, "nested-valid-leaf");
+    NodeFS.mkdirSync(nestedValidLeaf, { recursive: true });
+    writeAlternates(nestedValid, [nestedValidLeaf]);
+    NodeFS.writeFileSync(alternatesFile, `${nestedValid}\n`);
+    const validResult = await status();
+    expect(validResult.ok, validResult.error).toBe(true);
+    expect(validResult.exitCode).toBe(0);
+
+    const cycle = NodePath.join(home, "alternate-cycle");
+    writeAlternates(cycle, [objectsDirectory]);
+    NodeFS.writeFileSync(alternatesFile, `${cycle}\n`);
+    const cycleResult = await status();
+    expect(cycleResult.ok).toBe(false);
+    expect(cycleResult.error).toMatch(/alternates.*cycle/i);
+
+    const chain: Array<string> = [];
+    for (let index = 0; index < 8; index += 1) {
+      const directory = NodePath.join(home, `alternate-chain-${index}`);
+      NodeFS.mkdirSync(directory, { recursive: true });
+      chain.push(directory);
+    }
+    for (let index = 0; index < chain.length - 1; index += 1) {
+      writeAlternates(chain[index]!, [chain[index + 1]!]);
+    }
+    NodeFS.writeFileSync(alternatesFile, `${chain[0]}\n`);
+    const depthResult = await status();
+    expect(depthResult.ok).toBe(false);
+    expect(depthResult.error).toMatch(/alternates.*(?:depth|nest)/i);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});

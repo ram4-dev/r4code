@@ -1316,8 +1316,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     memberId: string | undefined,
     reason: string,
   ) {
-    const stored = yield* store.mailSender(signalId);
-    if (stored === undefined || stored.requestedByMemberId !== memberId) return;
+    const discarded = yield* store.mailDelete(signalId, { requestedByMemberId: memberId });
+    if (!discarded) return;
     yield* Effect.logWarning("Discarded a buffered workflow signal whose sender cannot act", {
       signalId,
       runId,
@@ -1325,7 +1325,6 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       memberId: memberId ?? null,
       reason,
     });
-    yield* store.mailDelete(signalId);
   });
   const runProjectId = Effect.fnUntraced(function* (runId: string | undefined) {
     if (runId === undefined) return undefined;
@@ -1389,15 +1388,13 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         yield* runProjectId(wait.run_id),
       );
       if (!senderCheck.allowed) {
-        if ((yield* store.mailSender(options.id)) !== undefined) {
-          yield* discardBuffered(
-            options.id,
-            wait.run_id,
-            wait.name,
-            sender.requestedByMemberId,
-            senderCheck.reason,
-          );
-        }
+        yield* discardBuffered(
+          options.id,
+          wait.run_id,
+          wait.name,
+          sender.requestedByMemberId,
+          senderCheck.reason,
+        );
         return yield* actionRefused();
       }
       const answered = yield* answerWoken(wait, value, sender);
@@ -1435,15 +1432,13 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     const bufferedProject = "runId" in address ? yield* runProjectId(address.runId) : undefined;
     const bufferedCheck = yield* signalSenderMayAct(grants, sender, bufferedProject);
     if (!bufferedCheck.allowed) {
-      if ((yield* store.mailSender(options.id)) !== undefined) {
-        yield* discardBuffered(
-          options.id,
-          "runId" in address ? address.runId : null,
-          "wait" in address ? address.wait : null,
-          sender.requestedByMemberId,
-          bufferedCheck.reason,
-        );
-      }
+      yield* discardBuffered(
+        options.id,
+        "runId" in address ? address.runId : null,
+        "wait" in address ? address.wait : null,
+        sender.requestedByMemberId,
+        bufferedCheck.reason,
+      );
       return yield* actionRefused();
     }
     yield* store.mailPut({ signalId: options.id, address, valueJson, expiresAt, sender });

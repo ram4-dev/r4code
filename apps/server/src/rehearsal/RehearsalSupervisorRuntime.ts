@@ -119,44 +119,8 @@ const serverHandleFd = (server: NodeNet.Server): number => {
   return handle.fd;
 };
 
-const socketHandleFd = (socket: NodeNet.Socket): number => {
-  const handle = (socket as unknown as { _handle?: { fd?: unknown } })._handle;
-  if (handle === null || typeof handle !== "object" || typeof handle.fd !== "number") {
-    throw new Error("Rehearsal mode could not obtain the supervisor control file descriptor.");
-  }
-  return handle.fd;
-};
-
 const uniqueAbstractSocketName = (kind: string): string =>
   `\0r4code-rehearsal-${kind}-${process.pid}-${NodeCrypto.randomUUID()}`;
-
-const createControlSocketPair = async (): Promise<{
-  readonly supervisor: NodeNet.Socket;
-  readonly child: NodeNet.Socket;
-}> => {
-  const name = uniqueAbstractSocketName("control");
-  const listener = NodeNet.createServer();
-  await listenUnixServer(listener, name);
-  const child = NodeNet.connect(name);
-  try {
-    const [supervisor] = await Promise.all([
-      new Promise<NodeNet.Socket>((resolve, reject) => {
-        listener.once("connection", resolve);
-        listener.once("error", reject);
-      }),
-      new Promise<NodeNet.Socket>((resolve, reject) => {
-        child.once("connect", () => resolve(child));
-        child.once("error", reject);
-      }),
-    ]);
-    listener.close();
-    return { supervisor, child };
-  } catch (error) {
-    child.destroy();
-    listener.close();
-    throw error;
-  }
-};
 
 const findWorkspaceRoot = (startDir: string): string | undefined => {
   let current = resolveRealPath(startDir);
@@ -195,9 +159,7 @@ const resolveRehearsalMounts = (
 ): { readonly readOnlyPaths: ReadonlyArray<string>; readonly childCwd: string } => {
   const mounts = new Set<string>();
   const addMount = (target: string) => {
-    const resolved = resolveRealPath(target);
-    if (resolved === NodePath.parse(resolved).root) return;
-    mounts.add(resolved);
+    mounts.add(resolveRealPath(target));
   };
   const cwd = resolveRealPath(input.cwd ?? process.cwd());
   const scriptPath = findEntryScript(argv, cwd);
@@ -316,11 +278,18 @@ export const runRehearsalSupervisorProcess = async (
     port: input.port,
     osSandbox: resolution.sandbox.kind,
   });
+  const { readOnlyPaths, childCwd } = resolveRehearsalMounts(
+    input,
+    homeDir,
+    nodeExecutable,
+    siblingArgs,
+  );
   await verifyRehearsalOsSandbox({
     sandbox: resolution.sandbox,
     nodeExecutable,
     homeDir,
     env,
+    readOnlyPaths,
   });
 
   const sockets = new Set<NodeNet.Socket>();
@@ -332,7 +301,6 @@ export const runRehearsalSupervisorProcess = async (
   let httpListener: NodeNet.Server | undefined;
   let proxyServer: NodeNet.Server | undefined;
   let supervisorControl: NodeNet.Socket | undefined;
-  let childControl: NodeNet.Socket | undefined;
   let child: ReturnType<typeof NodeChildProcess.spawn> | undefined;
   let forwardSignal: ((signal: NodeJS.Signals) => void) | undefined;
   let onSigint: (() => void) | undefined;
@@ -355,11 +323,6 @@ export const runRehearsalSupervisorProcess = async (
       }
     }
     sockets.clear();
-    try {
-      childControl?.destroy();
-    } catch {
-      // Best-effort cleanup of the parent's copy of the control fd.
-    }
     await Promise.all([closeNodeServer(proxyServer), closeNodeServer(httpListener)]);
   };
 
@@ -369,18 +332,6 @@ export const runRehearsalSupervisorProcess = async (
     await listenUnixServer(httpListener, httpAbstractName);
     const httpFd = serverHandleFd(httpListener);
 
-    const control = await createControlSocketPair();
-    supervisorControl = trackSocket(control.supervisor);
-    childControl = control.child;
-    const controlFd = socketHandleFd(childControl);
-    handleControlChannel(supervisorControl, { homeDir, gitExecutable });
-
-    const { readOnlyPaths, childCwd } = resolveRehearsalMounts(
-      input,
-      homeDir,
-      nodeExecutable,
-      siblingArgs,
-    );
     const command = buildRehearsalOsSandboxCommand({
       sandbox: resolution.sandbox,
       executable: nodeExecutable,
@@ -388,21 +339,26 @@ export const runRehearsalSupervisorProcess = async (
       homeDir,
       env: childEnv,
       readOnlyPaths,
+      hostEnv: env,
     });
     const runningChild = NodeChildProcess.spawn(command.executable, command.args, {
       cwd: childCwd,
       env: command.env,
-      stdio: ["inherit", "inherit", "inherit", httpFd, controlFd],
+      stdio: ["inherit", "inherit", "inherit", httpFd, "pipe"],
     });
     child = runningChild;
     await closeNodeServer(httpListener);
     httpListener = undefined;
-    try {
-      childControl.destroy();
-    } catch {
-      // Best-effort cleanup; the child holds the duplicated control fd.
+    const parentControl = runningChild.stdio[4];
+    if (
+      parentControl === null ||
+      parentControl === undefined ||
+      !(parentControl instanceof NodeNet.Socket)
+    ) {
+      throw new Error("Rehearsal mode could not obtain the supervisor control channel.");
     }
-    childControl = undefined;
+    supervisorControl = trackSocket(parentControl);
+    handleControlChannel(supervisorControl, { homeDir, gitExecutable });
     proxyServer = NodeNet.createServer((client) => {
       trackSocket(client);
       const upstream = trackSocket(NodeNet.connect(httpAbstractName));

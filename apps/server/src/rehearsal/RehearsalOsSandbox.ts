@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { rehearsalWritableDirectories } from "./RehearsalBoundaries.ts";
@@ -90,6 +91,7 @@ export interface RehearsalOsSandboxCommandInput {
   readonly homeDir: string;
   readonly env: NodeJS.ProcessEnv;
   readonly readOnlyPaths?: ReadonlyArray<string> | undefined;
+  readonly hostEnv?: NodeJS.ProcessEnv | undefined;
 }
 
 export interface RehearsalOsSandboxCommand {
@@ -101,7 +103,47 @@ export interface RehearsalOsSandboxCommand {
 const isWithinRoot = (target: string, root: string): boolean =>
   target === root || target.startsWith(`${root}${NodePath.sep}`);
 
-const uniqueRealPaths = (paths: ReadonlyArray<string>, homeDir: string): string[] => {
+const rehearsalMountRootOverlap = (
+  mountRoot: string,
+  forbiddenRoot: string,
+): "equals" | "contains" | "inside" | undefined => {
+  if (mountRoot === forbiddenRoot) return "equals";
+  if (isWithinRoot(forbiddenRoot, mountRoot)) return "contains";
+  if (isWithinRoot(mountRoot, forbiddenRoot)) return "inside";
+  return undefined;
+};
+
+const assertRehearsalMountRootsAllowed = (
+  mountRoots: ReadonlyArray<string>,
+  env: NodeJS.ProcessEnv = process.env,
+): void => {
+  const forbiddenRoots = new Set<string>();
+  const addForbidden = (candidate: string | undefined) => {
+    if (candidate === undefined || candidate.length === 0) return;
+    forbiddenRoots.add(resolveRealPath(candidate));
+  };
+  addForbidden(env.HOME !== undefined && env.HOME.length > 0 ? env.HOME : NodeOS.homedir());
+  addForbidden("/run");
+  addForbidden("/var");
+  addForbidden(env.XDG_RUNTIME_DIR);
+  for (const rawMountRoot of mountRoots) {
+    const mountRoot = resolveRealPath(rawMountRoot);
+    for (const forbiddenRoot of forbiddenRoots) {
+      const overlap = rehearsalMountRootOverlap(mountRoot, forbiddenRoot);
+      if (overlap !== undefined) {
+        throw new Error(
+          `Rehearsal mode refuses to mount ${mountRoot}: it ${overlap} forbidden host path ${forbiddenRoot}.`,
+        );
+      }
+    }
+  }
+};
+
+const uniqueRealPaths = (
+  paths: ReadonlyArray<string>,
+  homeDir: string,
+  hostEnv: NodeJS.ProcessEnv | undefined,
+): string[] => {
   const roots = [...SYSTEM_READ_ONLY_ROOTS];
   const seen = new Set<string>();
   const result: string[] = [];
@@ -112,6 +154,7 @@ const uniqueRealPaths = (paths: ReadonlyArray<string>, homeDir: string): string[
     }
     if (resolved === homeDir || seen.has(resolved)) continue;
     if (roots.some((root) => isWithinRoot(resolved, root))) continue;
+    if (hostEnv !== undefined) assertRehearsalMountRootsAllowed([resolved], hostEnv);
     seen.add(resolved);
     result.push(resolved);
   }
@@ -130,7 +173,11 @@ export const buildRehearsalOsSandboxCommand = (
     throw new Error("Rehearsal mode requires the linux-bwrap OS sandbox.");
   }
   const executable = resolveRealPath(input.executable);
-  const readOnlyPaths = uniqueRealPaths([...(input.readOnlyPaths ?? []), executable], homeDir);
+  const readOnlyPaths = uniqueRealPaths(
+    [...(input.readOnlyPaths ?? []), executable],
+    homeDir,
+    input.hostEnv,
+  );
   const args: string[] = [
     "--unshare-all",
     "--die-with-parent",
@@ -191,6 +238,7 @@ export interface VerifyRehearsalOsSandboxInput {
   readonly nodeExecutable: string;
   readonly homeDir: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly readOnlyPaths?: ReadonlyArray<string>;
   readonly timeoutMs?: number;
 }
 
@@ -296,130 +344,130 @@ export const verifyRehearsalOsSandbox = async (
   const homeDir = resolveRealPath(input.homeDir);
   const [, tmpDir] = rehearsalWritableDirectories(homeDir);
   const outside = NodePath.join(homeDir, `.r4code-rehearsal-os-probe-outside-${process.pid}`);
-  const probeDir = NodeFS.mkdtempSync(NodePath.join("/tmp", "r4code-rehearsal-os-probe-"));
-  const outsideUnixSocket = NodePath.join(probeDir, "outside.sock");
   NodeFS.rmSync(outside, { force: true });
-
+  let probeDir: string | undefined;
+  let probeServer: NodeNet.Server | undefined;
+  let unixProbeServer: NodeNet.Server | undefined;
   let acceptedTcpConnection = false;
-  const probeServer = NodeNet.createServer((socket) => {
-    acceptedTcpConnection = true;
-    socket.destroy();
-  });
   let acceptedUnixConnection = false;
-  const unixProbeServer = NodeNet.createServer((socket) => {
-    acceptedUnixConnection = true;
-    socket.destroy();
-  });
   try {
-    await new Promise<void>((resolve, reject) => {
-      probeServer.once("error", reject);
-      probeServer.listen(0, "127.0.0.1", () => resolve());
+    probeDir = NodeFS.mkdtempSync(NodePath.join("/tmp", "r4code-rehearsal-os-probe-"));
+    const outsideUnixSocket = NodePath.join(probeDir, "outside.sock");
+    probeServer = NodeNet.createServer((socket) => {
+      acceptedTcpConnection = true;
+      socket.destroy();
+    });
+    unixProbeServer = NodeNet.createServer((socket) => {
+      acceptedUnixConnection = true;
+      socket.destroy();
     });
     await new Promise<void>((resolve, reject) => {
-      unixProbeServer.once("error", reject);
-      unixProbeServer.listen(outsideUnixSocket, () => resolve());
+      probeServer!.once("error", reject);
+      probeServer!.listen(0, "127.0.0.1", () => resolve());
     });
-  } catch (error) {
-    await Promise.all([
-      new Promise<void>((resolve) => probeServer.close(() => resolve())),
-      new Promise<void>((resolve) => unixProbeServer.close(() => resolve())),
-    ]);
-    NodeFS.rmSync(probeDir, { recursive: true, force: true });
-    throw error;
-  }
-  const address = probeServer.address();
-  if (address === null || typeof address === "string") {
-    await Promise.all([
-      new Promise<void>((resolve) => probeServer.close(() => resolve())),
-      new Promise<void>((resolve) => unixProbeServer.close(() => resolve())),
-    ]);
-    NodeFS.rmSync(probeDir, { recursive: true, force: true });
-    throw new Error("Rehearsal mode OS sandbox probe could not allocate a local TCP listener.");
-  }
-  const probePort = address.port;
-  const probeEnv: NodeJS.ProcessEnv = {
-    PATH: "/usr/bin:/bin",
-    HOME: homeDir,
-    TMPDIR: tmpDir ?? "",
-  };
-  const probeScript = buildProbeScript({
-    homeDir,
-    port: probePort,
-    outsideUnixSocket,
-  });
-  const command = buildRehearsalOsSandboxCommand({
-    sandbox: input.sandbox,
-    executable: input.nodeExecutable,
-    args: ["-e", probeScript],
-    homeDir,
-    env: probeEnv,
-  });
-  const timeoutMs = input.timeoutMs ?? PROBE_TIMEOUT_MS;
-  const result = await new Promise<ProbeExit>((resolve, reject) => {
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-    let settled = false;
-    const child = NodeChildProcess.spawn(command.executable, command.args, {
-      cwd: homeDir,
-      env: command.env,
-      stdio: ["ignore", "pipe", "pipe"],
+    await new Promise<void>((resolve, reject) => {
+      unixProbeServer!.once("error", reject);
+      unixProbeServer!.listen(outsideUnixSocket, () => resolve());
     });
-    const finish = (exit: Omit<ProbeExit, "acceptedTcpConnection" | "acceptedUnixConnection">) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve({
-        ...exit,
-        acceptedTcpConnection,
-        acceptedUnixConnection,
-      });
+    const address = probeServer.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("Rehearsal mode OS sandbox probe could not allocate a local TCP listener.");
+    }
+    const probePort = address.port;
+    const probeEnv: NodeJS.ProcessEnv = {
+      PATH: "/usr/bin:/bin",
+      HOME: homeDir,
+      TMPDIR: tmpDir ?? "",
     };
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGKILL");
-    }, timeoutMs);
-    child.stdout?.setEncoding("utf8");
-    child.stderr?.setEncoding("utf8");
-    child.stdout?.on("data", (chunk: string) => {
-      if (stdout.length < PROBE_OUTPUT_LIMIT) stdout += chunk;
+    const probeScript = buildProbeScript({
+      homeDir,
+      port: probePort,
+      outsideUnixSocket,
     });
-    child.stderr?.on("data", (chunk: string) => {
-      if (stderr.length < PROBE_OUTPUT_LIMIT) stderr += chunk;
+    const command = buildRehearsalOsSandboxCommand({
+      sandbox: input.sandbox,
+      executable: input.nodeExecutable,
+      args: ["-e", probeScript],
+      homeDir,
+      env: probeEnv,
+      readOnlyPaths: input.readOnlyPaths ?? [],
+      hostEnv: input.env ?? process.env,
     });
-    child.once("error", (error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(error);
+    const timeoutMs = input.timeoutMs ?? PROBE_TIMEOUT_MS;
+    const result = await new Promise<ProbeExit>((resolve, reject) => {
+      let stdout = "";
+      let stderr = "";
+      let timedOut = false;
+      let settled = false;
+      const child = NodeChildProcess.spawn(command.executable, command.args, {
+        cwd: homeDir,
+        env: command.env,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const finish = (
+        exit: Omit<ProbeExit, "acceptedTcpConnection" | "acceptedUnixConnection">,
+      ) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve({
+          ...exit,
+          acceptedTcpConnection,
+          acceptedUnixConnection,
+        });
+      };
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGKILL");
+      }, timeoutMs);
+      child.stdout?.setEncoding("utf8");
+      child.stderr?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk: string) => {
+        if (stdout.length < PROBE_OUTPUT_LIMIT) stdout += chunk;
+      });
+      child.stderr?.on("data", (chunk: string) => {
+        if (stderr.length < PROBE_OUTPUT_LIMIT) stderr += chunk;
+      });
+      child.once("error", (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      });
+      child.once("exit", (code, signal) => {
+        finish({ code, signal, timedOut, stdout, stderr });
+      });
     });
-    child.once("exit", (code, signal) => {
-      finish({ code, signal, timedOut, stdout, stderr });
-    });
-  }).finally(async () => {
-    await new Promise<void>((resolve) => probeServer.close(() => resolve()));
-    await new Promise<void>((resolve) => unixProbeServer.close(() => resolve()));
-    NodeFS.rmSync(probeDir, { recursive: true, force: true });
-    NodeFS.rmSync(outside, { force: true });
-  });
 
-  if (result.timedOut) {
-    throw new Error(
-      "Rehearsal mode OS sandbox probe timed out; refusing to start without verified confinement.",
-    );
-  }
-  if (result.code !== 0 || result.acceptedTcpConnection || result.acceptedUnixConnection) {
-    const detail = trimProbeOutput(result.stderr) || trimProbeOutput(result.stdout);
-    const reason =
-      detail.length > 0
-        ? detail
-        : result.acceptedUnixConnection
-          ? "outbound Unix socket connectivity escaped the sandbox"
-          : result.acceptedTcpConnection
-            ? "outbound TCP connectivity escaped the sandbox"
-            : `probe exited with code ${String(result.code)}`;
-    throw new Error(
-      `Rehearsal mode OS sandbox probe failed (${reason}); refusing to start without verified write and network confinement.`,
-    );
+    if (result.timedOut) {
+      throw new Error(
+        "Rehearsal mode OS sandbox probe timed out; refusing to start without verified confinement.",
+      );
+    }
+    if (result.code !== 0 || result.acceptedTcpConnection || result.acceptedUnixConnection) {
+      const detail = trimProbeOutput(result.stderr) || trimProbeOutput(result.stdout);
+      const reason =
+        detail.length > 0
+          ? detail
+          : result.acceptedUnixConnection
+            ? "outbound Unix socket connectivity escaped the sandbox"
+            : result.acceptedTcpConnection
+              ? "outbound TCP connectivity escaped the sandbox"
+              : `probe exited with code ${String(result.code)}`;
+      throw new Error(
+        `Rehearsal mode OS sandbox probe failed (${reason}); refusing to start without verified write and network confinement.`,
+      );
+    }
+  } finally {
+    await Promise.all([
+      probeServer !== undefined && probeServer.listening
+        ? new Promise<void>((resolve) => probeServer!.close(() => resolve()))
+        : Promise.resolve(),
+      unixProbeServer !== undefined && unixProbeServer.listening
+        ? new Promise<void>((resolve) => unixProbeServer!.close(() => resolve()))
+        : Promise.resolve(),
+    ]);
+    if (probeDir !== undefined) NodeFS.rmSync(probeDir, { recursive: true, force: true });
+    NodeFS.rmSync(outside, { force: true });
   }
 };

@@ -56,8 +56,10 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   allowlisted set of read-only mounts (system `/usr`, `/bin`, `/lib`, `/lib64`, and selected `/etc`
   files; the rehearsal home; plus the node executable, preload, and workspace or entry script needed to
   run), fresh tmpfs mounts over `/tmp`, `/run`, and `/var/tmp`, read-only `/dev` and `/proc`, and
-  writable bind mounts only for the copy's `userdata/` and `tmp/` state directories. The host root is
-  never mounted, so host Unix sockets (D-Bus, `systemd-run`, Docker, ssh-agent) are not reachable. The
+  writable bind mounts only for the copy's `userdata/` and `tmp/` state directories. Extra read-only
+  mount roots are refused when they equal, contain, or lie inside the host's real `HOME`,
+  `XDG_RUNTIME_DIR`, `/run`, or `/var`. The host root is never mounted, so host Unix sockets (D-Bus,
+  `systemd-run`, Docker, ssh-agent) are not reachable. The
   child environment is allowlisted as well: locale and terminal basics, `PATH=/usr/bin:/bin`,
   `HOME` and `R4CODE_HOME` set to the copy home, and `TMPDIR` set to its `tmp/`; `DBUS_SESSION_BUS_ADDRESS`,
   `SSH_AUTH_SOCK`, cloud credentials, tokens, `T3CODE_*` settings, and every `NODE_*` variable are
@@ -65,19 +67,21 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   a clear error to run rehearsal on Linux; a macOS sandbox is a separate follow-up.
 
   The child has no route to the host network namespace. The supervisor creates the HTTP/WebSocket
-  listener and a connected control channel and passes them to the child as inherited file descriptors 3
-  and 4, then proxies the configured host and port from outside the sandbox to its abstract Unix
-  listener; the supervisor never resolves a socket path inside child-writable state. Writes outside
+  listener and passes it to the child as inherited file descriptor 3, then proxies the configured host
+  and port from outside the sandbox to its abstract Unix listener; the supervisor never resolves a
+  socket path inside child-writable state. The control channel is an unnamed libuv stdio pipe
+  socketpair on inherited fd 4, not a named listener, so no control socket name appears in
+  `/proc/net/unix`. Writes outside
   `userdata/` and `tmp/` (including the rest of the copy home, repositories, and host paths) fail at the
   OS boundary, and preload guards remain as defense in depth: child processes, worker threads, native
   addons, WASI, FFI, inspector and VFS are denied; sqlite native classes, raw UDP/TCP handles, and
   dangerous SQLite pragmas are refused; net.Server.listen is restricted to inherited fd 3; outbound
   network (including loopback, DNS and Unix sockets) is denied except the inherited listener and
   control fds; and only a single-verb hardened read-only git helper can spawn through the supervisor.
-  Before serving, a startup probe runs plain Node inside the same OS sandbox and must fail to write
-  outside the home, fail to connect to an outside TCP listener, and fail to connect to a Unix socket
-  the supervisor created on the host outside the home, while still writing inside `userdata/`/`tmp/`
-  and listening on a Unix socket. If bubblewrap is unavailable, or the probe fails or times out,
+  Before serving, a startup probe runs plain Node inside the same OS sandbox and with the same
+  read-only mounts as the child, and must fail to write outside the home, fail to connect to an
+  outside TCP listener, and fail to connect to a Unix socket the supervisor created on the host
+  outside the home, while still writing inside `userdata/`/`tmp/` and listening on a Unix socket. If bubblewrap is unavailable, or the probe fails or times out,
   `serve --rehearsal` fails closed with a clear error. Rehearsal requires Node 25 or newer (the repo
   builds with Node 26) and refuses single-executable packaging, direct launches without the exact
   permission flags, Linux OS sandbox marker, inherited listener and control fds, and preload, and

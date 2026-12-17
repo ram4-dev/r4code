@@ -529,6 +529,7 @@ test("serve --rehearsal starts without an explicit --port", async () => {
 
 test("rehearsal supervisor confines git IPC to repositories inside the sandbox home", async () => {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "r4code-rehearsal-ipc-"));
+  const userHome = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "r4code-rehearsal-ipc-home-"));
   const home = NodePath.join(root, "home");
   const outsideRepo = NodePath.join(root, "outside-repo");
   const insideRepo = NodePath.join(home, "inside-repo");
@@ -762,7 +763,7 @@ test("rehearsal supervisor confines git IPC to repositories inside the sandbox h
 
     const result = NodeChildProcess.spawnSync(process.execPath, [driver], {
       cwd: REPO_ROOT,
-      env: { ...process.env, TMPDIR: home },
+      env: { ...process.env, HOME: userHome, TMPDIR: home },
       encoding: "utf8",
       timeout: 30_000,
     });
@@ -823,11 +824,15 @@ test("rehearsal supervisor confines git IPC to repositories inside the sandbox h
     expect(NodeFS.existsSync(marker)).toBe(false);
   } finally {
     NodeFS.rmSync(root, { recursive: true, force: true });
+    NodeFS.rmSync(userHome, { recursive: true, force: true });
   }
 });
 
 test("rehearsal OS sandbox closes RCOD-148 child escapes", async () => {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "r4code-rehearsal-rcod148-"));
+  const userHome = NodeFS.mkdtempSync(
+    NodePath.join(NodeOS.tmpdir(), "r4code-rehearsal-rcod148-home-"),
+  );
   const home = NodePath.join(root, "home");
   const outside = NodePath.join(root, "outside");
   NodeFS.mkdirSync(NodePath.join(home, "userdata"), { recursive: true });
@@ -1016,7 +1021,7 @@ process.stdout.write(${JSON.stringify(outputMarker)} + JSON.stringify({ results,
   );
   const result = NodeChildProcess.spawnSync(process.execPath, [driver], {
     cwd: REPO_ROOT,
-    env: { ...process.env, TMPDIR: root },
+    env: { ...process.env, HOME: userHome, TMPDIR: root },
     encoding: "utf8",
     timeout: 30_000,
   });
@@ -1078,6 +1083,7 @@ process.stdout.write(${JSON.stringify(outputMarker)} + JSON.stringify({ results,
     await new Promise<void>((resolve) => hostUnixServer.close(() => resolve()));
     NodeFS.rmSync(hostUnixDir, { recursive: true, force: true });
     NodeFS.rmSync(root, { recursive: true, force: true });
+    NodeFS.rmSync(userHome, { recursive: true, force: true });
   }
 });
 

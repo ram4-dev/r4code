@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import { expect, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -37,6 +38,30 @@ const rejectedGitMessage = (args: ReadonlyArray<string>, cwd: string, pattern?: 
       ? { command: "symbolic-ref", options: [], patterns: ["HEAD", "refs/heads/escaped"] }
       : { command: "branch", options: [], patterns: ["escaped"] };
   return { type: "git", operation, cwd, ...(pattern === undefined ? {} : { pattern }) };
+};
+
+const writeExecutable = (target: string, source: string): void => {
+  NodeFS.writeFileSync(target, source);
+  NodeFS.chmodSync(target, 0o755);
+};
+
+const shellSingleQuote = (value: string): string => {
+  const singleQuote = String.fromCharCode(39);
+  const backslash = String.fromCharCode(92);
+  const escaped = value
+    .split(singleQuote)
+    .join(`${singleQuote}${backslash}${singleQuote}${singleQuote}`);
+  return `${singleQuote}${escaped}${singleQuote}`;
+};
+
+const createSafeUserHome = (): string =>
+  NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-user-home-"));
+
+const writeRuntimeToolBin = (root: string): string => {
+  const bin = NodePath.join(root, "bin");
+  NodeFS.mkdirSync(bin, { recursive: true });
+  writeExecutable(NodePath.join(bin, "git"), "#!/bin/sh\nexit 0\n");
+  return bin;
 };
 
 const runGit = (cwd: string, args: ReadonlyArray<string>) => {
@@ -1377,7 +1402,7 @@ it("fails closed when the OS sandbox probe detects an outside write or TCP conne
         sandbox: writeEscape.sandbox,
         nodeExecutable: process.execPath,
         homeDir: canonicalHome,
-        env: { PATH: writeEscapeBin },
+        env: { PATH: writeEscapeBin, HOME: root },
       }),
     ).rejects.toThrow(/OS sandbox probe failed.*write|write outside/i);
     expect(
@@ -1410,7 +1435,7 @@ it("fails closed when the OS sandbox probe detects an outside write or TCP conne
         sandbox: networkEscape.sandbox,
         nodeExecutable: process.execPath,
         homeDir: canonicalHome,
-        env: { PATH: networkEscapeBin },
+        env: { PATH: networkEscapeBin, HOME: root },
       }),
     ).rejects.toThrow(/OS sandbox probe failed.*TCP|outbound/i);
   } finally {
@@ -1495,7 +1520,7 @@ it("fails closed when the OS sandbox probe connects to a supervisor Unix socket"
         sandbox: resolved.sandbox,
         nodeExecutable: process.execPath,
         homeDir: NodeFS.realpathSync(home),
-        env: { PATH: bin },
+        env: { PATH: bin, HOME: root },
       }),
     ).rejects.toThrow(/OS sandbox probe failed.*(?:Unix|outside)|Unix socket connectivity/i);
   } finally {
@@ -1507,6 +1532,7 @@ it("refuses to spawn the child when the runtime OS sandbox probe fails", async (
   const root = NodeFS.mkdtempSync(
     NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-runtime-probe-"),
   );
+  const userHome = createSafeUserHome();
   const bin = NodePath.join(root, "bin");
   NodeFS.mkdirSync(bin, { recursive: true });
   const fakeGit = NodePath.join(bin, "git");
@@ -1536,9 +1562,324 @@ it("refuses to spawn the child when the runtime OS sandbox probe fails", async (
         port: 1,
         cwd: root,
         argv: [childScript],
-        env: { PATH: bin },
+        env: { PATH: bin, HOME: userHome },
       }),
     ).rejects.toThrow(/OS sandbox probe failed.*write|write outside/i);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+    NodeFS.rmSync(userHome, { recursive: true, force: true });
+  }
+});
+
+it("uses an unnamed stdio socketpair with no control name visible in /proc/net/unix", async () => {
+  if (HostProcess.Platform.defaultValue() !== "linux") return;
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-control-pipe-"));
+  const userHome = createSafeUserHome();
+  const bin = writeRuntimeToolBin(root);
+  const home = NodePath.join(root, "home");
+  const snapshot = NodePath.join(root, "proc-net-unix.txt");
+  const beforeUnix = NodeFS.readFileSync("/proc/net/unix", "utf8").split("\n");
+  const controlResult = NodePath.join(home, "tmp", "control-fd.json");
+  const childScript = NodePath.join(root, "child.mjs");
+  NodeFS.writeFileSync(
+    childScript,
+    [
+      'import * as NodeFS from "node:fs";',
+      "const stat = NodeFS.fstatSync(4);",
+      `NodeFS.writeFileSync(${JSON.stringify(controlResult)}, JSON.stringify({ isSocket: stat.isSocket() }));`,
+      "",
+    ].join("\n"),
+  );
+  writeExecutable(
+    NodePath.join(bin, "bwrap"),
+    [
+      "#!/bin/sh",
+      `cat /proc/net/unix > ${shellSingleQuote(snapshot)}`,
+      'while [ "$#" -gt 0 ]; do',
+      '  if [ "$1" = "--" ]; then shift; break; fi',
+      "  shift",
+      "done",
+      'if [ "$2" = "-e" ]; then exit 0; fi',
+      'exec "$@"',
+      "",
+    ].join("\n"),
+  );
+  try {
+    const code = await runRehearsalSupervisorProcess({
+      homeDir: home,
+      host: "127.0.0.1",
+      port: 0,
+      cwd: root,
+      argv: [childScript],
+      env: { PATH: bin, HOME: userHome },
+    });
+    expect(code).toBe(0);
+    const afterUnix = NodeFS.readFileSync(snapshot, "utf8").split("\n");
+    expect(afterUnix.filter((line) => !beforeUnix.includes(line))).not.toContainEqual(
+      expect.stringMatching(/r4code-rehearsal-control/),
+    );
+    expect(
+      afterUnix.some((line) => line.includes(`r4code-rehearsal-control-${process.pid}-`)),
+    ).toBe(false);
+    const control = JSON.parse(NodeFS.readFileSync(controlResult, "utf8")) as {
+      readonly isSocket?: boolean;
+    };
+    expect(control.isSocket).toBe(true);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+    NodeFS.rmSync(userHome, { recursive: true, force: true });
+  }
+});
+
+it("mounts the same read-only paths in the startup probe and the child", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-mount-parity-"));
+  const userHome = createSafeUserHome();
+  const bin = writeRuntimeToolBin(root);
+  const probeArgsLog = NodePath.join(root, "probe-args.txt");
+  const childArgsLog = NodePath.join(root, "child-args.txt");
+  const childScript = NodePath.join(root, "child.mjs");
+  NodeFS.writeFileSync(childScript, "process.exit(0);\n");
+  writeExecutable(
+    NodePath.join(bin, "bwrap"),
+    [
+      "#!/bin/sh",
+      "is_probe=0",
+      'for arg in "$@"; do',
+      '  if [ "$arg" = "-e" ]; then is_probe=1; fi',
+      "done",
+      'if [ "$is_probe" = "1" ]; then log=' +
+        shellSingleQuote(probeArgsLog) +
+        "; else log=" +
+        shellSingleQuote(childArgsLog) +
+        "; fi",
+      "{",
+      '  while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do',
+      "    printf '%s\\n' \"$1\"",
+      "    shift",
+      "  done",
+      '} > "$log"',
+      'if [ "$#" -gt 0 ]; then shift; fi',
+      'if [ "$is_probe" = "1" ]; then exit 0; fi',
+      'exec "$@"',
+      "",
+    ].join("\n"),
+  );
+  try {
+    const code = await runRehearsalSupervisorProcess({
+      homeDir: NodePath.join(root, "home"),
+      host: "127.0.0.1",
+      port: 0,
+      cwd: root,
+      argv: [childScript],
+      env: { PATH: bin, HOME: userHome },
+    });
+    expect(code).toBe(0);
+    const parseArgs = (logPath: string): string[] =>
+      NodeFS.readFileSync(logPath, "utf8").trim().split("\n");
+    const probeArgs = parseArgs(probeArgsLog);
+    const childArgs = parseArgs(childArgsLog);
+    expect(probeArgs).toEqual(childArgs);
+    const roBindTargets = probeArgs.flatMap((arg, index) =>
+      arg === "--ro-bind" ? [probeArgs[index + 1], probeArgs[index + 2]] : [],
+    );
+    expect(roBindTargets).toContain(NodeFS.realpathSync(root));
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+    NodeFS.rmSync(userHome, { recursive: true, force: true });
+  }
+});
+
+it("rejects sandbox mount roots that equal, contain, or lie inside real HOME, XDG_RUNTIME_DIR, /run, or /var", () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-forbidden-mounts-"));
+  const safeHome = createSafeUserHome();
+  const bin = writeRuntimeToolBin(root);
+  writeExecutable(NodePath.join(bin, "bwrap"), "#!/bin/sh\nexit 0\n");
+  const homeDir = NodePath.join(root, "real-home");
+  const homeProject = NodePath.join(homeDir, "project");
+  const homeNested = NodePath.join(homeDir, "nested");
+  const runtimeDir = NodePath.join(root, "runtime-dir");
+  const runtimeSub = NodePath.join(runtimeDir, "sub");
+  const rehearsalHome = NodePath.join(root, "rehearsal-home");
+  for (const directory of [homeProject, homeNested, runtimeSub, rehearsalHome]) {
+    NodeFS.mkdirSync(directory, { recursive: true });
+  }
+  const resolved = resolveRehearsalOsSandbox("linux", { PATH: bin });
+  expect("sandbox" in resolved).toBe(true);
+  if (!("sandbox" in resolved)) return;
+  const baseEnv: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin", HOME: safeHome };
+  const cases = [
+    {
+      name: "HOME equals",
+      env: { ...baseEnv, HOME: homeDir },
+      mount: homeDir,
+      pattern: /it equals forbidden host path/,
+    },
+    {
+      name: "HOME contains",
+      env: { ...baseEnv, HOME: homeNested },
+      mount: homeDir,
+      pattern: /it contains forbidden host path/,
+    },
+    {
+      name: "HOME inside",
+      env: { ...baseEnv, HOME: homeDir },
+      mount: homeProject,
+      pattern: /it inside forbidden host path/,
+    },
+    {
+      name: "XDG equals",
+      env: { ...baseEnv, XDG_RUNTIME_DIR: runtimeDir },
+      mount: runtimeDir,
+      pattern: /it equals forbidden host path/,
+    },
+    {
+      name: "XDG contains",
+      env: { ...baseEnv, XDG_RUNTIME_DIR: runtimeSub },
+      mount: runtimeDir,
+      pattern: /it contains forbidden host path/,
+    },
+    {
+      name: "XDG inside",
+      env: { ...baseEnv, XDG_RUNTIME_DIR: runtimeDir },
+      mount: runtimeSub,
+      pattern: /it inside forbidden host path/,
+    },
+    {
+      name: "/run equals",
+      env: baseEnv,
+      mount: "/run",
+      pattern: /it equals forbidden host path \/run\./,
+    },
+    {
+      name: "/run inside",
+      env: baseEnv,
+      mount: "/run/r4code-rehearsal-mount-test",
+      pattern: /it inside forbidden host path \/run\./,
+    },
+    {
+      name: "/var equals",
+      env: baseEnv,
+      mount: "/var",
+      pattern: /it equals forbidden host path \/var\./,
+    },
+    {
+      name: "/var inside",
+      env: baseEnv,
+      mount: "/var/tmp/r4code-rehearsal-mount-test",
+      pattern: /it inside forbidden host path \/var\./,
+    },
+  ];
+  try {
+    for (const testCase of cases) {
+      expect(
+        () =>
+          buildRehearsalOsSandboxCommand({
+            sandbox: resolved.sandbox,
+            executable: process.execPath,
+            args: ["-e", "0"],
+            homeDir: rehearsalHome,
+            env: { PATH: "/usr/bin:/bin" },
+            readOnlyPaths: [testCase.mount],
+            hostEnv: testCase.env,
+          }),
+        testCase.name,
+      ).toThrow(testCase.pattern);
+    }
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+    NodeFS.rmSync(safeHome, { recursive: true, force: true });
+  }
+});
+
+it("fails closed when workspace root discovery would mount real HOME or a parent or child of HOME", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-workspace-home-"));
+  const cases = [
+    { name: "equals", relation: "equals" },
+    { name: "contains", relation: "contains" },
+    { name: "inside", relation: "inside" },
+  ] as const;
+  try {
+    for (const testCase of cases) {
+      const base = NodePath.join(root, testCase.name);
+      const bin = writeRuntimeToolBin(base);
+      writeExecutable(
+        NodePath.join(bin, "bwrap"),
+        [
+          "#!/bin/sh",
+          'while [ "$#" -gt 0 ]; do',
+          '  if [ "$1" = "--" ]; then shift; break; fi',
+          "  shift",
+          "done",
+          'if [ "$2" = "-e" ]; then exit 0; fi',
+          'exec "$@"',
+          "",
+        ].join("\n"),
+      );
+      let envHome: string;
+      let script: string;
+      if (testCase.name === "equals") {
+        envHome = NodePath.join(base, "home");
+        const scriptDir = NodePath.join(envHome, "sub");
+        NodeFS.mkdirSync(scriptDir, { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(envHome, "pnpm-workspace.yaml"), "packages: []\n");
+        script = NodePath.join(scriptDir, "child.mjs");
+      } else if (testCase.name === "contains") {
+        const workspaceRoot = NodePath.join(base, "home");
+        envHome = NodePath.join(workspaceRoot, "sub");
+        NodeFS.mkdirSync(envHome, { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(workspaceRoot, "pnpm-workspace.yaml"), "packages: []\n");
+        script = NodePath.join(envHome, "child.mjs");
+      } else {
+        envHome = NodePath.join(base, "user-home");
+        const workspaceRoot = NodePath.join(envHome, "project");
+        NodeFS.mkdirSync(workspaceRoot, { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(workspaceRoot, "pnpm-workspace.yaml"), "packages: []\n");
+        script = NodePath.join(workspaceRoot, "child.mjs");
+      }
+      NodeFS.writeFileSync(script, "process.exit(0);\n");
+      await expect(
+        runRehearsalSupervisorProcess({
+          homeDir: NodePath.join(base, "rehearsal-home"),
+          host: "127.0.0.1",
+          port: 0,
+          cwd: NodePath.dirname(script),
+          argv: [script],
+          env: { PATH: bin, HOME: envHome },
+        }),
+        testCase.name,
+      ).rejects.toThrow(new RegExp(`it ${testCase.relation} forbidden host path`));
+    }
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("refuses forbidden read-only mounts in the startup probe before spawning it", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-verify-forbidden-"));
+  const bin = writeRuntimeToolBin(root);
+  const marker = NodePath.join(root, "bwrap-invoked");
+  writeExecutable(
+    NodePath.join(bin, "bwrap"),
+    `#!/bin/sh\nprintf invoked > ${shellSingleQuote(marker)}\nexit 0\n`,
+  );
+  const project = NodePath.join(root, "project");
+  const rehearsalHome = NodePath.join(root, "rehearsal-home");
+  NodeFS.mkdirSync(project, { recursive: true });
+  NodeFS.mkdirSync(rehearsalHome, { recursive: true });
+  const resolved = resolveRehearsalOsSandbox("linux", { PATH: bin });
+  expect("sandbox" in resolved).toBe(true);
+  if (!("sandbox" in resolved)) return;
+  try {
+    await expect(
+      verifyRehearsalOsSandbox({
+        sandbox: resolved.sandbox,
+        nodeExecutable: process.execPath,
+        homeDir: rehearsalHome,
+        env: { PATH: bin, HOME: root },
+        readOnlyPaths: [project],
+      }),
+    ).rejects.toThrow(/it inside forbidden host path/);
+    expect(NodeFS.existsSync(marker)).toBe(false);
   } finally {
     NodeFS.rmSync(root, { recursive: true, force: true });
   }

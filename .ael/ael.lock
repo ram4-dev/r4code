@@ -1,9 +1,22 @@
 {
   "entities": {
+    "invariant.board_deliveries_converge_once": {
+      "verifier_files": {
+        "apps/server/src/board/BoardDeliveryConvergence.test.ts": {
+          "content_hash": "6a35b173b3fc4ad9b3a6d1e5166221ae42c59437ade391c9cb4660ca128af1fe"
+        }
+      }
+    },
     "invariant.bot_answer_requires_human": {
       "verifier_files": {
-        "apps/server/src/mcp/toolkits/thread/handlers.test.ts": {
+        "apps/server/src/bots/BotAnswerRefusal.test.ts": {
+          "content_hash": "9b76914eb3af25e095e54f08c61ed209d1b4f9c45b101bf34542cf836a307615"
+        },
+        "apps/server/src/mcp/toolkits/thread/BotAnswerRequiresHuman.test.ts": {
           "content_hash": "29fdd5643c2020cd710ae29109f8a4ae54afa3851194c180e8bca4d89917ae95"
+        },
+        "apps/server/src/orchestration-v2/BotAnswerRequiresHuman.test.ts": {
+          "content_hash": "c559873a4e8357f1c0601640c14012a350ba89f4dab8526adf5af325abe94a48"
         }
       }
     },
@@ -14,16 +27,26 @@
         }
       }
     },
+    "invariant.bot_run_window_gates_turns": {
+      "verifier_files": {
+        "apps/server/src/bots/BotRunWindow.test.ts": {
+          "content_hash": "993f87aedeafc23245766f825973b4af7b5d6a3e730be0c90ae8b5fa73e4e797"
+        }
+      }
+    },
     "invariant.notch_hides_locked_decisions": {
       "verifier_files": {
-        "apps/desktop/src/notch/DesktopNotch.test.ts": {
-          "content_hash": "5012b1f48e870f888f7a880f712cccd56e09632884b6421f39ef057ba9534c4a"
+        "apps/desktop/src/notch/DesktopNotchLock.test.ts": {
+          "content_hash": "67f8e76f9915ba527349e058fbd41be1b2c268a11adf6ff5d9d94266f55096db"
         },
-        "apps/web/src/components/notch/NotchPanel.browser.test.tsx": {
-          "content_hash": "47e2dc47dbeca92b9a0b6a4d3d637fc5c51e64ab66e610434af3a3208a8a13ce"
+        "apps/web/src/components/notch/NotchDecisionCoordinatorLock.browser.test.tsx": {
+          "content_hash": "4569046fec711d2880760b4a09f2c6a54f405125cb64f81a5d89bead14420ed9"
         },
-        "apps/web/src/components/notch/notchDecisions.logic.test.ts": {
-          "content_hash": "d3b5863e8da9ad648c3a8e2db6a5178721d07364a156d10089958988f2424950"
+        "apps/web/src/components/notch/NotchPanelLock.browser.test.tsx": {
+          "content_hash": "661832ca1e767573bd0c28fa4a1ab56ff0ac1cb2713a0613380bd7095c9e58b7"
+        },
+        "apps/web/src/components/notch/notchLock.logic.test.ts": {
+          "content_hash": "c6abe24e38d36077ebaa0b3a9ca2edfea16b680c3df91a331400fd87ef055954"
         }
       }
     },
@@ -52,17 +75,24 @@
         }
       }
     },
+    "invariant.runtime_answer_delivery_tracked": {
+      "verifier_files": {
+        "apps/server/src/orchestration-v2/RuntimeAnswerDeliveryTracking.test.ts": {
+          "content_hash": "90894fb368c12bde8f1835fd834001edf0862f9a8e9873bcdbf068c9ad7116aa"
+        }
+      }
+    },
     "invariant.thread_call_ends_once": {
       "verifier_files": {
-        "apps/server/src/threadCall/OpenAiRealtimeVoice.test.ts": {
-          "content_hash": "8d17af7fe640b917cd242c0101f02b0b0a4023dc6cd4e82876995412682619ac"
+        "apps/server/src/threadCall/ThreadCallEndsOnce.test.ts": {
+          "content_hash": "a3bd58984ac4fb68c2f8029eb87920de0dd1760ad5edc23d55d32dd7b763c86a"
         }
       }
     },
     "invariant.voice_quoted_result_blocks_tasks": {
       "verifier_files": {
-        "apps/server/src/threadCall/OpenAiRealtimeVoice.test.ts": {
-          "content_hash": "8d17af7fe640b917cd242c0101f02b0b0a4023dc6cd4e82876995412682619ac"
+        "apps/server/src/threadCall/QuotedVoiceResultBlocksTasks.test.ts": {
+          "content_hash": "907e3a79cefe025a00ebb28c166fd762a4b401cc9cfea04d97faf3a9d812042d"
         }
       }
     },

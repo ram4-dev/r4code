@@ -18,10 +18,12 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import { McpSchema, McpServer } from "effect/ai";
 
 import * as ProjectMemberRpc from "../auth/ProjectMemberRpc.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
@@ -154,8 +156,15 @@ interface RecordedWrite {
   readonly input: unknown;
 }
 
+interface RecordedForward {
+  readonly tool: string;
+  readonly environmentId: EnvironmentId;
+  readonly params: unknown;
+}
+
 interface Calls {
   readonly writes: Array<RecordedWrite>;
+  readonly forwarded: Array<RecordedForward>;
 }
 
 const serverLayer = (calls: Calls, botThread = false) =>
@@ -200,6 +209,15 @@ const serverLayer = (calls: Calls, botThread = false) =>
     Layer.provide(
       Layer.mock(ProjectBotRegistry.ProjectBotRegistry)({
         isBotThread: (threadId) => Effect.succeed(botThread && threadId === botWriter),
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(PeerForwarding.PeerForwarding)({
+        call: (_scope, tool, environmentId, params) =>
+          Effect.sync(() => {
+            calls.forwarded.push({ tool: tool.name, environmentId, params });
+            return snapshot as never;
+          }),
       }),
     ),
   );
@@ -249,7 +267,7 @@ const writeArgsForTool = (tool: string): Record<string, unknown> => {
 };
 
 const discoveredWriteTools = Effect.gen(function* () {
-  yield* Effect.scoped(Layer.build(serverLayer({ writes: [] })));
+  yield* Effect.scoped(Layer.build(serverLayer({ writes: [], forwarded: [] })));
   const tools = McpToolAccess.toolAccessDeclarations(BotToolkit)
     .filter((entry) => entry.kind === "write")
     .map((entry) => entry.tool);
@@ -271,7 +289,7 @@ it.effect("lets an owner-attributed run and an owner-approved client change a bo
     const tools = yield* discoveredWriteTools;
     for (const scope of [threadScope(ownerWriter), clientScope()]) {
       for (const tool of tools) {
-        const calls: Calls = { writes: [] };
+        const calls: Calls = { writes: [], forwarded: [] };
         const result = yield* callTool(scope, tool, writeArgsForTool(tool), calls);
         expect(result.isError).not.toBe(true);
         expect(calls.writes).toHaveLength(1);
@@ -284,7 +302,7 @@ it.effect("lets an owner-attributed run and an owner-approved client change a bo
 it.effect("lets a member run list project bots without exposing bot writes", () =>
   Effect.gen(function* () {
     const tools = yield* discoveredWriteTools;
-    const calls: Calls = { writes: [] };
+    const calls: Calls = { writes: [], forwarded: [] };
     const result = yield* callTool(threadScope(memberWriter), "t3_bot_list", { projectId }, calls);
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toMatchObject({ projectId, bots: [{ botId }] });
@@ -317,7 +335,7 @@ it.effect.each([
 ] as const)("refuses bot writes from %s", ([, scope]) =>
   Effect.gen(function* () {
     const tools = yield* discoveredWriteTools;
-    const calls: Calls = { writes: [] };
+    const calls: Calls = { writes: [], forwarded: [] };
     for (const tool of tools) {
       const result = yield* callTool(scope(), tool, writeArgsForTool(tool), calls);
       expect(failureCode(result)).toBe("capability_denied");
@@ -329,7 +347,7 @@ it.effect.each([
 it.effect("refuses bot writes from a bot's own run", () =>
   Effect.gen(function* () {
     const tools = yield* discoveredWriteTools;
-    const calls: Calls = { writes: [] };
+    const calls: Calls = { writes: [], forwarded: [] };
     for (const tool of tools) {
       const result = yield* callTool(
         threadScope(botWriter),
@@ -372,5 +390,52 @@ it.effect("keeps member sessions refused on the bot write RPCs and allowed on th
       { projectId },
       [AuthOrchestrationReadScope],
     );
+  }),
+);
+
+it.effect("lists a linked environment's bots through environmentId and keeps writes local", () =>
+  Effect.gen(function* () {
+    const linkedEnvironment = EnvironmentId.make("environment:linked");
+    const calls: Calls = { writes: [], forwarded: [] };
+    const forwarded = yield* callTool(
+      clientScope(),
+      "t3_bot_list",
+      { projectId, environmentId: linkedEnvironment },
+      calls,
+    );
+    expect(forwarded.isError).not.toBe(true);
+    expect(forwarded.structuredContent).toMatchObject({ projectId, bots: [{ botId }] });
+    expect(calls.forwarded).toHaveLength(1);
+    expect(calls.forwarded[0]).toMatchObject({
+      tool: "t3_bot_list",
+      environmentId: linkedEnvironment,
+      params: { projectId, environmentId: linkedEnvironment },
+    });
+
+    calls.forwarded.length = 0;
+    const local = yield* callTool(
+      clientScope(),
+      "t3_bot_list",
+      { projectId, environmentId: EnvironmentId.make("environment:bot-access") },
+      calls,
+    );
+    expect(local.isError).not.toBe(true);
+    expect(local.structuredContent).toMatchObject({ projectId, bots: [{ botId }] });
+    expect(calls.forwarded).toEqual([]);
+
+    for (const tool of ["t3_bot_create", "t3_bot_update", "t3_bot_set_status"] as const) {
+      const exit = yield* callTool(
+        clientScope(),
+        tool,
+        { ...writeArgsByTool[tool], environmentId: linkedEnvironment },
+        calls,
+      ).pipe(Effect.exit);
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(Exit.isFailure(exit) ? String(exit.cause) : "").toContain(
+        'Unknown argument "environmentId"',
+      );
+    }
+    expect(calls.forwarded).toEqual([]);
+    expect(calls.writes).toEqual([]);
   }),
 );

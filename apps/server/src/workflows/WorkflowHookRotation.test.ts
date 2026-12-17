@@ -411,6 +411,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
       () =>
         Effect.gen(function* () {
           const projectA = ProjectId.make("project:hooks");
+          const projectB = ProjectId.make("project:hooks-b");
           const device = { deviceType: "mobile" as const, os: "iOS", browser: "Safari" };
           const bearer = (token: string) =>
             ({
@@ -433,7 +434,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
                   listShells: (options) =>
                     Effect.succeed(
                       (options?.projectIds ?? [])
-                        .filter((projectId) => projectId === projectA)
+                        .filter((projectId) => projectId === projectA || projectId === projectB)
                         .map((id) => ({ id }) as never),
                     ),
                 }),
@@ -468,18 +469,19 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
                       .pipe(Effect.map((token) => [hookId, token] as const)),
                   );
                   const before = yield* readTokens;
-                  const beforeMap = new Map(
-                    before.map(([id, token]) => [id, Option.getOrThrow(token)] as const),
-                  );
-                  const expectRotated = (after: typeof before) => {
+                  const expectRotatedFrom = (previous: typeof before, after: typeof before) => {
+                    const previousMap = new Map(
+                      previous.map(([id, token]) => [id, Option.getOrThrow(token)] as const),
+                    );
                     const values = new Set<string>();
                     for (const [id, token] of after) {
                       const value = Option.getOrThrow(token);
-                      assert.notEqual(value, beforeMap.get(id));
+                      assert.notEqual(value, previousMap.get(id));
                       values.add(value);
                     }
                     assert.equal(values.size, hookIds.length);
                   };
+                  const expectRotated = (after: typeof before) => expectRotatedFrom(before, after);
 
                   const ana = yield* admin.upsert({
                     name: "Ana",
@@ -592,6 +594,38 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
                   assert.match(revoked._tag, /Error$/);
                   const unusedAfterRemoval = yield* admin.createPairing(beaId).pipe(Effect.flip);
                   assert.equal(unusedAfterRemoval.reason, "not_found");
+
+                  const withSecondProject = yield* admin.upsert({
+                    memberId: anaId,
+                    name: "Ana",
+                    grants: [
+                      { projectId: projectA, role: "viewer" },
+                      { projectId: projectB, role: "editor" },
+                    ],
+                  });
+                  assert.deepStrictEqual(
+                    withSecondProject.find((member) => member.memberId === anaId)?.grants,
+                    [
+                      { projectId: projectA, role: "viewer" },
+                      { projectId: projectB, role: "editor" },
+                    ],
+                  );
+                  assert.deepStrictEqual(yield* readTokens, afterRemoval);
+
+                  const withoutSecondProject = yield* admin.upsert({
+                    memberId: anaId,
+                    name: "Ana",
+                    grants: [{ projectId: projectA, role: "viewer" }],
+                  });
+                  expectRotatedFrom(afterRemoval, yield* readTokens);
+                  assert.deepStrictEqual(
+                    withoutSecondProject.find((member) => member.memberId === anaId)?.grants,
+                    [{ projectId: projectA, role: "viewer" }],
+                  );
+                  assert.equal(
+                    (yield* auth.authenticateHttpRequest(bearer(anaSession.access_token))).subject,
+                    `member:${anaId}`,
+                  );
                 }).pipe(Effect.provide(layerAdmin(sql))),
               ),
             ),

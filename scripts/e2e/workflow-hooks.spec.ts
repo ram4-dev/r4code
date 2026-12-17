@@ -2,7 +2,7 @@
 import type { Locator, Page, TestInfo } from "@playwright/test";
 import { expect, test } from "./fixtures.ts";
 import { callMcpTool, type McpToolCallResult } from "./mcp.ts";
-import { removeProjectMember, upsertProjectMember } from "./server-api.ts";
+import { listProjectMembers, removeProjectMember, upsertProjectMember } from "./server-api.ts";
 
 const SUFFIXES = ["Alpha", "Beta", "Gamma", "Delta"] as const;
 const suffixFor = (testInfo: TestInfo) => SUFFIXES[testInfo.retry] ?? `Retry ${testInfo.retry}`;
@@ -111,6 +111,7 @@ test("the owner rotates a workflow hook from the UI and MCP, removing a member r
   page,
   e2e,
   project,
+  emptyProject,
   pairingUrl,
   memberPage,
 }, testInfo) => {
@@ -191,14 +192,49 @@ test("the owner rotates a workflow hook from the UI and MCP, removing a member r
     await expect(viewer.getByTestId("workflow-hooks-section")).toHaveCount(0);
     await expect(viewer.getByTestId("workflow-hook-row")).toHaveCount(0);
 
+    const temporaryMemberName = `E2E Hook Member ${suffix}`;
     temporaryMemberId = await upsertProjectMember(e2e.home, e2e.origin, {
-      name: `E2E Hook Member ${suffix}`,
+      name: temporaryMemberName,
+      grants: [
+        { projectId: project.id, role: "editor" },
+        { projectId: emptyProject.id, role: "editor" },
+      ],
+    });
+    const beforeProjectRemoval = await mcpHooks(e2e);
+    expect(
+      beforeProjectRemoval.find((hook) => hook.workflow === "e2e-hook" && hook.name === "incoming")
+        ?.path,
+    ).toBe(mcpPath);
+
+    await upsertProjectMember(e2e.home, e2e.origin, {
+      memberId: temporaryMemberId,
+      name: temporaryMemberName,
       grants: [{ projectId: project.id, role: "editor" }],
     });
-    const beforeRevoke = await mcpHooks(e2e);
+    const memberAfterProjectRemoval = (await listProjectMembers(e2e.home, e2e.origin)).find(
+      (member) => member.memberId === temporaryMemberId,
+    );
+    expect(memberAfterProjectRemoval).toBeDefined();
+    expect(memberAfterProjectRemoval?.grants).toEqual([{ projectId: project.id, role: "editor" }]);
+    const afterProjectRemoval = await mcpHooks(e2e);
+    const projectRemovedPath = afterProjectRemoval.find(
+      (hook) => hook.workflow === "e2e-hook" && hook.name === "incoming",
+    )?.path;
+    expect(projectRemovedPath).toBeDefined();
+    expect(projectRemovedPath).not.toBe(mcpPath);
     expect(
-      beforeRevoke.find((hook) => hook.workflow === "e2e-hook" && hook.name === "incoming")?.path,
-    ).toBe(mcpPath);
+      (await postHook(e2e.origin, mcpPath, `e2e-project-removed-${suffix}`, "stale")).status,
+    ).toBe(404);
+    expect(
+      (
+        await postHook(
+          e2e.origin,
+          projectRemovedPath!,
+          `e2e-project-removed-${suffix}`,
+          "after project removal",
+        )
+      ).status,
+    ).toBe(202);
 
     await removeProjectMember(e2e.home, e2e.origin, temporaryMemberId);
     temporaryMemberRemoved = true;
@@ -209,10 +245,10 @@ test("the owner rotates a workflow hook from the UI and MCP, removing a member r
       (hook) => hook.workflow === "e2e-hook" && hook.name === "incoming",
     )?.path;
     expect(revokedPath).toBeDefined();
-    expect(revokedPath).not.toBe(mcpPath);
-    expect((await postHook(e2e.origin, mcpPath, `e2e-revoked-${suffix}`, "stale")).status).toBe(
-      404,
-    );
+    expect(revokedPath).not.toBe(projectRemovedPath);
+    expect(
+      (await postHook(e2e.origin, projectRemovedPath!, `e2e-revoked-${suffix}`, "stale")).status,
+    ).toBe(404);
     expect(
       (await postHook(e2e.origin, revokedPath!, `e2e-revoked-${suffix}`, "after revoke")).status,
     ).toBe(202);

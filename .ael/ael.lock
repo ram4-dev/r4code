@@ -122,10 +122,10 @@
           "content_hash": "2fc9e4be205d7c9dd1e6aefe41e3294b51b600538bb33d7366bc3ca9ececb0d9"
         },
         "apps/server/src/workflows/WorkflowHookRotation.test.ts": {
-          "content_hash": "bfc4429f106296497a5a20ca4a9a66ab0a22ba3540bbbc457f495cea7db58ea7"
+          "content_hash": "e9582c6a9d8935a56b6d39b00fbb79a4d54ffc9cfe50ab1e3b6575c879e789de"
         },
         "scripts/e2e/workflow-hooks.spec.ts": {
-          "content_hash": "c1a96c50bdb1184c08296ec7e852a1346169454f7c856518b031ec2fa0cf1b13"
+          "content_hash": "5ac9818ba4342bb8c1c4f3a0c0e6f11e3619d14e25b97f8b2224cb6a91a3355c"
         }
       }
     },

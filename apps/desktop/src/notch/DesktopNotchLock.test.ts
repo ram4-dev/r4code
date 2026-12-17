@@ -6,7 +6,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 const native = vi.hoisted(() => ({
   isReady: vi.fn(() => true),
-  getSystemIdleState: vi.fn((): "active" | "idle" | "locked" => "active"),
+  getSystemIdleState: vi.fn((): "unknown" | "active" | "idle" | "locked" => "active"),
   listeners: new Map<string, () => void>(),
 }));
 vi.mock("electron", () => ({
@@ -86,6 +86,15 @@ it.effect("starts locked when the system reports a locked screen", () => {
   return Effect.gen(function* () {
     const notch = yield* DesktopNotch.DesktopNotch;
     expect(yield* notch.locked).toBe(true);
+  }).pipe(Effect.provide(layerTest()));
+});
+
+it.effect("treats an unknown system idle state as locked without throwing", () => {
+  native.getSystemIdleState.mockReturnValue("unknown");
+  return Effect.gen(function* () {
+    const notch = yield* DesktopNotch.DesktopNotch;
+    expect(yield* notch.locked).toBeNull();
+    expect(yield* notch.locked).not.toBe(false);
   }).pipe(Effect.provide(layerTest()));
 });
 

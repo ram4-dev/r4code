@@ -50,14 +50,28 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   database.
 - **Rehearse on a copy with `serve --rehearsal`.** Run the new build against a copy of the production
   home in an isolated directory, on a different port, with `--rehearsal`. The server then applies an
-  immutable startup policy and re-executes itself as a supervised child under the Node permission model:
-  writes are confined to the copy's `userdata/` and `tmp/` state directories (not the rest of the home,
-  so repositories inside the home stay read-only to the server), child processes, worker threads, native
-  addons, WASI, FFI, inspector and VFS are denied, outbound network (including loopback, DNS and Unix
-  sockets) is denied except the copy's own listener, and only a single-verb hardened read-only git helper
-  can spawn through the supervisor. Rehearsal requires Node 25 or newer (the repo builds with Node 26)
-  and refuses single-executable packaging, direct launches without the exact permission flags and
-  preload, and `NODE_*` variables; the supervisor strips every `NODE_*` variable from the child.
+  immutable startup policy and re-executes itself as a supervised child under an OS-level sandbox plus
+  the Node permission model: on Linux it requires `bwrap` (bubblewrap) and runs the child with
+  `--unshare-all`, `--die-with-parent`, `--cap-drop ALL`, the system mounted read-only, and writable
+  bind mounts only for the copy's `userdata/` and `tmp/` state directories; on macOS it requires
+  `/usr/bin/sandbox-exec` with an equivalent write and network profile. The child has no route to the
+  host network namespace: its HTTP/WebSocket server listens only on a Unix socket in `tmp/`, and the
+  supervisor proxies the configured host and port to it from outside the sandbox. Writes outside
+  `userdata/` and `tmp/` (including the rest of the copy home, repositories, and host paths) fail at the
+  OS boundary, and preload guards remain as defense in depth: child processes, worker threads, native
+  addons, WASI, FFI, inspector and VFS are denied; sqlite native classes, raw UDP/TCP handles, and
+  dangerous SQLite pragmas are refused; outbound network (including loopback, DNS and Unix sockets) is
+  denied except the supervisor-proxied listener and internal control socket; and only a single-verb
+  hardened read-only git helper can spawn through the supervisor. Before serving, a startup probe runs
+  plain Node inside the same OS sandbox and must fail to write outside the home and fail to connect to
+  an outside TCP listener while still writing inside `userdata/`/`tmp/` and listening on the rehearsal
+  Unix socket. If bubblewrap or `sandbox-exec` is unavailable, or the probe fails or times out,
+  `serve --rehearsal` fails closed with a clear error. Rehearsal requires Node 25 or newer (the repo
+  builds with Node 26) and refuses single-executable packaging, direct launches without the exact
+  permission flags, OS sandbox marker, socket paths and preload, and `NODE_*` variables; the supervisor
+  strips every `NODE_*` variable from the child. The E2E CI job installs bubblewrap when the runner
+  does not provide it; a host without bubblewrap or a working user-namespace sandbox cannot run
+  rehearsal mode and must use the neutralisation fallback below instead.
 
   ```sh
   SRC=/path/to/configured-home   # $R4CODE_HOME, --base-dir or ~/.r4code
@@ -118,7 +132,8 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   settings enable them. Pending provider, checkpoint, settle-script, scheduled-webhook, recipe and bot
   rows stay untouched. Hook deliveries answer `403` with `rehearsal_mode`. The only writes that proceed
   are inside the copy's `userdata/` and `tmp/` state directories, including SQLite opens there;
-  ATTACH/DETACH and extension loading fail. The git helper only reads repositories whose cwd, git dir,
+  ATTACH/DETACH, `VACUUM INTO`, extension loading, `PRAGMA temp_store_directory`/`data_store_directory`,
+  and the wrapped SQLite native class or its prototype escapes fail. The git helper only reads repositories whose cwd, git dir,
   common dir, and worktree resolve inside the copy's home and outside those child-writable state
   directories, so projects whose working directories are production paths fail closed instead of
   running production repository config or touching their index. Over IPC the sandboxed server sends
@@ -136,20 +151,25 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   directories, dangling, or of the wrong type; pins an absolute git executable without a PATH lookup
   per command, pins `GIT_DIR` and `GIT_WORK_TREE` to the checked paths, refuses filter enumeration or
   index lookup errors and output limits, and runs `diff`-family commands against a temporary index
-  copy inside the home so the repository index is never rewritten. The preload guard opens writable
-  files with `O_NOFOLLOW` through tracked descriptors, runs path-based mutating `fs` calls
-  synchronously before their callback or promise settles, refuses symlink creation, directory and
-  symlink renames, hard links to symlinks or directories, `cp` copies whose source tree contains a
-  symlink, and `process.kill`, `process._kill`, `process._debugProcess`, `process.execve`,
-  `os.setPriority`, and `fs.mkstemp`/`fs.mkstempSync` where present. A test pins the Node 26 function
-  inventory of `process`, `os`, `fs`, and `fs.promises` so a new primitive fails the suite until it
-  is classified. Keeping confinement in the Node permission model plus those
-  preload invariants instead of a kernel namespace was deliberate: making bubblewrap mandatory would
-  fail on CI runners that do not provide it, and `sandbox-exec` is deprecated and macOS-only. The cost
-  is that an OS-level sandbox is absent, so the invariants against creating symlinks or renaming
-  directories must hold for the asynchronous final open of `fs.promises.open` as well; that open still
-  validates the canonical target and adds `O_NOFOLLOW`, and the runbook symlink audit keeps copied
-  trees free of links that could satisfy it.
+  copy inside the home so the repository index is never rewritten. The preload guard adds a second layer before the OS boundary: it opens writable files with
+  `O_NOFOLLOW` through tracked descriptors, runs path-based mutating `fs` calls synchronously before
+  their callback or promise settles, refuses symlink creation, directory and symlink renames, hard
+  links to symlinks or directories, `cp` copies whose source tree contains a symlink, and
+  `process.kill`, `process._kill`, `process._debugProcess`, `process.execve`, `os.setPriority`, and
+  `fs.mkstemp`/`fs.mkstempSync` where present. It also hides the native `node:sqlite` classes behind a
+  `Reflect.construct` wrapper (rewriting prototype constructors so the original class is unreachable)
+  with ATTACH/DETACH and temp-store pragmas denied, replaces the dgram `Socket` constructor, restricts
+  `net.Server.listen` to the supervised Unix socket, and hides raw listener handles behind a guard. A
+  test pins the Node 26 function inventory of `process`, `os`, `fs`, and `fs.promises` so a new
+  primitive fails the suite until it is classified. The OS sandbox is mandatory because userland
+  patching alone is not a reliable boundary: RCOD-148 recovered the native sqlite class through
+  prototypes, reached raw dgram UDP and TCP handles past preload patches, and used SQLite pragmas to
+  touch files outside the grants. Making bubblewrap and `sandbox-exec` mandatory costs a system
+  dependency (bubblewrap is installed in the E2E CI job when absent) and may refuse rehearsal on hosts
+  with user namespaces disabled or without a working macOS sandbox profile; the startup write/network
+  probe verifies that confinement is real and fails closed instead of booting unconfined. The macOS
+  profile must likewise be validated by the startup probe on that host; it is not exercised by the
+  Linux CI suite.
 
   The neutralisation script below remains as the documented fallback for hosts that cannot run
   `--rehearsal`, and for the disposable copy in [restore step 6](#restore-from-a-backup) that must start

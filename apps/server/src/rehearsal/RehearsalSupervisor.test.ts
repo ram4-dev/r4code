@@ -9,6 +9,11 @@ import {
   REHEARSAL_SUPERVISOR_LIMITS,
 } from "./RehearsalSandbox.ts";
 import { translateRehearsalGitArgs } from "./RehearsalGitOperations.ts";
+import {
+  buildRehearsalOsSandboxCommand,
+  resolveRehearsalOsSandbox,
+  verifyRehearsalOsSandbox,
+} from "./RehearsalOsSandbox.ts";
 import { runRehearsalSupervisorProcess } from "./RehearsalSupervisorRuntime.ts";
 
 const gitMessage = (
@@ -1284,6 +1289,117 @@ it("audits nested git alternates recursively with physical canonicalization and 
     const depthResult = await status();
     expect(depthResult.ok).toBe(false);
     expect(depthResult.error).toMatch(/alternates.*(?:depth|nest)/i);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("refuses rehearsal when bubblewrap is unavailable on PATH", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-bwrap-"));
+  const bin = NodePath.join(root, "bin");
+  NodeFS.mkdirSync(bin, { recursive: true });
+  const fakeGit = NodePath.join(bin, "git");
+  NodeFS.writeFileSync(fakeGit, "#!/bin/sh\nexit 0\n");
+  NodeFS.chmodSync(fakeGit, 0o755);
+  try {
+    await expect(
+      runRehearsalSupervisorProcess({
+        homeDir: NodePath.join(root, "home"),
+        host: "127.0.0.1",
+        port: 1,
+        env: { PATH: bin },
+        argv: ["--version"],
+      }),
+    ).rejects.toThrow(/bubblewrap|bwrap/i);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("fails closed when the OS sandbox probe detects an outside write or TCP connection", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-probe-"));
+  const home = NodePath.join(root, "home");
+  const userdata = NodePath.join(home, "userdata");
+  const tmp = NodePath.join(home, "tmp");
+  NodeFS.mkdirSync(userdata, { recursive: true });
+  NodeFS.mkdirSync(tmp, { recursive: true });
+  const makeFakeBwrap = (name: string, preload?: string) => {
+    const bin = NodePath.join(root, name);
+    NodeFS.mkdirSync(bin, { recursive: true });
+    const script = NodePath.join(bin, "bwrap");
+    const prefix = preload === undefined ? "" : `export NODE_OPTIONS="--require ${preload}"\n`;
+    NodeFS.writeFileSync(
+      script,
+      [
+        "#!/bin/sh",
+        'while [ "$#" -gt 0 ]; do',
+        '  if [ "$1" = "--" ]; then shift; break; fi',
+        "  shift",
+        "done",
+        `${prefix}exec "$@"`,
+        "",
+      ].join("\n"),
+    );
+    NodeFS.chmodSync(script, 0o755);
+    return bin;
+  };
+  try {
+    const writeEscapeBin = makeFakeBwrap("write-escape-bin");
+    const writeEscape = resolveRehearsalOsSandbox("linux", { PATH: writeEscapeBin });
+    expect("sandbox" in writeEscape).toBe(true);
+    if (!("sandbox" in writeEscape)) return;
+    const canonicalHome = NodeFS.realpathSync(home);
+    const command = buildRehearsalOsSandboxCommand({
+      sandbox: writeEscape.sandbox,
+      executable: process.execPath,
+      args: ["-e", "0"],
+      homeDir: canonicalHome,
+      env: {},
+    });
+    expect(command.args).toContain("--unshare-all");
+    expect(command.args).toContain("--ro-bind");
+    expect(command.args).toContain("--bind");
+    await expect(
+      verifyRehearsalOsSandbox({
+        sandbox: writeEscape.sandbox,
+        nodeExecutable: process.execPath,
+        homeDir: canonicalHome,
+        env: { PATH: writeEscapeBin },
+      }),
+    ).rejects.toThrow(/OS sandbox probe failed.*write|write outside/i);
+    expect(
+      NodeFS.readdirSync(canonicalHome).filter((name) => name.includes("os-probe-outside")),
+    ).toEqual([]);
+
+    const preload = NodePath.join(root, "fake-write-guard.cjs");
+    NodeFS.writeFileSync(
+      preload,
+      [
+        'const fs = require("node:fs");',
+        "const original = fs.writeFileSync;",
+        "fs.writeFileSync = function (target, ...rest) {",
+        '  if (String(target).includes("r4code-rehearsal-os-probe-outside")) {',
+        '    const error = new Error("read-only");',
+        '    error.code = "EROFS";',
+        "    throw error;",
+        "  }",
+        "  return original.call(this, target, ...rest);",
+        "};",
+        "",
+      ].join("\n"),
+    );
+    const networkEscapeBin = makeFakeBwrap("network-escape-bin", preload);
+    const networkEscape = resolveRehearsalOsSandbox("linux", { PATH: networkEscapeBin });
+    expect("sandbox" in networkEscape).toBe(true);
+    if (!("sandbox" in networkEscape)) return;
+    await expect(
+      verifyRehearsalOsSandbox({
+        sandbox: networkEscape.sandbox,
+        nodeExecutable: process.execPath,
+        homeDir: canonicalHome,
+        env: { PATH: networkEscapeBin },
+      }),
+    ).rejects.toThrow(/OS sandbox probe failed.*TCP|outbound/i);
   } finally {
     NodeFS.rmSync(root, { recursive: true, force: true });
   }

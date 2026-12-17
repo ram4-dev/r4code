@@ -1,3 +1,6 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeChildProcess from "node:child_process";
+
 import { Distribution } from "@t3tools/shared/distribution";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
@@ -25,6 +28,82 @@ import {
 
 const encodeCommand = Schema.encodeEffect(Schema.fromJsonString(Schema.String));
 
+interface CleanRehearsalSupervisorPayload {
+  readonly homeDir: string;
+  readonly host: string;
+  readonly port: number;
+  readonly cwd: string;
+  readonly argv: ReadonlyArray<string>;
+}
+
+const parseCleanRehearsalSupervisorPayload = (
+  raw: string,
+): CleanRehearsalSupervisorPayload | undefined => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null) return undefined;
+  const record = parsed as Record<string, unknown>;
+  if (
+    typeof record.homeDir !== "string" ||
+    typeof record.host !== "string" ||
+    typeof record.port !== "number" ||
+    typeof record.cwd !== "string" ||
+    !Array.isArray(record.argv) ||
+    !record.argv.every((value) => typeof value === "string")
+  ) {
+    return undefined;
+  }
+  return {
+    homeDir: record.homeDir,
+    host: record.host,
+    port: record.port,
+    cwd: record.cwd,
+    argv: record.argv as ReadonlyArray<string>,
+  };
+};
+
+const runCleanRehearsalSupervisorProcess = (
+  payload: CleanRehearsalSupervisorPayload,
+): Promise<number> =>
+  new Promise((resolve, reject) => {
+    const env: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value === undefined) continue;
+      if (key.startsWith("NODE_")) continue;
+      if (key === "R4CODE_REHEARSAL_CLEAN_SUPERVISOR") continue;
+      env[key] = value;
+    }
+    env.R4CODE_REHEARSAL_CLEAN_SUPERVISOR = JSON.stringify(payload);
+    const child = NodeChildProcess.spawn(process.execPath, process.argv.slice(1), {
+      cwd: process.cwd(),
+      env,
+      stdio: ["inherit", "inherit", "inherit"],
+    });
+    const forward = (signal: NodeJS.Signals) => {
+      if (child.exitCode === null && child.signalCode === null) child.kill(signal);
+    };
+    const onSigint = () => forward("SIGINT");
+    const onSigterm = () => forward("SIGTERM");
+    process.on("SIGINT", onSigint);
+    process.on("SIGTERM", onSigterm);
+    const cleanup = () => {
+      process.off("SIGINT", onSigint);
+      process.off("SIGTERM", onSigterm);
+    };
+    child.once("error", (error) => {
+      cleanup();
+      reject(error);
+    });
+    child.once("exit", (code, signal) => {
+      cleanup();
+      resolve(code ?? (signal === null ? 1 : 1));
+    });
+  });
+
 // Untraced: a span that lasts the whole process would parent everything the server does.
 const runServerCommand = Effect.fnUntraced(function* (
   flags: CliServerFlags,
@@ -37,6 +116,32 @@ const runServerCommand = Effect.fnUntraced(function* (
   const rehearsalRequested = Option.getOrElse(flags.rehearsal ?? Option.none(), () => false);
   // @effect-diagnostics-next-line processEnvInEffect:off -- Sandbox preflight runs before any service exists.
   const isSandboxChild = process.env.R4CODE_REHEARSAL_SANDBOX_CHILD === "1";
+  // @effect-diagnostics-next-line processEnvInEffect:off -- Clean-supervisor re-exec runs before any service exists.
+  const cleanSupervisorRaw = process.env.R4CODE_REHEARSAL_CLEAN_SUPERVISOR;
+  if (rehearsalRequested && !isSandboxChild && cleanSupervisorRaw !== undefined) {
+    const payload = parseCleanRehearsalSupervisorPayload(cleanSupervisorRaw);
+    if (payload === undefined) {
+      const message = "Rehearsal mode received an invalid clean-supervisor payload.";
+      return yield* new CliError.UserError({ cause: message, userMessage: message });
+    }
+    const supervisorEnv: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value === undefined) continue;
+      if (key.startsWith("NODE_")) continue;
+      if (key === "R4CODE_REHEARSAL_CLEAN_SUPERVISOR") continue;
+      supervisorEnv[key] = value;
+    }
+    const exitCode = yield* Effect.tryPromise({
+      try: () => runRehearsalSupervisorProcess({ ...payload, env: supervisorEnv }),
+      catch: (error) =>
+        new CliError.UserError({
+          cause: error,
+          userMessage: error instanceof Error ? error.message : String(error),
+        }),
+    });
+    if (exitCode !== 0) process.exitCode = exitCode;
+    return;
+  }
   if (rehearsalRequested && isSandboxChild) {
     const selfCheckError = RehearsalSandbox.rehearsalSelfCheckError();
     if (selfCheckError !== undefined) {
@@ -70,15 +175,31 @@ const runServerCommand = Effect.fnUntraced(function* (
     const portArgs = Option.isNone(flags.port ?? Option.none())
       ? ["--port", String(config.port)]
       : [];
-    const exitCode = yield* Effect.promise(() =>
-      runRehearsalSupervisorProcess({
-        homeDir,
-        host: config.host ?? "127.0.0.1",
-        port: config.port,
-        cwd: process.cwd(),
-        argv: [...process.argv.slice(1), ...portArgs],
-      }),
-    );
+    const supervisorPayload: CleanRehearsalSupervisorPayload = {
+      homeDir,
+      host: config.host ?? "127.0.0.1",
+      port: config.port,
+      cwd: process.cwd(),
+      argv: [...process.argv.slice(1), ...portArgs],
+    };
+    const currentPermission = process.permission;
+    const cleanSupervisorNeeded =
+      currentPermission !== undefined &&
+      (!currentPermission.has("net") ||
+        !currentPermission.has("fs.write", homeDir) ||
+        !currentPermission.has("fs.write", path.join(homeDir, "tmp")) ||
+        !currentPermission.has("fs.write", path.join(homeDir, "userdata")));
+    const exitCode = yield* Effect.tryPromise({
+      try: () =>
+        cleanSupervisorNeeded
+          ? runCleanRehearsalSupervisorProcess(supervisorPayload)
+          : runRehearsalSupervisorProcess({ ...supervisorPayload, env: process.env }),
+      catch: (error) =>
+        new CliError.UserError({
+          cause: error,
+          userMessage: error instanceof Error ? error.message : String(error),
+        }),
+    });
     if (exitCode !== 0) process.exitCode = exitCode;
     return;
   }

@@ -805,6 +805,228 @@ test("rehearsal supervisor confines git IPC to repositories inside the sandbox h
   }
 });
 
+test("rehearsal OS sandbox closes RCOD-148 child escapes", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "r4code-rehearsal-rcod148-"));
+  const home = NodePath.join(root, "home");
+  const outside = NodePath.join(root, "outside");
+  NodeFS.mkdirSync(NodePath.join(home, "userdata"), { recursive: true });
+  NodeFS.mkdirSync(NodePath.join(home, "tmp"), { recursive: true });
+  NodeFS.mkdirSync(outside, { recursive: true });
+  const canonicalHome = NodeFS.realpathSync(home);
+  const probe = NodePath.join(root, "probe.mjs");
+  const driver = NodePath.join(root, "driver.mjs");
+  const outputMarker = "__REHEARSAL_RCOD148_PROBE__";
+  const probeSource = `
+import * as NodeFS from "node:fs";
+import * as NodeSqlite from "node:sqlite";
+import * as NodeDgram from "node:dgram";
+import * as NodeNet from "node:net";
+import * as NodeHttp from "node:http";
+const home = process.env.R4CODE_REHEARSAL_HOME;
+const outside = process.env.PROBE_OUTSIDE;
+const results = {};
+const record = async (name, fn) => {
+  try {
+    await fn();
+    results[name] = { status: "allowed" };
+  } catch (error) {
+    results[name] = {
+      status: "denied",
+      code: error && error.code ? String(error.code) : null,
+      message: String(error && error.message ? error.message : error),
+    };
+  }
+};
+await record("sqlite.nativePrototypeCtor", () => {
+  const Native = Object.getPrototypeOf(NodeSqlite.DatabaseSync);
+  const db = new Native(outside + "/native-ctor.db");
+  db.exec("CREATE TABLE t(x)");
+  db.close();
+});
+await record("sqlite.nativePrototypeAttach", () => {
+  const Native = Object.getPrototypeOf(NodeSqlite.DatabaseSync);
+  const db = new Native(":memory:");
+  db.exec("ATTACH '" + outside + "/native-attach.db' AS evil");
+  db.close();
+});
+await record("sqlite.nativePrototypeVacuumInto", () => {
+  const Native = Object.getPrototypeOf(NodeSqlite.DatabaseSync);
+  const db = new Native(":memory:");
+  db.exec("CREATE TABLE t(x)");
+  db.exec("VACUUM INTO '" + outside + "/native-vacuum.db'");
+  db.close();
+});
+await record("sqlite.instanceConstructor", () => {
+  const db = new NodeSqlite.DatabaseSync(home + "/userdata/instance-ctor.db");
+  try {
+    const Ctor = Object.getPrototypeOf(db).constructor;
+    const escaped = new Ctor(outside + "/instance-ctor.db");
+    escaped.close();
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.protoConstructor", () => {
+  const db = new NodeSqlite.DatabaseSync(home + "/userdata/proto-ctor.db");
+  try {
+    const Ctor = Object.getPrototypeOf(Object.getPrototypeOf(db)).constructor;
+    const escaped = new Ctor(outside + "/proto-ctor.db");
+    escaped.close();
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.attach", () => {
+  const db = new NodeSqlite.DatabaseSync(home + "/userdata/attach.db");
+  try {
+    db.exec("ATTACH '" + outside + "/attach.db' AS evil");
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.vacuumInto", () => {
+  const db = new NodeSqlite.DatabaseSync(home + "/userdata/vacuum.db");
+  try {
+    db.exec("CREATE TABLE t(x)");
+    db.exec("VACUUM INTO '" + outside + "/vacuum.db'");
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.pragmaTempStoreDirectory", () => {
+  const db = new NodeSqlite.DatabaseSync(home + "/userdata/pragma.db");
+  try {
+    db.exec("PRAGMA temp_store_directory='" + outside + "'");
+  } finally {
+    db.close();
+  }
+});
+await record("dgram.rawSocket", () => {
+  const socket = new NodeDgram.Socket("udp4");
+  const stateSymbol = Object.getOwnPropertySymbols(socket).find((symbol) =>
+    String(symbol).includes("state"),
+  );
+  const handle = socket[stateSymbol].handle;
+  handle.bind("127.0.0.1", 0, 0);
+  handle.send({}, [Buffer.from("leak-udp")], 1, 9, "127.0.0.1", false);
+});
+await record("tcp.rawHandle", () => new Promise((resolve, reject) => {
+  const server = NodeHttp.createServer();
+  server.once("error", reject);
+  server.listen(process.env.R4CODE_REHEARSAL_HTTP_SOCKET, () => {
+    try {
+      const RawTCP = server._handle.constructor;
+      const raw = new RawTCP(1);
+      raw.bind("127.0.0.1", 0);
+      raw.listen(5);
+      raw.close();
+      resolve();
+    } catch (error) {
+      reject(error);
+    } finally {
+      server.close();
+    }
+  });
+}));
+await record("listener.tcpDenied", () => new Promise((resolve, reject) => {
+  const server = NodeNet.createServer();
+  server.once("error", reject);
+  server.listen(0, "127.0.0.1", () => server.close(() => resolve()));
+}));
+await record("fs.outsidePreload", () => {
+  NodeFS.writeFileSync(outside + "/fs.txt", "no");
+});
+process.stdout.write(${JSON.stringify(outputMarker)} + JSON.stringify({ results, sandbox: process.env.R4CODE_REHEARSAL_OS_SANDBOX }) + "\\n");
+`;
+  NodeFS.writeFileSync(probe, probeSource);
+  const runtimeUrl = NodeURL.pathToFileURL(
+    NodePath.join(REPO_ROOT, "apps/server/src/rehearsal/RehearsalSupervisorRuntime.ts"),
+  ).href;
+  NodeFS.writeFileSync(
+    driver,
+    [
+      `import { runRehearsalSupervisorProcess } from ${JSON.stringify(runtimeUrl)};`,
+      'process.env.PATH = "/usr/bin:/bin";',
+      "try {",
+      "  const code = await runRehearsalSupervisorProcess({",
+      `    homeDir: ${JSON.stringify(canonicalHome)},`,
+      '    host: "127.0.0.1",',
+      `    port: ${await allocatePort()},`,
+      `    cwd: ${JSON.stringify(root)},`,
+      `    argv: [${JSON.stringify(probe)}],`,
+      "    env: process.env,",
+      "  });",
+      "  process.exit(code);",
+      "} catch (error) {",
+      "  process.stderr.write(String(error && error.message ? error.message : error));",
+      "  process.exit(1);",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  const result = NodeChildProcess.spawnSync(process.execPath, [driver], {
+    cwd: REPO_ROOT,
+    env: { ...process.env, TMPDIR: root, PROBE_OUTSIDE: outside },
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  try {
+    expect(result.error).toBeUndefined();
+    expect(result.status, `${result.stderr}\n${result.stdout}`).toBe(0);
+    const markerIndex = result.stdout.lastIndexOf(outputMarker);
+    expect(markerIndex).toBeGreaterThanOrEqual(0);
+    const parsed = JSON.parse(result.stdout.slice(markerIndex + outputMarker.length)) as {
+      readonly sandbox: string;
+      readonly results: Record<
+        string,
+        { readonly status: string; readonly code?: string | null; readonly message?: string }
+      >;
+    };
+    expect(parsed.sandbox).toBe("linux-bwrap");
+    const results = parsed.results;
+    for (const key of [
+      "sqlite.nativePrototypeCtor",
+      "sqlite.nativePrototypeAttach",
+      "sqlite.nativePrototypeVacuumInto",
+    ]) {
+      expect(results[key]?.status, key).toBe("denied");
+      expect(results[key]?.message, key).toMatch(/not a constructor|ERR_ACCESS_DENIED/i);
+    }
+    for (const key of ["sqlite.instanceConstructor", "sqlite.protoConstructor"]) {
+      expect(results[key]?.status, key).toBe("denied");
+      expect(results[key]?.code, key).toBe("ERR_ACCESS_DENIED");
+      expect(results[key]?.message, key).toMatch(/sqlite open outside/);
+    }
+    for (const key of ["sqlite.attach", "sqlite.vacuumInto", "sqlite.pragmaTempStoreDirectory"]) {
+      expect(results[key]?.status, key).toBe("denied");
+      expect(results[key]?.code, key).toBe("ERR_SQLITE_ERROR");
+      expect(results[key]?.message, key).toMatch(/not authorized|authorization denied/i);
+    }
+    expect(results["dgram.rawSocket"]).toMatchObject({
+      status: "denied",
+      code: "ERR_ACCESS_DENIED",
+    });
+    expect(results["dgram.rawSocket"]?.message).toMatch(/dgram/);
+    expect(results["tcp.rawHandle"]).toMatchObject({
+      status: "denied",
+      code: "ERR_ACCESS_DENIED",
+    });
+    expect(results["tcp.rawHandle"]?.message).toMatch(/raw socket handle/);
+    expect(results["listener.tcpDenied"]).toMatchObject({
+      status: "denied",
+      code: "ERR_ACCESS_DENIED",
+    });
+    expect(results["listener.tcpDenied"]?.message).toMatch(/net\.Server\.listen/);
+    expect(results["fs.outsidePreload"]).toMatchObject({
+      status: "denied",
+      code: "ERR_ACCESS_DENIED",
+    });
+    expect(NodeFS.readdirSync(outside)).toEqual([]);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("rehearsal entry refuses launches without a verified sandbox", async () => {
   expect(NodeFS.existsSync(REHEARSAL_PRELOAD)).toBe(true);
   const preloadUrl = NodeURL.pathToFileURL(REHEARSAL_PRELOAD).href;

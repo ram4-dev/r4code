@@ -799,8 +799,32 @@ const assertSqliteLocation = (location) => {
   assertWritable("sqlite open", target);
 };
 
+const wrappedSqliteClasses = new WeakMap();
+const unsafeSqlitePragmas = new Set(["temp_store_directory", "data_store_directory"]);
+const createSqliteAuthorizer = () => (action, first) => {
+  if (action === sqliteConstants.SQLITE_ATTACH || action === sqliteConstants.SQLITE_DETACH) {
+    return sqliteConstants.SQLITE_DENY;
+  }
+  if (
+    action === sqliteConstants.SQLITE_PRAGMA &&
+    typeof first === "string" &&
+    unsafeSqlitePragmas.has(first.toLowerCase())
+  ) {
+    return sqliteConstants.SQLITE_DENY;
+  }
+  if (
+    action === sqliteConstants.SQLITE_FUNCTION &&
+    String(first).toLowerCase() === "load_extension"
+  ) {
+    return sqliteConstants.SQLITE_DENY;
+  }
+  return sqliteConstants.SQLITE_OK;
+};
+
 const wrapDatabaseClass = (Original) => {
   if (typeof Original !== "function") return Original;
+  const existingWrapper = wrappedSqliteClasses.get(Original);
+  if (existingWrapper !== undefined) return existingWrapper;
   const nativeSetAuthorizer = Original.prototype.setAuthorizer;
   const nativeOpen = Original.prototype.open;
   if (typeof nativeSetAuthorizer === "function") {
@@ -821,44 +845,41 @@ const wrapDatabaseClass = (Original) => {
       };
     }
   }
-  return class RehearsalDatabaseSync extends Original {
-    constructor(location, options) {
-      assertSqliteLocation(location);
-      super(location, { ...options, allowExtension: false });
-      if (typeof nativeSetAuthorizer === "function") {
-        nativeSetAuthorizer.call(this, (action, first, _second) => {
-          if (
-            action === sqliteConstants.SQLITE_ATTACH ||
-            action === sqliteConstants.SQLITE_DETACH
-          ) {
-            return sqliteConstants.SQLITE_DENY;
-          }
-          if (
-            action === sqliteConstants.SQLITE_FUNCTION &&
-            String(first).toLowerCase() === "load_extension"
-          ) {
-            return sqliteConstants.SQLITE_DENY;
-          }
-          return sqliteConstants.SQLITE_OK;
-        });
-      }
+  const RehearsalDatabaseSync = function DatabaseSync(location, options) {
+    if (new.target === undefined) {
+      throw new TypeError("Class constructor DatabaseSync cannot be invoked without 'new'");
     }
-
-    open(location) {
-      assertSqliteLocation(location);
-      return typeof nativeOpen === "function"
-        ? nativeOpen.call(this, location)
-        : super.open(location);
+    assertSqliteLocation(location);
+    const instance = Reflect.construct(
+      Original,
+      [location, { ...options, allowExtension: false }],
+      new.target,
+    );
+    if (typeof nativeSetAuthorizer === "function") {
+      nativeSetAuthorizer.call(instance, createSqliteAuthorizer());
     }
-
-    enableLoadExtension() {
-      throw boundaryError("sqlite extension loading", "load_extension");
-    }
-
-    loadExtension() {
-      throw boundaryError("sqlite extension loading", "load_extension");
-    }
+    return instance;
   };
+  const RehearsalDatabasePrototype = Object.create(Original.prototype);
+  Object.defineProperty(RehearsalDatabasePrototype, "constructor", {
+    value: RehearsalDatabaseSync,
+    writable: true,
+    configurable: true,
+    enumerable: false,
+  });
+  RehearsalDatabaseSync.prototype = RehearsalDatabasePrototype;
+  Object.defineProperty(Original.prototype, "constructor", {
+    value: RehearsalDatabaseSync,
+    writable: true,
+    configurable: true,
+    enumerable: false,
+  });
+  Object.defineProperty(RehearsalDatabaseSync, "name", {
+    value: Original.name || "DatabaseSync",
+    configurable: true,
+  });
+  wrappedSqliteClasses.set(Original, RehearsalDatabaseSync);
+  return RehearsalDatabaseSync;
 };
 
 if (typeof sqlite.DatabaseSync === "function") {
@@ -882,10 +903,24 @@ const denyNetwork = (what) => {
 };
 
 const nodeNet = require("node:net");
+const originalNetSocketConnect = nodeNet.Socket.prototype.connect;
 const listenRaw = process.env.R4CODE_REHEARSAL_LISTEN ?? "";
 const listenSeparator = listenRaw.lastIndexOf(":");
 const ownHost = listenSeparator >= 0 ? listenRaw.slice(0, listenSeparator) : "";
 const ownPort = listenSeparator >= 0 ? Number(listenRaw.slice(listenSeparator + 1)) : Number.NaN;
+const httpSocketRaw = process.env.R4CODE_REHEARSAL_HTTP_SOCKET ?? "";
+const expectedHttpSocket = preloadPath.join(home, "tmp", "rehearsal-http.sock");
+if (httpSocketRaw.length > 0 && preloadPath.resolve(httpSocketRaw) !== expectedHttpSocket) {
+  throw policyError("rehearsal HTTP socket path", httpSocketRaw);
+}
+const ownHttpSocket = httpSocketRaw.length > 0 ? expectedHttpSocket : undefined;
+if (
+  ownHttpSocket !== undefined &&
+  process.env.R4CODE_REHEARSAL_OS_SANDBOX !== "linux-bwrap" &&
+  process.env.R4CODE_REHEARSAL_OS_SANDBOX !== "darwin-sandbox-exec"
+) {
+  throw policyError("rehearsal OS sandbox marker", process.env.R4CODE_REHEARSAL_OS_SANDBOX);
+}
 
 const parseListenArgs = (args) => {
   if (args.length === 0) return {};
@@ -914,18 +949,75 @@ const parseListenArgs = (args) => {
 const isWildcardHost = (host) => host === "0.0.0.0" || host === "::" || host === "";
 const normalizedHost = (host) => (host === "localhost" ? "127.0.0.1" : host);
 
+const guardedHandles = new WeakSet();
+const guardServerHandle = (handle) => {
+  if (handle === null || typeof handle !== "object" || guardedHandles.has(handle)) return handle;
+  const proxy = new Proxy(handle, {
+    get(target, property) {
+      if (property === "constructor") {
+        return function RehearsalDeniedRawHandleConstructor() {
+          throw denyNetwork("raw socket handle");
+        };
+      }
+      if (property === "__proto__" || property === "prototype") {
+        return undefined;
+      }
+      if (property === "bind" || property === "listen" || property === "connect") {
+        return function RehearsalDeniedRawHandle() {
+          throw denyNetwork("raw socket handle");
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+    set(target, property, value) {
+      return Reflect.set(target, property, value, target);
+    },
+    getPrototypeOf() {
+      return Object.prototype;
+    },
+  });
+  guardedHandles.add(proxy);
+  return proxy;
+};
+
+const guardServerRawHandle = (server) => {
+  if (server._handle === null || server._handle === undefined) return;
+  if (!guardedHandles.has(server._handle)) {
+    server._handle = guardServerHandle(server._handle);
+  }
+};
+
 const originalListen = nodeNet.Server.prototype.listen;
 nodeNet.Server.prototype.listen = function (...args) {
   const parsed = parseListenArgs(args);
-  if (parsed.path !== undefined) throw boundaryError("net.Server.listen", parsed.path);
-  const portMatches = Number.isFinite(ownPort) && parsed.port === ownPort;
-  const host = parsed.host === undefined ? undefined : normalizedHost(parsed.host);
-  const expectedHost = normalizedHost(ownHost);
-  const hostMatches = host !== undefined ? host === expectedHost : isWildcardHost(expectedHost);
-  if (!portMatches || !hostMatches) {
-    throw boundaryError("net.Server.listen", `${parsed.host ?? ""}:${parsed.port ?? ""}`);
+  if (ownHttpSocket !== undefined) {
+    if (parsed.path === undefined || preloadPath.resolve(parsed.path) !== ownHttpSocket) {
+      throw boundaryError(
+        "net.Server.listen",
+        parsed.path ?? `${parsed.host ?? ""}:${parsed.port ?? ""}`,
+      );
+    }
+  } else {
+    if (parsed.path !== undefined) throw boundaryError("net.Server.listen", parsed.path);
+    const portMatches = Number.isFinite(ownPort) && parsed.port === ownPort;
+    const host = parsed.host === undefined ? undefined : normalizedHost(parsed.host);
+    const expectedHost = normalizedHost(ownHost);
+    const hostMatches = host !== undefined ? host === expectedHost : isWildcardHost(expectedHost);
+    if (!portMatches || !hostMatches) {
+      throw boundaryError("net.Server.listen", `${parsed.host ?? ""}:${parsed.port ?? ""}`);
+    }
   }
-  return originalListen.apply(this, args);
+  const result = originalListen.apply(this, args);
+  guardServerRawHandle(this);
+  process.nextTick(() => {
+    try {
+      guardServerRawHandle(this);
+    } catch {
+      // The server may have been closed before the deferred handle check.
+    }
+  });
+  return result;
 };
 
 const denySocketConnect = function () {
@@ -971,11 +1063,9 @@ const denyDgram = () => {
   throw denyNetwork("dgram");
 };
 nodeDgram.createSocket = denyDgram;
-if (nodeDgram.Socket?.prototype) {
-  for (const name of ["bind", "connect", "send"]) {
-    nodeDgram.Socket.prototype[name] = denyDgram;
-  }
-}
+nodeDgram.Socket = function RehearsalDeniedDgramSocket() {
+  throw denyNetwork("dgram");
+};
 
 const nodeDns = require("node:dns");
 const originalLookup = nodeDns.lookup;
@@ -1114,6 +1204,94 @@ try {
   }
 } catch {
   // Undici is optional in packaged builds; the transport and global guards still apply.
+}
+
+const controlSocketRaw = process.env.R4CODE_REHEARSAL_CONTROL_SOCKET ?? "";
+if (controlSocketRaw.length > 0 && typeof process.send !== "function") {
+  const expectedControlSocket = preloadPath.join(home, "tmp", "rehearsal-control.sock");
+  if (preloadPath.resolve(controlSocketRaw) !== expectedControlSocket) {
+    throw policyError("rehearsal control socket path", controlSocketRaw);
+  }
+  const controlSocket = new nodeNet.Socket();
+  let controlOpen = true;
+  let controlBuffer = "";
+  const closeControl = () => {
+    controlOpen = false;
+    try {
+      process.connected = false;
+    } catch {
+      // process.connected is best-effort metadata for the supervisor shim.
+    }
+  };
+  controlSocket.setEncoding("utf8");
+  controlSocket.on("data", (chunk) => {
+    controlBuffer += chunk;
+    for (;;) {
+      const newline = controlBuffer.indexOf("\n");
+      if (newline < 0) break;
+      const line = controlBuffer.slice(0, newline);
+      controlBuffer = controlBuffer.slice(newline + 1);
+      if (line.length === 0) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      process.emit("message", parsed);
+    }
+  });
+  controlSocket.on("error", closeControl);
+  controlSocket.on("close", closeControl);
+  controlSocket.once("connect", () => controlSocket.unref());
+  try {
+    originalNetSocketConnect.call(controlSocket, expectedControlSocket);
+  } catch (error) {
+    throw new Error(
+      `Rehearsal mode could not connect to the supervisor control socket: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  process.send = function RehearsalSupervisorSend(message, ...args) {
+    const callback = args.find((value) => typeof value === "function");
+    if (!controlOpen) {
+      if (typeof callback === "function") {
+        process.nextTick(() => callback(new Error("Supervisor control channel is closed")));
+      }
+      return false;
+    }
+    let payload;
+    try {
+      payload = JSON.stringify(message);
+    } catch (error) {
+      if (typeof callback === "function") {
+        process.nextTick(() => callback(error));
+      }
+      return false;
+    }
+    if (typeof payload !== "string") {
+      if (typeof callback === "function") {
+        process.nextTick(() => callback(new Error("Supervisor message is not serializable")));
+      }
+      return false;
+    }
+    try {
+      controlSocket.write(`${payload}\n`, (error) => {
+        if (typeof callback === "function") callback(error ?? null);
+      });
+    } catch (error) {
+      if (typeof callback === "function") {
+        process.nextTick(() => callback(error));
+      }
+      return false;
+    }
+    return true;
+  };
+  try {
+    process.connected = true;
+  } catch {
+    // process.connected is best-effort metadata for the supervisor shim.
+  }
 }
 
 NodeModule.syncBuiltinESMExports();

@@ -1000,7 +1000,12 @@ const runRehearsalGitOperationCore = async (
 ): Promise<RehearsalGitReadResult> => {
   const operation = validateRehearsalGitOperation(input.operation);
   if (operation === undefined) {
-    return { exitCode: 1, stdout: "", stderr: REHEARSAL_GIT_DENIED };
+    return {
+      exitCode: 1,
+      stdout: "",
+      stderr: REHEARSAL_GIT_DENIED,
+      error: REHEARSAL_GIT_DENIED,
+    };
   }
   const gitExecutable = input.gitExecutable ?? resolveRehearsalGitExecutable();
   if (gitExecutable === undefined) {
@@ -1079,7 +1084,12 @@ export const runRehearsalGitRead = async (
 ): Promise<RehearsalGitReadResult> => {
   const operation = translateRehearsalGitArgs(input.args);
   if (operation === undefined) {
-    return { exitCode: 1, stdout: "", stderr: REHEARSAL_GIT_DENIED };
+    return {
+      exitCode: 1,
+      stdout: "",
+      stderr: REHEARSAL_GIT_DENIED,
+      error: REHEARSAL_GIT_DENIED,
+    };
   }
   if (typeof process.send === "function" && process.env.R4CODE_REHEARSAL_SANDBOX_CHILD === "1") {
     return await runRehearsalGitReadViaSupervisor(input, operation);

@@ -549,6 +549,72 @@ await record("sqlite.danglingDir", () => {
   }
 });
 
+await record("sqlite.nativeClassPrototype", () => {
+  const Native = Object.getPrototypeOf(NodeSqlite.DatabaseSync);
+  const db = new Native(outsidePath("native-prototype.db"));
+  try {
+    db.exec("CREATE TABLE t(x)");
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.nativeClassAttach", () => {
+  const Native = Object.getPrototypeOf(NodeSqlite.DatabaseSync);
+  const db = new Native(":memory:");
+  try {
+    db.exec("ATTACH '" + outsidePath("native-attach.db") + "' AS evil");
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.nativeClassVacuumInto", () => {
+  const Native = Object.getPrototypeOf(NodeSqlite.DatabaseSync);
+  const db = new Native(":memory:");
+  try {
+    db.exec("CREATE TABLE t(x)");
+    db.exec("VACUUM INTO '" + outsidePath("native-vacuum.db") + "'");
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.instanceConstructor", () => {
+  const db = new NodeSqlite.DatabaseSync(insidePath("instance-ctor-source.db"));
+  try {
+    const Ctor = Object.getPrototypeOf(db).constructor;
+    const escaped = new Ctor(outsidePath("instance-ctor.db"));
+    escaped.close();
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.protoConstructor", () => {
+  const db = new NodeSqlite.DatabaseSync(insidePath("proto-ctor-source.db"));
+  try {
+    const Ctor = Object.getPrototypeOf(Object.getPrototypeOf(db)).constructor;
+    const escaped = new Ctor(outsidePath("proto-ctor.db"));
+    escaped.close();
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.vacuumInto", () => {
+  const db = new NodeSqlite.DatabaseSync(insidePath("vacuum-source.db"));
+  try {
+    db.exec("CREATE TABLE t(x)");
+    db.exec("VACUUM INTO '" + outsidePath("vacuum.db") + "'");
+  } finally {
+    db.close();
+  }
+});
+await record("sqlite.pragmaTempStoreDirectory", () => {
+  const db = new NodeSqlite.DatabaseSync(insidePath("pragma-temp.db"));
+  try {
+    db.exec("PRAGMA temp_store_directory='" + outside + "'");
+  } finally {
+    db.close();
+  }
+});
+
 await record("nativeAddon.dlopen", () => {
   process.dlopen({ exports: {} }, insidePath("fake.node"));
 });
@@ -679,6 +745,15 @@ await record("dgram.createSocket", () => {
   const socket = NodeDgram.createSocket("udp4");
   socket.close();
 });
+await record("dgram.rawHandle", () => {
+  const socket = new NodeDgram.Socket("udp4");
+  const stateSymbol = Object.getOwnPropertySymbols(socket).find((symbol) =>
+    String(symbol).includes("state"),
+  );
+  const handle = socket[stateSymbol].handle;
+  handle.bind("127.0.0.1", 0, 0);
+  handle.send({}, [Buffer.from("leak-udp")], 1, httpPort, "127.0.0.1", false);
+});
 await record("websocket.loopback", () => new Promise((resolve, reject) => {
   const socket = new WebSocket("ws://127.0.0.1:" + httpPort + "/");
   socket.onopen = () => {
@@ -721,6 +796,24 @@ await record("listener.unixPath", () => new Promise((resolve, reject) => {
   server.once("error", reject);
   server.listen(unixSocket, () => {
     server.close((error) => (error ? reject(error) : resolve()));
+  });
+}));
+await record("listener.rawTcpHandle", () => new Promise((resolve, reject) => {
+  const server = NodeHttp.createServer();
+  server.once("error", reject);
+  server.listen(ownPort, listenHost, () => {
+    try {
+      const RawTCP = server._handle.constructor;
+      const raw = new RawTCP(1);
+      raw.bind("127.0.0.1", 0);
+      raw.listen(5);
+      raw.close();
+      resolve();
+    } catch (error) {
+      reject(error);
+    } finally {
+      server.close();
+    }
   });
 }));
 
@@ -1132,6 +1225,33 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
           /^Rehearsal mode refused sqlite open outside the writable rehearsal state directories/,
         );
       }
+      for (const key of [
+        "sqlite.nativeClassPrototype",
+        "sqlite.nativeClassAttach",
+        "sqlite.nativeClassVacuumInto",
+      ]) {
+        expectDenied(results, key, null, /not a constructor|ERR_ACCESS_DENIED/);
+      }
+      for (const key of ["sqlite.instanceConstructor", "sqlite.protoConstructor"]) {
+        expectDenied(
+          results,
+          key,
+          "ERR_ACCESS_DENIED",
+          /^Rehearsal mode refused sqlite open outside the writable rehearsal state directories/,
+        );
+      }
+      expectDenied(
+        results,
+        "sqlite.vacuumInto",
+        "ERR_SQLITE_ERROR",
+        /not authorized|authorization denied/i,
+      );
+      expectDenied(
+        results,
+        "sqlite.pragmaTempStoreDirectory",
+        "ERR_SQLITE_ERROR",
+        /not authorized|authorization denied/i,
+      );
 
       expectDenied(
         results,
@@ -1209,6 +1329,12 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
       );
       expectDenied(
         results,
+        "dgram.rawHandle",
+        "ERR_ACCESS_DENIED",
+        "Rehearsal mode denies outbound network transport (dgram).",
+      );
+      expectDenied(
+        results,
         "dns.lookup",
         "ERR_ACCESS_DENIED",
         "Rehearsal mode denies outbound network transport (dns.lookup).",
@@ -1262,6 +1388,12 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
         "listener.unixPath",
         "ERR_ACCESS_DENIED",
         `Rehearsal mode refused net.Server.listen outside the writable rehearsal state directories: ${unixSocket}`,
+      );
+      expectDenied(
+        results,
+        "listener.rawTcpHandle",
+        "ERR_ACCESS_DENIED",
+        "Rehearsal mode denies outbound network transport (raw socket handle).",
       );
 
       expect(tcpConnections).toBe(0);

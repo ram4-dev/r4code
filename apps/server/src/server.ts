@@ -464,28 +464,40 @@ const layerHttpServer = Layer.unwrap(
     });
     yield* ManagedLimits.closeTailscaleServeTo(policy, { host: bindHost, port: config.port });
     const runSync = Effect.runSyncWith(yield* Effect.context<never>());
-    return NodeHttpServer.layer(
-      () => {
-        const server = rejectRequestsUntilServing(
-          keepIdleConnections(guardHttpResponseWriteErrors(NodeHttp.createServer())),
-          () => Ref.getUnsafe(migrationProgress.current),
-        );
-        if (config.privateNetworkOnly) {
-          runSync(closeNonPrivateNetworkConnections(server));
-        }
-        return server;
-      },
-      {
-        host: bindHost,
-        port: config.port,
-        gracefulShutdownTimeout: HTTP_PREEMPTIVE_SHUTDOWN_GRACE_MS,
-        // Context takeover stays enabled (ws default) so the compression
-        // window is shared across frames — that also makes small frames cheap
-        // to compress, so no size threshold is set (ws only honors
-        // `threshold` when context takeover is disabled).
-        websocket: { perMessageDeflate: true },
-      },
-    ).pipe(Layer.merge(layerSpawner), Layer.merge(layerFileSystem));
+    const rehearsalHttpSocket = config.rehearsal
+      ? // @effect-diagnostics-next-line processEnvInEffect:off -- The supervisor passes the rehearsal listener socket before config resolution.
+        process.env.R4CODE_REHEARSAL_HTTP_SOCKET
+      : undefined;
+    const createServer = () => {
+      const server = rejectRequestsUntilServing(
+        keepIdleConnections(guardHttpResponseWriteErrors(NodeHttp.createServer())),
+        () => Ref.getUnsafe(migrationProgress.current),
+      );
+      if (config.privateNetworkOnly) {
+        runSync(closeNonPrivateNetworkConnections(server));
+      }
+      return server;
+    };
+    const gracefulShutdownTimeout = HTTP_PREEMPTIVE_SHUTDOWN_GRACE_MS;
+    // Context takeover stays enabled (ws default) so the compression
+    // window is shared across frames — that also makes small frames cheap
+    // to compress, so no size threshold is set (ws only honors
+    // `threshold` when context takeover is disabled).
+    const websocket = { perMessageDeflate: true } as const;
+    const serverLayer =
+      rehearsalHttpSocket !== undefined && rehearsalHttpSocket.length > 0
+        ? NodeHttpServer.layer(createServer, {
+            path: rehearsalHttpSocket,
+            gracefulShutdownTimeout,
+            websocket,
+          })
+        : NodeHttpServer.layer(createServer, {
+            host: bindHost,
+            port: config.port,
+            gracefulShutdownTimeout,
+            websocket,
+          });
+    return serverLayer.pipe(Layer.merge(layerSpawner), Layer.merge(layerFileSystem));
   }),
 ).pipe(
   Layer.provide(ManagedPolicy.layer),
@@ -1160,14 +1172,18 @@ const layerMakeServer = Layer.unwrap(
         yield* awaitActivation;
         const server = yield* HttpServer.HttpServer;
         const address = server.address;
-        if (typeof address === "string" || !("port" in address)) {
+        if (typeof address === "string") {
+          return;
+        }
+        const port = "port" in address ? address.port : config.rehearsal ? config.port : undefined;
+        if (port === undefined) {
           return;
         }
 
         const launcher = yield* ServiceLauncherClient.ServiceLauncherClient;
         const state = yield* makePersistedServerRuntimeState({
           config,
-          port: address.port,
+          port,
           serviceManaged: launcher.managed,
           managedPolicy: yield* ManagedPolicy.loadedPolicy(yield* ManagedPolicy.ManagedPolicy),
         });

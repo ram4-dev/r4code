@@ -528,12 +528,14 @@ it.effect("hardens git invocations against config, filters, signatures, and call
         homeDir: root,
       });
       expect(forbidden.exitCode).not.toBe(0);
+      expect(forbidden.error).toMatch(/Rehearsal mode refused this git command\./);
       const forbiddenFormat = await runRehearsalGitRead({
         cwd: repo,
         args: ["log", "--max-count=1", "--format=%G?", "ssh-signed"],
         homeDir: root,
       });
       expect(forbiddenFormat.exitCode).not.toBe(0);
+      expect(forbiddenFormat.error).toMatch(/Rehearsal mode refused this git command\./);
       expect(NodeFS.existsSync(sshGpgMarker)).toBe(false);
     } finally {
       NodeFS.rmSync(root, { recursive: true, force: true });

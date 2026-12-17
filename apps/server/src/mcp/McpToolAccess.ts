@@ -519,8 +519,11 @@ export const writesOwnerOnly = <P, A, E, R>(
     Effect.tap((caller) =>
       Effect.gen(function* () {
         if (caller.scope.thread !== undefined) {
-          const bots = yield* ProjectBotRegistry.ProjectBotRegistry;
-          if (yield* bots.isBotThread(caller.scope.thread.threadId)) {
+          const bots = yield* Effect.serviceOption(ProjectBotRegistry.ProjectBotRegistry);
+          if (
+            Option.isSome(bots) &&
+            (yield* bots.value.isBotThread(caller.scope.thread.threadId))
+          ) {
             return yield* new OrchestratorMcpFailure({
               code: "capability_denied",
               message: `This thread is a project bot's run, so it cannot ${what}.`,

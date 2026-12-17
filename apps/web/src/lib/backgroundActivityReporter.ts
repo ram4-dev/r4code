@@ -10,6 +10,7 @@ import {
   type DesktopBridge,
   type EnvironmentId,
   type NotchAccessibilityState,
+  type NotchDisplayPreference,
   type NotchLayout,
   WS_METHODS,
 } from "@t3tools/contracts";
@@ -41,6 +42,22 @@ interface RetainedScope {
 const retainedScopes = new Map<string, RetainedScope>();
 const retainedScopeListeners = new Set<() => void>();
 let notchAccessibilityState: NotchAccessibilityState | null = null;
+let notchDisplayReportable = false;
+let notchDisplayPreference: NotchDisplayPreference = "main";
+let notchDisplayRevision: number | undefined;
+let notchDisplayChanged: (() => void) | null = null;
+
+export function setNotchDisplayPreference(display: NotchDisplayPreference): void {
+  if (notchDisplayPreference === display) return;
+  notchDisplayPreference = display;
+  notchDisplayChanged?.();
+}
+
+export function acknowledgeNotchDisplayRevision(revision: number): void {
+  if (notchDisplayRevision === revision) return;
+  notchDisplayRevision = revision;
+  notchDisplayChanged?.();
+}
 
 function startNotchAccessibilityReporting(
   bridge: DesktopBridge | undefined,
@@ -54,6 +71,7 @@ function startNotchAccessibilityReporting(
     return () => {};
   }
   let live = true;
+  notchDisplayReportable = true;
   notchAccessibilityState = "unknown";
   const setState = (next: NotchAccessibilityState) => {
     if (!live || notchAccessibilityState === next) return;
@@ -76,6 +94,8 @@ function startNotchAccessibilityReporting(
   return () => {
     live = false;
     notchAccessibilityState = null;
+    notchDisplayReportable = false;
+    notchDisplayRevision = undefined;
     stop?.();
     window.removeEventListener("focus", refresh);
   };
@@ -104,7 +124,7 @@ function stableScopeKey(environmentId: EnvironmentId, scope: BackgroundScope): s
   }
 }
 
-function getClientId(): string {
+export function getClientId(): string {
   try {
     const existing = window.localStorage.getItem(CLIENT_ID_STORAGE_KEY);
     if (existing) return existing;
@@ -152,6 +172,12 @@ function createActivityReport(
     ...(notchAccessibilityState === null
       ? {}
       : { notchAccessibility: { state: notchAccessibilityState } }),
+    ...(notchDisplayReportable
+      ? {
+          notchDisplay: notchDisplayPreference,
+          ...(notchDisplayRevision === undefined ? {} : { notchDisplayRevision }),
+        }
+      : {}),
   };
 }
 
@@ -229,8 +255,15 @@ export const layer = Layer.effectDiscard(
     const reportRequests = yield* Queue.sliding<void>(1);
     const requestReport = () => Queue.offerUnsafe(reportRequests, undefined);
     yield* Effect.acquireRelease(
-      Effect.sync(() => startNotchAccessibilityReporting(window.desktopBridge, requestReport)),
-      (stop) => Effect.sync(stop),
+      Effect.sync(() => {
+        notchDisplayChanged = requestReport;
+        return startNotchAccessibilityReporting(window.desktopBridge, requestReport);
+      }),
+      (stop) =>
+        Effect.sync(() => {
+          if (notchDisplayChanged === requestReport) notchDisplayChanged = null;
+          stop();
+        }),
     );
     let lastInteractionAtMs = clock.currentTimeMillisUnsafe();
     const recordInteraction = () => {

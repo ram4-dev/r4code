@@ -1,6 +1,7 @@
 import type {
   NotchAccessibilityState,
   NotchDecisionSurface,
+  NotchDisplayPreference,
   NotchLayout,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
@@ -15,6 +16,7 @@ import { SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 
 const SURFACE_OPTIONS: ReadonlyArray<NotchDecisionSurface> = ["notch", "notifications", "both"];
+const DISPLAY_OPTIONS: ReadonlyArray<NotchDisplayPreference> = ["main", "automatic"];
 const EXPIRY_OPTIONS = [5, 15, 30, 60, 240] as const;
 
 export function NotchDecisionSettings() {
@@ -25,9 +27,13 @@ export function NotchDecisionSettings() {
     surface: current.notchDecisionSurface,
     silent: current.notchDecisionSilent,
     expiryMinutes: current.notchDecisionExpiryMinutes,
+    display: current.notchDisplay,
   }));
   // The notch is a macOS desktop surface; every other client shows the row turned off.
-  const supported = isElectron && window.desktopBridge?.getClientPlatform() === "darwin";
+  const supported =
+    isElectron &&
+    typeof window.desktopBridge?.getClientPlatform === "function" &&
+    window.desktopBridge.getClientPlatform() === "darwin";
   const [accessibility, setAccessibility] = useState<NotchAccessibilityState>("unknown");
   const [requestingAccess, setRequestingAccess] = useState(false);
 
@@ -86,6 +92,10 @@ export function NotchDecisionSettings() {
     notifications: gt`System notifications`,
     both: gt`Both`,
   };
+  const displayLabels: Record<NotchDisplayPreference, string> = {
+    main: gt`Main display`,
+    automatic: gt`Automatic`,
+  };
   const expiryLabels: Record<number, string> = {
     5: gt`5 minutes`,
     15: gt`15 minutes`,
@@ -139,6 +149,30 @@ export function NotchDecisionSettings() {
                   {SURFACE_OPTIONS.map((value) => (
                     <SelectItem key={value} hideIndicator value={value}>
                       {surfaceLabels[value]}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            }
+          />
+          <SettingsRow
+            {...setting("notch-display")}
+            description={gt`Main follows the macOS main display, with a simulated notch on displays without a cutout. Automatic prefers a display with a hardware notch.`}
+            control={
+              <Select
+                value={settings.display}
+                onValueChange={(value) => {
+                  if (value !== "main" && value !== "automatic") return;
+                  void updateClientSettings({ notchDisplay: value });
+                }}
+              >
+                <SelectTrigger size="sm" className="w-full sm:w-56" aria-label={gt`Notch display`}>
+                  <SelectValue>{displayLabels[settings.display]}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  {DISPLAY_OPTIONS.map((value) => (
+                    <SelectItem key={value} hideIndicator value={value}>
+                      {displayLabels[value]}
                     </SelectItem>
                   ))}
                 </SelectPopup>

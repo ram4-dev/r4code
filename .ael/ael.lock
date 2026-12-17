@@ -41,6 +41,16 @@
         }
       }
     },
+    "invariant.notch_display_is_owner_controlled": {
+      "verifier_files": {
+        "apps/server/src/notch/NotchDisplayRegistry.test.ts": {
+          "content_hash": "7834915f14a2fc177403c929f02a386900c335ea786b3e7ac74d3efeafd5d302"
+        },
+        "scripts/e2e/notch-mcp.spec.ts": {
+          "content_hash": "1eec340ff528ef8bbd58f13b8bd9a9a31dc1a1c57c253bff1ae2f7659dd9a55a"
+        }
+      }
+    },
     "invariant.notch_hides_locked_decisions": {
       "verifier_files": {
         "apps/desktop/src/notch/DesktopNotchLock.test.ts": {
@@ -61,6 +71,13 @@
       "verifier_files": {
         "apps/desktop/src/notch/notchSurfaceClearance.test.ts": {
           "content_hash": "2fe2d6af260b0e692e82fe2f40ed58cd8f67176cdad939a2a6baa814fd7fae75"
+        }
+      }
+    },
+    "invariant.notch_surface_targets_selected_display": {
+      "verifier_files": {
+        "apps/desktop/src/notch/notchDisplaySelection.test.ts": {
+          "content_hash": "b4bc62c620f9df6223c2448da91c0e06be4067bf8a6846214cd8710f565cec20"
         }
       }
     },
@@ -195,7 +212,7 @@
         },
         "packages::contracts::src::rpc::WS_METHODS": {
           "file": "packages/contracts/src/rpc.ts",
-          "signature_hash": "13ab5084e5d8fb75fc40543bfe2d5a17cdb544fffdc16c78caa1049a7a50a7d1"
+          "signature_hash": "4129b105a64f7a5a934d9abd623def1a3b9f76f38c9b055b034d2354be122a8e"
         }
       }
     },
@@ -228,6 +245,14 @@
         "apps::server::src::persistence::ProjectBots::ProjectBotRepository": {
           "file": "apps/server/src/persistence/ProjectBots.ts",
           "signature_hash": "49f46074517181fe0f869544106132c7738adfc80cd212ff6116431b854c4ed6"
+        }
+      }
+    },
+    "state.server::notch_display": {
+      "signatures": {
+        "apps::server::src::notch::NotchDisplayRegistry::NotchDisplayRegistry": {
+          "file": "apps/server/src/notch/NotchDisplayRegistry.ts",
+          "signature_hash": "8477ae25cdc3a522470374bdfcc806762ef1796a0d236aa0883f1136154abcfe"
         }
       }
     },

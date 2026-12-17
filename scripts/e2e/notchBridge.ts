@@ -36,6 +36,7 @@ export function installFakeDesktopBridge(options: FakeDesktopBridgeOptions): voi
     notchDecisionSurface: "notch",
     notchDecisionSilent: false,
     notchDecisionExpiryMinutes: 60,
+    notchDisplay: "main",
     ...options.settings,
   };
   const state = {

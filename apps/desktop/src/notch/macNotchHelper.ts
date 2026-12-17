@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import type { NotchDisplayPreference } from "@t3tools/contracts";
 import type * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import type { NotchPanelDisplay } from "./notchPanelBounds.ts";
 import type { NotchSurfaceRect } from "./notchSurfaceLayout.ts";
@@ -135,11 +136,12 @@ function displayFromHelper(screen: MacNotchHelperScreen): NotchPanelDisplay {
   };
 }
 
-/** Picks the notched display (preferring the main one) or falls back to the primary display. */
+/** Picks one display for the notch: the main display by default, or a hardware-notch display first. */
 export function selectMacNotchDisplay(
   displays: ReadonlyArray<MacNotchDisplayLike>,
   helper: MacNotchHelperOutput | null,
   primary?: MacNotchDisplayLike,
+  preference: NotchDisplayPreference = "main",
 ): MacNotchSelection {
   const fallbackDisplay = primary ?? displays[0];
   const fallback: NotchPanelDisplay =
@@ -152,39 +154,71 @@ export function selectMacNotchDisplay(
           bounds: fallbackDisplay.bounds,
           workArea: fallbackDisplay.workArea ?? fallbackDisplay.bounds,
         };
-  if (helper === null || helper.screens.length === 0) {
+  const converted = helper === null ? [] : convertMacNotchScreens(helper);
+  if (converted.length === 0) {
     return { display: fallback, cutout: null };
   }
-  const converted = convertMacNotchScreens(helper);
-  const notched = converted.filter((screen) => screen.hasNotch && screen.cutout !== null);
-  if (notched.length === 0) return { display: fallback, cutout: null };
 
   const primaryId = primary?.id;
-  const preferred =
+  const notched = converted.filter((screen) => screen.hasNotch && screen.cutout !== null);
+  const preferredNotched =
+    notched.find((screen) => primaryId !== undefined && screen.displayId === primaryId) ??
+    notched.find((screen) => screen.isMain) ??
+    notched[0];
+
+  if (preference === "automatic" && preferredNotched !== undefined) {
+    const localCutout = preferredNotched.cutout!;
+    const matched = displays.find((display) => display.id === preferredNotched.displayId);
+    if (matched !== undefined) {
+      return {
+        display: {
+          bounds: matched.bounds,
+          workArea: matched.workArea ?? matched.bounds,
+        },
+        cutout: {
+          x: matched.bounds.x + (localCutout.x - preferredNotched.frame.x),
+          y: matched.bounds.y + (localCutout.y - preferredNotched.frame.y),
+          width: localCutout.width,
+          height: localCutout.height,
+        },
+      };
+    }
+    return {
+      display: displayFromHelper(preferredNotched),
+      cutout: preferredNotched.cutout,
+    };
+  }
+
+  const mainScreen =
     (primaryId === undefined
       ? undefined
-      : notched.find((screen) => screen.displayId === primaryId)) ??
-    notched.find((screen) => screen.isMain) ??
-    notched[0]!;
-  const localCutout = preferred.cutout!;
-  const matched = displays.find((display) => display.id === preferred.displayId);
-  if (matched !== undefined) {
-    const display: NotchPanelDisplay = {
-      bounds: matched.bounds,
-      workArea: matched.workArea ?? matched.bounds,
+      : converted.find((screen) => screen.displayId === primaryId)) ??
+    converted.find((screen) => screen.isMain);
+  if (fallbackDisplay !== undefined) {
+    const cutoutScreen =
+      mainScreen !== undefined && mainScreen.hasNotch && mainScreen.cutout !== null
+        ? mainScreen
+        : undefined;
+    if (cutoutScreen === undefined || cutoutScreen.cutout === null) {
+      return { display: fallback, cutout: null };
+    }
+    return {
+      display: fallback,
+      cutout: {
+        x: fallback.bounds.x + (cutoutScreen.cutout.x - cutoutScreen.frame.x),
+        y: fallback.bounds.y + (cutoutScreen.cutout.y - cutoutScreen.frame.y),
+        width: cutoutScreen.cutout.width,
+        height: cutoutScreen.cutout.height,
+      },
     };
-    const cutout = {
-      x: matched.bounds.x + (localCutout.x - preferred.frame.x),
-      y: matched.bounds.y + (localCutout.y - preferred.frame.y),
-      width: localCutout.width,
-      height: localCutout.height,
-    };
-    return { display, cutout };
   }
-  return {
-    display: displayFromHelper(preferred),
-    cutout: preferred.cutout,
-  };
+  if (mainScreen !== undefined) {
+    return {
+      display: displayFromHelper(mainScreen),
+      cutout: mainScreen.hasNotch ? mainScreen.cutout : null,
+    };
+  }
+  return { display: fallback, cutout: null };
 }
 
 function helperPath(environment: Environment): string | null {

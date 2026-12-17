@@ -3,12 +3,14 @@ import * as Schema from "effect/Schema";
 import {
   AuthSessionId,
   EnvironmentId,
+  NonNegativeInt,
   RpcClientId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 import { NotchAccessibilityReport } from "./notchAccessibility.ts";
+import { NotchDisplayPreference } from "./notchDisplay.ts";
 
 export const BackgroundBooleanState = Schema.Literals(["true", "false", "unknown"]);
 export type BackgroundBooleanState = typeof BackgroundBooleanState.Type;
@@ -78,6 +80,9 @@ export const ClientActivityReportInput = Schema.Struct({
   ttlMs: Schema.optionalKey(Schema.Number),
   observedAt: Schema.DateTimeUtc,
   notchAccessibility: Schema.optionalKey(NotchAccessibilityReport),
+  notchDisplay: Schema.optionalKey(NotchDisplayPreference),
+  /** The last server display update revision this client applied, so an older pending update does not override a newer local choice. */
+  notchDisplayRevision: Schema.optionalKey(NonNegativeInt),
 });
 export type ClientActivityReportInput = typeof ClientActivityReportInput.Type;
 

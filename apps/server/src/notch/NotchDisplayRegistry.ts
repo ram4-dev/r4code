@@ -4,12 +4,14 @@ import {
   type NotchDisplayClientId,
   type NotchDisplayDevice,
   type NotchDisplayPreference,
+  type NotchDisplayRevision,
   OrchestratorMcpFailure,
   projectMemberIdFromSubject,
   type RpcClientId,
 } from "@t3tools/contracts";
 import type * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -25,7 +27,7 @@ export interface NotchDisplayReportInput {
   readonly subject: string;
   readonly clientId: NotchDisplayClientId;
   readonly display: NotchDisplayPreference;
-  readonly revision?: number | undefined;
+  readonly revision?: NotchDisplayRevision | undefined;
   readonly observedAt: DateTime.Utc;
 }
 
@@ -37,7 +39,7 @@ export type NotchDisplayReadView =
 export interface NotchDisplayUpdateInternal {
   readonly clientId: NotchDisplayClientId;
   readonly display: NotchDisplayPreference;
-  readonly revision: number;
+  readonly revision: NotchDisplayRevision;
   readonly attribution: NotchAccessibilityAttribution;
 }
 
@@ -48,7 +50,7 @@ interface StoredEntry {
   readonly attribution: NotchAccessibilityAttribution;
   readonly reported: NotchDisplayPreference;
   readonly desired: NotchDisplayPreference | null;
-  readonly desiredRevision: number | null;
+  readonly desiredRevision: NotchDisplayRevision | null;
   readonly observedAt: DateTime.Utc;
 }
 
@@ -68,6 +70,16 @@ const attributionFor = (subject: string): NotchAccessibilityAttribution => {
 
 const attributionKey = (attribution: NotchAccessibilityAttribution) =>
   attribution.kind === "owner" ? "owner" : `member:${attribution.memberId}`;
+
+type CheckedView = Exclude<NotchDisplayReadView, { readonly kind: "unattributable" }>;
+
+const attributionForView = (view: CheckedView): NotchAccessibilityAttribution =>
+  view.kind === "owner" ? { kind: "owner" } : { kind: "member", memberId: view.memberId };
+
+const belongsToView = (entry: StoredEntry, view: CheckedView) =>
+  entry.attribution.kind === view.kind &&
+  (view.kind === "owner" ||
+    (entry.attribution.kind === "member" && entry.attribution.memberId === view.memberId));
 
 const toDevice = (entry: StoredEntry): NotchDisplayDevice => ({
   clientId: entry.clientId,
@@ -102,7 +114,9 @@ export class NotchDisplayRegistry extends Context.Service<
 
 const make = Effect.gen(function* () {
   const entries = yield* Ref.make<ReadonlyMap<string, StoredEntry>>(new Map());
-  const nextRevision = yield* Ref.make(0);
+  const random = yield* SecureRandom.SecureRandom;
+  const bootId = yield* random.uuidV4();
+  const nextCounter = yield* Ref.make(0);
   const changes = yield* PubSub.unbounded<NotchDisplayUpdateInternal>();
   const grants = yield* ProjectMemberGrants.ProjectMemberGrants;
 
@@ -118,7 +132,7 @@ const make = Effect.gen(function* () {
         input.revision !== undefined &&
         existing?.desiredRevision !== undefined &&
         existing.desiredRevision !== null &&
-        input.revision >= existing.desiredRevision;
+        input.revision === existing.desiredRevision;
       const desired =
         existing?.desired !== undefined &&
         existing.desired !== null &&
@@ -188,61 +202,78 @@ const make = Effect.gen(function* () {
       readonly display: NotchDisplayPreference;
     },
   ) {
-    if (view.kind !== "owner") {
-      return yield* capabilityDenied("Only this environment's owner can change the notch display.");
-    }
+    const checked = yield* checkView(view);
     const current = yield* Ref.get(entries);
     const all = [...current.values()];
+    const own = all.filter((entry) => belongsToView(entry, checked));
     if (all.length === 0) {
       return yield* invalidRequest("No connected desktop client reports a notch display.");
     }
-    const distinctClientIds = [...new Set(all.map((entry) => entry.clientId))];
-    const clientId =
-      input.clientId ?? (distinctClientIds.length === 1 ? distinctClientIds[0] : undefined);
-    if (clientId === undefined) {
-      return yield* invalidRequest(
-        `Several desktop clients are connected (${distinctClientIds.join(", ")}); pass clientId.`,
-      );
-    }
-    const matching = all.filter((entry) => entry.clientId === clientId);
-    if (matching.length === 0) {
-      return yield* invalidRequest(
-        `No connected desktop client reports notch display for ${clientId}.`,
-      );
-    }
-    const shouldPublish = matching.some(
-      (entry) => entry.desired !== null || entry.reported !== input.display,
-    );
-    const revision = shouldPublish ? (yield* Ref.get(nextRevision)) + 1 : 0;
-    if (shouldPublish) yield* Ref.set(nextRevision, revision);
-    yield* Ref.update(entries, (state) => {
-      const next = new Map(state);
-      for (const [key, entry] of next) {
-        if (entry.clientId !== clientId) continue;
-        if (entry.desired === null && entry.reported === input.display) continue;
-        next.set(key, {
-          ...entry,
-          desired: entry.reported === input.display ? null : input.display,
-          desiredRevision: entry.reported === input.display ? null : revision,
-        });
+    let clientId: NotchDisplayClientId;
+    let matching: ReadonlyArray<StoredEntry>;
+    if (input.clientId !== undefined) {
+      clientId = input.clientId;
+      const entriesForClient = all.filter((entry) => entry.clientId === clientId);
+      matching = entriesForClient.filter((entry) => belongsToView(entry, checked));
+      if (matching.length === 0) {
+        return yield* entriesForClient.length > 0
+          ? capabilityDenied(
+              "That desktop client belongs to another user; a caller can change only its own notch display.",
+            )
+          : invalidRequest(`No connected desktop client reports notch display for ${clientId}.`);
       }
-      return next;
-    });
-    if (shouldPublish) {
-      const published = new Set<string>();
-      for (const entry of matching) {
-        const key = attributionKey(entry.attribution);
-        if (published.has(key)) continue;
-        published.add(key);
-        yield* PubSub.publish(changes, {
-          clientId,
-          display: input.display,
-          revision,
-          attribution: entry.attribution,
-        });
+      if (matching.length < entriesForClient.length) {
+        return yield* capabilityDenied(
+          `The notch display clientId ${clientId} is reported by more than one user.`,
+        );
+      }
+    } else {
+      if (own.length === 0) {
+        return yield* capabilityDenied(
+          "No connected desktop client reports a notch display for this caller.",
+        );
+      }
+      const ownClientIds = [...new Set(own.map((entry) => entry.clientId))];
+      if (ownClientIds.length > 1) {
+        return yield* invalidRequest(
+          `Several desktop clients report notch display for this caller (${ownClientIds.join(", ")}); pass clientId.`,
+        );
+      }
+      clientId = ownClientIds[0]!;
+      matching = own;
+      if (matching.length < all.filter((entry) => entry.clientId === clientId).length) {
+        return yield* capabilityDenied(
+          `The notch display clientId ${clientId} is reported by more than one user.`,
+        );
       }
     }
     const first = matching[0]!;
+    const shouldPublish = matching.some(
+      (entry) => entry.desired !== null || entry.reported !== input.display,
+    );
+    if (shouldPublish) {
+      const counter = yield* Ref.updateAndGet(nextCounter, (current) => current + 1);
+      const revision: NotchDisplayRevision = `${bootId}:${counter}`;
+      yield* Ref.update(entries, (state) => {
+        const next = new Map(state);
+        for (const [key, entry] of next) {
+          if (entry.clientId !== clientId || !belongsToView(entry, checked)) continue;
+          if (entry.desired === null && entry.reported === input.display) continue;
+          next.set(key, {
+            ...entry,
+            desired: entry.reported === input.display ? null : input.display,
+            desiredRevision: entry.reported === input.display ? null : revision,
+          });
+        }
+        return next;
+      });
+      yield* PubSub.publish(changes, {
+        clientId,
+        display: input.display,
+        revision,
+        attribution: attributionForView(checked),
+      });
+    }
     return {
       clientId,
       display: input.display,

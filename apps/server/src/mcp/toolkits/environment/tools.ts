@@ -107,7 +107,7 @@ const NotchDisplayReadTool = Tool.make("t3_notch_display_read", {
 const NotchDisplaySetTool = Tool.make("t3_notch_display_set", {
   ...shared,
   description:
-    "Set which display the macOS notch uses on a connected desktop client: main (macOS main display, simulated notch when it has no cutout) or automatic (prefer a hardware-notch display). Updates the desktop app live and matches Settings. Only this environment's owner can change it.",
+    "Set which display the macOS notch uses on a connected desktop client: main (macOS main display, simulated notch when it has no cutout) or automatic (prefer a hardware-notch display). Updates the desktop app live and matches Settings. A caller can change only the desktop clients reported by its own identity: the owner changes its own devices and a member changes their own.",
   parameters: Schema.Struct({
     clientId: Schema.optionalKey(NotchDisplayClientId),
     display: NotchDisplayPreference,

@@ -1,8 +1,12 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
 import type { Page } from "@playwright/test";
 
 import { expect, test } from "./fixtures.ts";
 import { connectE2eMcpClient, type E2eMcpClient } from "./mcp.ts";
 import { installFakeDesktopBridge, type FakeDesktopBridgeControl } from "./notchBridge.ts";
+
+const uniqueId = (base: string) => `${base}-${NodeCrypto.randomUUID()}`;
 
 const layout = {
   menuBarHeight: 37,
@@ -16,7 +20,7 @@ test("notch Accessibility settings request access and the MCP tool reads the rep
   page,
   e2e,
 }) => {
-  const clientId = "e2e-notch-accessibility";
+  const clientId = uniqueId("e2e-notch-accessibility");
   await page.addInitScript(installFakeDesktopBridge, { clientId, layout });
   await page.goto(`${e2e.origin}/#/settings/general`);
 
@@ -91,7 +95,7 @@ test("notch display changes through MCP reach the desktop app and UI changes ret
   page,
   e2e,
 }) => {
-  const clientId = "e2e-notch-display";
+  const clientId = uniqueId("e2e-notch-display");
   await page.addInitScript(installFakeDesktopBridge, { clientId, layout });
   await page.goto(`${e2e.origin}/#/settings/general`);
 
@@ -130,7 +134,7 @@ test("a read-only MCP client can read the notch display but cannot change it", a
   page,
   e2e,
 }) => {
-  const clientId = "e2e-notch-display-permission";
+  const clientId = uniqueId("e2e-notch-display-permission");
   await page.addInitScript(installFakeDesktopBridge, { clientId, layout });
   await page.goto(`${e2e.origin}/#/settings/general`);
 
@@ -161,4 +165,39 @@ test("a read-only MCP client can read the notch display but cannot change it", a
   await expect
     .poll(async () => readNotchDisplay(owner, clientId), { timeout: 20_000 })
     .toBe("main:owner");
+});
+
+test("the owner MCP client cannot change a member's notch display", async ({
+  page,
+  memberPage,
+  e2e,
+}) => {
+  const ownerClientId = uniqueId("e2e-notch-owner");
+  await page.addInitScript(installFakeDesktopBridge, { clientId: ownerClientId, layout });
+  await page.goto(`${e2e.origin}/#/settings/general`);
+  await expect(page.locator("#notch-display")).toContainText("Main display");
+
+  const member = await memberPage("editor");
+  const memberClientId = uniqueId("e2e-notch-member");
+  await member.addInitScript(installFakeDesktopBridge, { clientId: memberClientId, layout });
+  await member.goto(`${e2e.origin}/#/settings/general`);
+  const memberRow = member.locator("#notch-display");
+  await expect(memberRow).toBeVisible({ timeout: 30_000 });
+  await expect(memberRow).toContainText("Main display");
+
+  const owner = await connectE2eMcpClient(e2e.home, e2e.origin);
+  await expect
+    .poll(async () => readNotchDisplay(owner, memberClientId), { timeout: 20_000 })
+    .toBe("main:member");
+
+  const denied = await owner.callTool("t3_notch_display_set", {
+    clientId: memberClientId,
+    display: "automatic",
+  });
+  expect(denied.isError).toBe(true);
+  expect(denied.text).toContain("another user");
+  await expect(memberRow).toContainText("Main display");
+  await expect
+    .poll(async () => readNotchDisplay(owner, memberClientId), { timeout: 20_000 })
+    .toBe("main:member");
 });

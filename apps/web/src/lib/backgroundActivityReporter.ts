@@ -11,6 +11,7 @@ import {
   type EnvironmentId,
   type NotchAccessibilityState,
   type NotchDisplayPreference,
+  type NotchDisplayRevision,
   type NotchLayout,
   WS_METHODS,
 } from "@t3tools/contracts";
@@ -55,7 +56,7 @@ const retainedScopeListeners = new Set<() => void>();
 let notchAccessibilityState: NotchAccessibilityState | null = null;
 let notchDisplayReportable = false;
 let notchDisplayPreference: NotchDisplayPreference = "main";
-let notchDisplayRevision: number | undefined;
+let notchDisplayRevision: NotchDisplayRevision | undefined;
 let notchDisplayChanged: (() => void) | null = null;
 
 export function setNotchDisplayPreference(display: NotchDisplayPreference): void {
@@ -64,7 +65,7 @@ export function setNotchDisplayPreference(display: NotchDisplayPreference): void
   notchDisplayChanged?.();
 }
 
-export function acknowledgeNotchDisplayRevision(revision: number): void {
+export function acknowledgeNotchDisplayRevision(revision: NotchDisplayRevision): void {
   if (notchDisplayRevision === revision) return;
   notchDisplayRevision = revision;
   notchDisplayChanged?.();

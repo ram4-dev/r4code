@@ -419,22 +419,17 @@ export const layer = McpToolAccess.toLayer(
           };
         }),
       ),
-      t3_notch_display_set: McpToolAccess.writesOwnerOnly(
-        "change the macOS notch display",
+      t3_notch_display_set: McpToolAccess.writes(
         ({ clientId, display }) =>
           Effect.gen(function* () {
             const view = yield* resolveNotchDeviceView("display settings");
-            if (view.kind !== "owner") {
-              return yield* notchAccessibilityDenied(
-                "Only this environment's owner can change the notch display.",
-              );
-            }
             if (Option.isNone(notchDisplay)) {
               return yield* notchAccessibilityDenied("Notch display settings are unavailable.");
             }
             const device = yield* notchDisplay.value.set(view, { clientId, display });
             return { device };
           }),
+        { what: "change the macOS notch display" },
       ),
       t3_environment_read: McpToolAccess.reads(() =>
         Effect.gen(function* () {

@@ -44,10 +44,13 @@
     "invariant.notch_display_is_owner_controlled": {
       "verifier_files": {
         "apps/server/src/notch/NotchDisplayRegistry.test.ts": {
-          "content_hash": "7834915f14a2fc177403c929f02a386900c335ea786b3e7ac74d3efeafd5d302"
+          "content_hash": "7b1f6fd8d458802bc919f4c79c5461b9e5529581b996b99d8d1e8638cce697a3"
+        },
+        "apps/server/src/ws.test.ts": {
+          "content_hash": "96b89137f043390c164981041a0c2973d231ee15e16f960d8456d270560ec00c"
         },
         "scripts/e2e/notch-mcp.spec.ts": {
-          "content_hash": "1eec340ff528ef8bbd58f13b8bd9a9a31dc1a1c57c253bff1ae2f7659dd9a55a"
+          "content_hash": "d5ba734c91d79c3400f5677e959b6f2682c231a4a9649d35ce4604f9c956e802"
         }
       }
     },

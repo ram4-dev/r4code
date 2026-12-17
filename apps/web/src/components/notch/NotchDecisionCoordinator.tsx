@@ -1,5 +1,5 @@
 import { useRouter } from "@tanstack/react-router";
-import type { NotchDisplayPreference, NotchLayout } from "@t3tools/contracts";
+import type { NotchDisplayPreference, NotchDisplayRevision, NotchLayout } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
@@ -310,7 +310,7 @@ export function NotchDecisionCoordinator() {
   }, [notchSupported, settings.display]);
 
   const applyServerNotchDisplay = useEffectEvent(
-    (display: NotchDisplayPreference, revision: number) => {
+    (display: NotchDisplayPreference, revision: NotchDisplayRevision) => {
       acknowledgeNotchDisplayRevision(revision);
       if (display === settings.display) return;
       void updateClientSettings({ notchDisplay: display });

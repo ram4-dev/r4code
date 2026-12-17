@@ -101,7 +101,7 @@ export const runRehearsalSupervisorProcess = (
       if (typeof requestId !== "number") return;
       const request = {
         type: raw.type,
-        args: raw.args,
+        operation: raw.operation,
         cwd: raw.cwd,
         timeoutMs: raw.timeoutMs,
         maxOutputBytes: raw.maxOutputBytes,

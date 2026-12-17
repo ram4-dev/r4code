@@ -8,7 +8,31 @@ import {
   handleRehearsalSupervisorMessage,
   REHEARSAL_SUPERVISOR_LIMITS,
 } from "./RehearsalSandbox.ts";
+import { translateRehearsalGitArgs } from "./RehearsalGitOperations.ts";
 import { runRehearsalSupervisorProcess } from "./RehearsalSupervisorRuntime.ts";
+
+const gitMessage = (
+  args: ReadonlyArray<string>,
+  cwd: string,
+  extra: Record<string, unknown> = {},
+) => {
+  const operation = translateRehearsalGitArgs(args);
+  if (operation === undefined) {
+    throw new Error(`test git args unexpectedly rejected: ${args.join(" ")}`);
+  }
+  return { type: "git", operation, cwd, ...extra };
+};
+
+const rejectedGitMessage = (args: ReadonlyArray<string>, cwd: string, pattern?: RegExp) => {
+  if (translateRehearsalGitArgs(args) !== undefined) {
+    throw new Error(`test git args unexpectedly accepted: ${args.join(" ")}`);
+  }
+  const operation =
+    args[0] === "symbolic-ref"
+      ? { command: "symbolic-ref", options: [], patterns: ["HEAD", "refs/heads/escaped"] }
+      : { command: "branch", options: [], patterns: ["escaped"] };
+  return { type: "git", operation, cwd, ...(pattern === undefined ? {} : { pattern }) };
+};
 
 const runGit = (cwd: string, args: ReadonlyArray<string>) => {
   const result = NodeChildProcess.spawnSync("git", args, { cwd, encoding: "utf8" });
@@ -39,13 +63,14 @@ it("rejects every supervisor IPC message other than git even with valid git argu
     }
     for (const message of [
       { type: "git" },
-      { type: "git", args: ["status"] },
+      { type: "git", operation: { command: "status", options: [] } },
       { type: "git", cwd: root },
+      { type: "git", args: ["status"], cwd: root },
     ]) {
       const result = await handleRehearsalSupervisorMessage(message, { homeDir: root });
       expect(result.ok, JSON.stringify(message)).toBe(false);
       expect(result.error, JSON.stringify(message)).toBe(
-        "Invalid git message: args and cwd are required.",
+        "Invalid git message: operation and cwd are required.",
       );
     }
   } finally {
@@ -60,11 +85,9 @@ it("rejects nonexistent or non-directory git cwd", async () => {
     const file = NodePath.join(root, "file.txt");
     NodeFS.writeFileSync(file, "not a directory\n");
     for (const cwd of [missing, file, "", "/".repeat(1) + "does-not-exist-rehearsal"]) {
-      const result = await handleRehearsalSupervisorMessage({
-        type: "git",
-        args: ["status", "--porcelain=v2"],
-        cwd,
-      });
+      const result = await handleRehearsalSupervisorMessage(
+        gitMessage(["status", "--porcelain=v2"], cwd),
+      );
       expect(result.ok, cwd).toBe(false);
       expect(result.error, cwd).toMatch(/cwd|directory|exist/i);
     }
@@ -99,48 +122,35 @@ it("bounds supervisor output and never runs a disallowed git command", async () 
     expect(REHEARSAL_SUPERVISOR_LIMITS.timeoutMs).toBeLessThanOrEqual(60_000);
 
     const ok = await handleRehearsalSupervisorMessage(
-      {
-        type: "git",
-        args: ["status", "--porcelain=v2"],
-        cwd: repo,
-      },
+      gitMessage(["status", "--porcelain=v2"], repo),
       { homeDir: root },
     );
     expect(ok.ok).toBe(true);
     expect(ok.exitCode).toBe(0);
 
     const oversized = await handleRehearsalSupervisorMessage(
-      { type: "git", args: ["rev-parse", "--show-toplevel"], cwd: repo },
+      gitMessage(["rev-parse", "--show-toplevel"], repo),
       { maxOutputBytes: 4, homeDir: root },
     );
     expect(oversized.ok).toBe(false);
     expect(oversized.error).toMatch(/output|size|large|limit/i);
 
     const callerBound = await handleRehearsalSupervisorMessage(
-      {
-        type: "git",
-        args: ["rev-parse", "--show-toplevel"],
-        cwd: repo,
-        maxOutputBytes: 4,
-      },
+      gitMessage(["rev-parse", "--show-toplevel"], repo, { maxOutputBytes: 4 }),
       { maxOutputBytes: 1024, homeDir: root },
     );
     expect(callerBound.ok).toBe(false);
     expect(callerBound.error).toMatch(/output|size|large|limit/i);
 
     const callerTimedOut = await handleRehearsalSupervisorMessage(
-      { type: "git", args: ["status", "--porcelain=v2"], cwd: repo, timeoutMs: 1 },
+      gitMessage(["status", "--porcelain=v2"], repo, { timeoutMs: 1 }),
       { timeoutMs: 30_000, homeDir: root },
     );
     expect(callerTimedOut.ok).toBe(false);
     expect(callerTimedOut.error).toMatch(/timed out/i);
 
     const disallowed = await handleRehearsalSupervisorMessage(
-      {
-        type: "git",
-        args: ["fetch", "origin"],
-        cwd: repo,
-      },
+      rejectedGitMessage(["fetch", "origin"], repo),
       { homeDir: root },
     );
     expect(disallowed.ok).toBe(false);
@@ -187,10 +197,10 @@ it("never runs git write commands through supervisor IPC", async () => {
       ["symbolic-ref", "HEAD", "refs/heads/escaped-branch"],
     ];
     for (const args of writeCommands) {
-      const result = await handleRehearsalSupervisorMessage(
-        { type: "git", args, cwd: repo },
-        { homeDir: root },
-      );
+      expect(translateRehearsalGitArgs(args), args.join(" ")).toBeUndefined();
+      const result = await handleRehearsalSupervisorMessage(rejectedGitMessage(args, repo), {
+        homeDir: root,
+      });
       expect(result.ok, args.join(" ")).toBe(false);
       expect(result.error, args.join(" ")).toMatch(/allowlist|rejected/i);
     }
@@ -200,10 +210,9 @@ it("never runs git write commands through supervisor IPC", async () => {
       ["symbolic-ref", "--quiet", "HEAD"],
       ["branch", "--list", "main"],
     ]) {
-      const result = await handleRehearsalSupervisorMessage(
-        { type: "git", args, cwd: repo },
-        { homeDir: root },
-      );
+      const result = await handleRehearsalSupervisorMessage(gitMessage(args, repo), {
+        homeDir: root,
+      });
       expect(result.ok, args.join(" ")).toBe(true);
       expect(result.exitCode, args.join(" ")).toBe(0);
     }
@@ -276,15 +285,14 @@ it("confines git helper to repositories inside the rehearsal home", async () => 
       ["diff", "--stat"],
       ["describe", "--tags"],
     ]) {
-      const result = await handleRehearsalSupervisorMessage(
-        { type: "git", args, cwd: outsideRepo },
-        { homeDir: home },
-      );
+      const result = await handleRehearsalSupervisorMessage(gitMessage(args, outsideRepo), {
+        homeDir: home,
+      });
       expect(result.ok, args.join(" ")).toBe(false);
       expect(result.error, args.join(" ")).toMatch(/outside the rehearsal home/);
     }
     const linked = await handleRehearsalSupervisorMessage(
-      { type: "git", args: ["status", "--porcelain=v2"], cwd: linkedWorktree },
+      gitMessage(["status", "--porcelain=v2"], linkedWorktree),
       { homeDir: home },
     );
     expect(linked.ok).toBe(false);
@@ -328,7 +336,7 @@ it("confines git helper to repositories inside the rehearsal home", async () => 
     const insideIndex = NodeFS.readFileSync(NodePath.join(insideRepo, ".git", "index"));
 
     const crafted = await handleRehearsalSupervisorMessage(
-      { type: "git", args: ["status", "--porcelain=v2"], cwd: craftedWorktree },
+      gitMessage(["status", "--porcelain=v2"], craftedWorktree),
       { homeDir: home },
     );
     expect(crafted.ok).toBe(false);
@@ -340,10 +348,9 @@ it("confines git helper to repositories inside the rehearsal home", async () => 
       ["symbolic-ref", "--quiet", "HEAD"],
       ["branch", "--sort=-refname", "--list", "main"],
     ]) {
-      const result = await handleRehearsalSupervisorMessage(
-        { type: "git", args, cwd: insideRepo },
-        { homeDir: home },
-      );
+      const result = await handleRehearsalSupervisorMessage(gitMessage(args, insideRepo), {
+        homeDir: home,
+      });
       expect(result.ok, args.join(" ")).toBe(true);
       expect(result.exitCode, args.join(" ")).toBe(0);
     }
@@ -354,10 +361,9 @@ it("confines git helper to repositories inside the rehearsal home", async () => 
       ["blame", "--no-textconv", "HEAD:README.md"],
       ["symbolic-ref", "HEAD", "refs/heads/escaped"],
     ]) {
-      const result = await handleRehearsalSupervisorMessage(
-        { type: "git", args, cwd: insideRepo },
-        { homeDir: home },
-      );
+      const result = await handleRehearsalSupervisorMessage(rejectedGitMessage(args, insideRepo), {
+        homeDir: home,
+      });
       expect(result.ok, args.join(" ")).toBe(false);
     }
 
@@ -415,7 +421,7 @@ it("refuses repositories writable by the sandboxed child", async () => {
         "initial",
       ]);
       const result = await handleRehearsalSupervisorMessage(
-        { type: "git", args: ["status", "--porcelain=v2"], cwd: repo },
+        gitMessage(["status", "--porcelain=v2"], repo),
         { homeDir: home },
       );
       expect(result.ok).toBe(false);
@@ -424,7 +430,7 @@ it("refuses repositories writable by the sandboxed child", async () => {
     NodeFS.mkdirSync(separateWorktree, { recursive: true });
     runGit(separateWorktree, ["init", "-q", "-b", "main", `--separate-git-dir=${separateGitDir}`]);
     const separate = await handleRehearsalSupervisorMessage(
-      { type: "git", args: ["status", "--porcelain=v2"], cwd: separateWorktree },
+      gitMessage(["status", "--porcelain=v2"], separateWorktree),
       { homeDir: home },
     );
     expect(separate.ok).toBe(false);
@@ -469,7 +475,7 @@ it("isolates git common dir and worktree top-level outside the rehearsal home", 
     NodeFS.writeFileSync(NodePath.join(craftedWorktree, ".git"), `gitdir: ${craftedGitDir}\n`);
     NodeFS.writeFileSync(NodePath.join(craftedWorktree, "README.md"), "# crafted\n");
     const common = await handleRehearsalSupervisorMessage(
-      { type: "git", args: ["status", "--porcelain=v2"], cwd: craftedWorktree },
+      gitMessage(["status", "--porcelain=v2"], craftedWorktree),
       { homeDir: home },
     );
     expect(common.ok).toBe(false);
@@ -503,7 +509,7 @@ it("isolates git common dir and worktree top-level outside the rehearsal home", 
     );
     NodeFS.writeFileSync(NodePath.join(craftedWritableCommon, "README.md"), "# crafted\n");
     const writableCommon = await handleRehearsalSupervisorMessage(
-      { type: "git", args: ["status", "--porcelain=v2"], cwd: craftedWritableCommon },
+      gitMessage(["status", "--porcelain=v2"], craftedWritableCommon),
       { homeDir: home },
     );
     expect(writableCommon.ok).toBe(false);
@@ -528,7 +534,7 @@ it("isolates git common dir and worktree top-level outside the rehearsal home", 
     ]);
     runGit(insideRepo, ["config", "core.worktree", outsideWorktree]);
     const toplevel = await handleRehearsalSupervisorMessage(
-      { type: "git", args: ["status", "--porcelain=v2"], cwd: insideRepo },
+      gitMessage(["status", "--porcelain=v2"], insideRepo),
       { homeDir: home },
     );
     expect(toplevel.ok).toBe(false);
@@ -536,7 +542,7 @@ it("isolates git common dir and worktree top-level outside the rehearsal home", 
 
     runGit(insideRepo, ["config", "core.worktree", writableWorktree]);
     const writableTop = await handleRehearsalSupervisorMessage(
-      { type: "git", args: ["status", "--porcelain=v2"], cwd: insideRepo },
+      gitMessage(["status", "--porcelain=v2"], insideRepo),
       { homeDir: home },
     );
     expect(writableTop.ok).toBe(false);
@@ -579,7 +585,7 @@ it("fails closed when filter driver enumeration exceeds the output limit", async
     }
     NodeFS.appendFileSync(NodePath.join(repo, ".git", "config"), entries.join(""));
     const result = await handleRehearsalSupervisorMessage(
-      { type: "git", args: ["status", "--porcelain=v2"], cwd: repo },
+      gitMessage(["status", "--porcelain=v2"], repo),
       { homeDir: home },
     );
     expect(result.ok).toBe(false);
@@ -653,7 +659,7 @@ it("ignores submodule filters for status inside a rehearsal-home repository", as
     NodeFS.writeFileSync(NodePath.join(repo, "sub", "file.txt"), "two\n");
 
     const result = await handleRehearsalSupervisorMessage(
-      { type: "git", args: ["status", "--porcelain=v2"], cwd: repo },
+      gitMessage(["status", "--porcelain=v2"], repo),
       { homeDir: home },
     );
     expect(result.ok).toBe(true);
@@ -690,7 +696,7 @@ it("refuses a git cwd writable by the sandboxed child before reading a repositor
   try {
     NodeFS.mkdirSync(writableCwd, { recursive: true });
     const result = await handleRehearsalSupervisorMessage(
-      { type: "git", args: ["status", "--porcelain=v2"], cwd: writableCwd },
+      gitMessage(["status", "--porcelain=v2"], writableCwd),
       { homeDir: home },
     );
     expect(result.ok).toBe(false);
@@ -725,10 +731,9 @@ it("refuses a git index symlink into a child-writable state directory", async ()
     const before = NodeFS.readFileSync(writableIndex);
     NodeFS.rmSync(NodePath.join(repo, ".git", "index"));
     NodeFS.symlinkSync(writableIndex, NodePath.join(repo, ".git", "index"));
-    const result = await handleRehearsalSupervisorMessage(
-      { type: "git", args: ["diff", "--stat"], cwd: repo },
-      { homeDir: home },
-    );
+    const result = await handleRehearsalSupervisorMessage(gitMessage(["diff", "--stat"], repo), {
+      homeDir: home,
+    });
     expect(result.ok).toBe(false);
     expect(result.error).toMatch(/git index writable by the sandboxed child/);
     expect(NodeFS.readFileSync(writableIndex).equals(before)).toBe(true);
@@ -789,10 +794,9 @@ it("rejects git config origins and include paths inside child-writable state dir
         ["status", "--porcelain=v2"],
         ["diff", "--stat"],
       ]) {
-        const result = await handleRehearsalSupervisorMessage(
-          { type: "git", args, cwd: repo },
-          { homeDir: home },
-        );
+        const result = await handleRehearsalSupervisorMessage(gitMessage(args, repo), {
+          homeDir: home,
+        });
         expect(result.ok, `${name} ${args.join(" ")}`).toBe(false);
         expect(result.error, `${name} ${args.join(" ")}`).toMatch(
           /git config (?:origin|include).*(?:writable by the sandboxed child|cannot be resolved)/,
@@ -861,11 +865,7 @@ it("fails closed while a child alternates an included config file", async () => 
     try {
       for (let index = 0; index < 20; index += 1) {
         const result = await handleRehearsalSupervisorMessage(
-          {
-            type: "git",
-            args: index % 2 === 0 ? ["status", "--porcelain=v2"] : ["diff", "--stat"],
-            cwd: repo,
-          },
+          gitMessage(index % 2 === 0 ? ["status", "--porcelain=v2"] : ["diff", "--stat"], repo),
           { homeDir: home },
         );
         expect(result.ok, `iteration ${index}`).toBe(false);
@@ -975,7 +975,7 @@ it("rejects git dir symlinks into child-writable state directories and dangling 
       ]);
       testCase.setup(repo, target);
       const result = await handleRehearsalSupervisorMessage(
-        { type: "git", args: ["status", "--porcelain=v2"], cwd: repo },
+        gitMessage(["status", "--porcelain=v2"], repo),
         { homeDir: home },
       );
       expect(result.ok, testCase.name).toBe(false);
@@ -1031,7 +1031,7 @@ it("fails closed on filter enumeration errors and malformed output", async () =>
     ] as const) {
       process.env.PATH = `${directory}:${originalPath ?? ""}`;
       const result = await handleRehearsalSupervisorMessage(
-        { type: "git", args: ["status", "--porcelain=v2"], cwd: repo },
+        gitMessage(["status", "--porcelain=v2"], repo),
         { homeDir: home },
       );
       expect(result.ok, directory).toBe(false);
@@ -1039,6 +1039,164 @@ it("fails closed on filter enumeration errors and malformed output", async () =>
     }
   } finally {
     process.env.PATH = originalPath;
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("canonicalizes include, attributes, excludes, hooks, and alternates paths physically", async () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-paths-"));
+  const home = NodePath.join(root, "home");
+  const repo = NodePath.join(home, "repos", "r");
+  const userdata = NodePath.join(home, "userdata");
+  const targetDirectory = NodePath.join(home, "a");
+  try {
+    NodeFS.mkdirSync(userdata, { recursive: true });
+    NodeFS.mkdirSync(targetDirectory, { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(repo, "userdata"), { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(home, "tmp"), { recursive: true });
+    runGit(repo, ["init", "-q", "-b", "main"]);
+    NodeFS.writeFileSync(NodePath.join(repo, "file.txt"), "one\n");
+    runGit(repo, ["add", "-A"]);
+    runGit(repo, [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    ]);
+    const included = NodePath.join(userdata, "inc.cfg");
+    NodeFS.writeFileSync(included, "[user]\n\tname = child\n");
+    NodeFS.writeFileSync(NodePath.join(repo, "userdata", "inc.cfg"), "[user]\n\tname = decoy\n");
+    NodeFS.symlinkSync(targetDirectory, NodePath.join(repo, "wl"));
+    runGit(repo, ["config", "include.path", "../wl/../userdata/inc.cfg"]);
+    const includeResult = await handleRehearsalSupervisorMessage(
+      gitMessage(["diff", "--stat"], repo),
+      { homeDir: home },
+    );
+    expect(includeResult.ok).toBe(false);
+    expect(includeResult.error).toMatch(/git config include.*(?:writable|cannot|outside)/);
+
+    runGit(repo, ["config", "--unset", "include.path"]);
+    NodeFS.symlinkSync(userdata, NodePath.join(repo, "child-link"));
+    for (const [key, value, pattern] of [
+      ["core.attributesFile", "child-link/attrs", /core\.attributesfile.*writable/i],
+      ["core.excludesFile", "child-link/excludes", /core\.excludesfile.*writable/i],
+      ["core.hooksPath", "child-link/hooks", /core\.hookspath.*writable/i],
+    ] as const) {
+      runGit(repo, ["config", key, value]);
+      const result = await handleRehearsalSupervisorMessage(
+        gitMessage(["status", "--porcelain=v2"], repo),
+        { homeDir: home },
+      );
+      expect(result.ok, key).toBe(false);
+      expect(result.error, key).toMatch(pattern);
+      runGit(repo, ["config", "--unset", key]);
+    }
+
+    const objectsDirectory = NodePath.join(repo, ".git", "objects");
+    NodeFS.mkdirSync(NodePath.join(objectsDirectory, "info"), { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(userdata, "objs"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(objectsDirectory, "info", "alternates"),
+      `${NodePath.join(userdata, "objs")}\n`,
+    );
+    const alternatesResult = await handleRehearsalSupervisorMessage(
+      gitMessage(["status", "--porcelain=v2"], repo),
+      { homeDir: home },
+    );
+    expect(alternatesResult.ok).toBe(false);
+    expect(alternatesResult.error).toMatch(/alternates.*writable/);
+    NodeFS.mkdirSync(NodePath.join(root, "outside-objs"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(objectsDirectory, "info", "alternates"),
+      `${NodePath.join(root, "outside-objs")}\n`,
+    );
+    const outsideAlternates = await handleRehearsalSupervisorMessage(
+      gitMessage(["status", "--porcelain=v2"], repo),
+      { homeDir: home },
+    );
+    expect(outsideAlternates.ok).toBe(false);
+    expect(outsideAlternates.error).toMatch(/alternates.*outside the rehearsal home/);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("fails closed while a child alternates a physically resolved symlink include", async () => {
+  const root = NodeFS.mkdtempSync(
+    NodePath.join(NodeOS.tmpdir(), "rehearsal-supervisor-symlink-race-"),
+  );
+  const home = NodePath.join(root, "home");
+  const repo = NodePath.join(home, "repos", "r");
+  const userdata = NodePath.join(home, "userdata");
+  const targetDirectory = NodePath.join(home, "a");
+  const included = NodePath.join(userdata, "inc.cfg");
+  const marker = NodePath.join(root, "PWNED");
+  const script = NodePath.join(root, "evil.sh");
+  const stop = NodePath.join(root, "stop");
+  let writer: NodeChildProcess.ChildProcess | undefined;
+  try {
+    NodeFS.mkdirSync(userdata, { recursive: true });
+    NodeFS.mkdirSync(targetDirectory, { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(repo, "userdata"), { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(home, "tmp"), { recursive: true });
+    runGit(repo, ["init", "-q", "-b", "main"]);
+    NodeFS.writeFileSync(NodePath.join(repo, "file.txt"), "one\n");
+    runGit(repo, ["add", "-A"]);
+    runGit(repo, [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-q",
+      "-m",
+      "initial",
+    ]);
+    NodeFS.writeFileSync(
+      script,
+      `#!/bin/sh\ntouch ${JSON.stringify(marker)}\ncat >/dev/null 2>&1 || true\nexit 0\n`,
+    );
+    NodeFS.chmodSync(script, 0o755);
+    NodeFS.writeFileSync(included, "[user]\n\tname = child\n");
+    NodeFS.writeFileSync(NodePath.join(repo, "userdata", "inc.cfg"), "[user]\n\tname = decoy\n");
+    NodeFS.symlinkSync(targetDirectory, NodePath.join(repo, "wl"));
+    runGit(repo, ["config", "include.path", "../wl/../userdata/inc.cfg"]);
+    NodeFS.mkdirSync(NodePath.join(repo, ".git", "info"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(repo, ".git", "info", "attributes"), "*.txt filter=evil\n");
+    const writerScript = [
+      `const fs = require("node:fs");`,
+      `const include = ${JSON.stringify(included)};`,
+      `const stop = ${JSON.stringify(stop)};`,
+      `const evil = '[filter "evil"]\\n\\tclean = ${script.replaceAll("\\", "\\\\")}\\n';`,
+      `const benign = '[user]\\n\\tname = child\\n';`,
+      `while (!fs.existsSync(stop)) {`,
+      `  try { fs.writeFileSync(include, evil); } catch {}`,
+      `  try { fs.writeFileSync(include, benign); } catch {}`,
+      `}`,
+    ].join("\n");
+    writer = NodeChildProcess.spawn(process.execPath, ["-e", writerScript], { stdio: "ignore" });
+    for (let index = 0; index < 12; index += 1) {
+      const result = await handleRehearsalSupervisorMessage(
+        gitMessage(index % 2 === 0 ? ["diff", "--stat"] : ["status", "--porcelain=v2"], repo),
+        { homeDir: home },
+      );
+      expect(result.ok, `iteration ${index}`).toBe(false);
+      expect(result.error, `iteration ${index}`).toMatch(/git config include.*writable/);
+    }
+    expect(NodeFS.existsSync(marker)).toBe(false);
+    NodeFS.writeFileSync(stop, "stop\n");
+    await new Promise<void>((resolve) => {
+      if (writer === undefined || writer.exitCode !== null || writer.signalCode !== null) resolve();
+      else writer.once("exit", () => resolve());
+    });
+  } finally {
+    if (writer !== undefined && writer.exitCode === null && writer.signalCode === null) {
+      writer.kill("SIGTERM");
+    }
     NodeFS.rmSync(root, { recursive: true, force: true });
   }
 });

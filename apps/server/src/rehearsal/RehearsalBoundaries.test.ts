@@ -16,6 +16,11 @@ import {
   makeRehearsalFileSystem,
   runRehearsalGitRead,
 } from "./RehearsalBoundaries.ts";
+import {
+  buildRehearsalGitOperationArgs,
+  translateRehearsalGitArgs,
+  validateRehearsalGitOperation,
+} from "./RehearsalGitOperations.ts";
 import { makeRehearsalPolicy } from "./RehearsalPolicy.ts";
 
 it.effect(
@@ -171,6 +176,96 @@ it("allows only explicit read-only git processes with a per-subcommand option al
   expect(isAllowedRehearsalProcess("gh", ["auth", "token"])).toBe(false);
   expect(isAllowedRehearsalProcess("/bin/sh", ["-c", "echo hi"])).toBe(false);
   expect(isAllowedRehearsalProcess("node", ["script.ts"])).toBe(false);
+});
+
+it("uses typed git operations and rejects raw option injection and output paths", () => {
+  for (const args of [
+    ["log", "--pretty", "--output=/tmp/OWNED"],
+    ["rev-list", "--pretty", "--output=/tmp/OWNED", "HEAD"],
+    ["show", "--format", "--output=/tmp/OWNED"],
+    ["log", "--pretty=--output=/tmp/OWNED", "HEAD"],
+    ["log", "--format=%H", "--output=/tmp/OWNED", "HEAD"],
+    ["log", "--format=%G?", "HEAD"],
+    ["-c", "core.fsmonitor=true", "status"],
+  ]) {
+    expect(translateRehearsalGitArgs(args), args.join(" ")).toBeUndefined();
+    expect(isAllowedRehearsalProcess("git", args), args.join(" ")).toBe(false);
+  }
+  const operation = translateRehearsalGitArgs([
+    "log",
+    "--max-count=1",
+    "--format=%H",
+    "HEAD",
+    "--",
+    "--output=/tmp/does-not-write",
+  ]);
+  expect(operation).toBeDefined();
+  const args = buildRehearsalGitOperationArgs(operation!);
+  expect(args[0]).toBe("log");
+  expect(args.indexOf("--end-of-options")).toBeGreaterThan(-1);
+  expect(args.indexOf("--end-of-options")).toBeLessThan(args.indexOf("HEAD"));
+  expect(args.lastIndexOf("--")).toBeLessThan(args.indexOf("--output=/tmp/does-not-write"));
+  expect(args).not.toContain("--pretty");
+  expect(
+    validateRehearsalGitOperation({
+      command: "log",
+      options: [{ name: "format", value: "%H" }],
+      revs: ["HEAD"],
+    }),
+  ).toEqual({
+    command: "log",
+    options: [{ name: "format", value: "%H" }],
+    revs: ["HEAD"],
+  });
+  const revParseIndex = translateRehearsalGitArgs([
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-path",
+    "index",
+  ]);
+  expect(revParseIndex).toBeDefined();
+  expect(buildRehearsalGitOperationArgs(revParseIndex!)).toEqual([
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-path",
+    "index",
+  ]);
+  const grep = translateRehearsalGitArgs([
+    "grep",
+    "--untracked",
+    "--no-color",
+    "-I",
+    "-n",
+    "-z",
+    "-m",
+    "10",
+    "-F",
+    "-e",
+    "pattern",
+    "--",
+    "a.txt",
+  ]);
+  expect(grep?.pattern).toBe("pattern");
+  const grepArgs = buildRehearsalGitOperationArgs(grep!);
+  expect(grepArgs).toContain("-epattern");
+  expect(grepArgs).toContain("--max-count=10");
+  expect(grepArgs.lastIndexOf("--")).toBeLessThan(grepArgs.indexOf("a.txt"));
+  const diffZero = translateRehearsalGitArgs(["diff", "--name-only", "--diff-filter=U", "-z"]);
+  expect(diffZero).toBeDefined();
+  expect(buildRehearsalGitOperationArgs(diffZero!)).toContain("-z");
+  for (const bad of [
+    { command: "log", options: [{ name: "output", value: "/tmp/OWNED" }], revs: ["HEAD"] },
+    {
+      command: "log",
+      options: [{ name: "format", value: "--output=/tmp/OWNED" }],
+      revs: ["HEAD"],
+    },
+    { command: "log", options: [{ name: "format", value: "%G?" }], revs: ["HEAD"] },
+    { command: "log", options: [], revs: ["--output=/tmp/OWNED"] },
+    { command: "status", options: [], revs: ["HEAD"] },
+  ]) {
+    expect(validateRehearsalGitOperation(bad), JSON.stringify(bad)).toBeUndefined();
+  }
 });
 
 it.effect("hardens git invocations against config, filters, signatures, and caller options", () =>

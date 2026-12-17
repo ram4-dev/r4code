@@ -5,9 +5,9 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import {
-  isAllowedRehearsalProcess,
   rehearsalWritableDirectories,
-  runRehearsalGitRead,
+  runRehearsalGitOperation,
+  validateRehearsalGitOperation,
 } from "./RehearsalBoundaries.ts";
 
 const REHEARSAL_PRELOAD_SENTINEL_KEY = "r4code.rehearsal.preload.sentinel";
@@ -209,9 +209,6 @@ export interface RehearsalSupervisorResult {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 
-const isStringArray = (value: unknown): value is ReadonlyArray<string> =>
-  Array.isArray(value) && value.every((item) => typeof item === "string");
-
 export const handleRehearsalSupervisorMessage = async (
   message: unknown,
   options: RehearsalSupervisorOptions = {},
@@ -219,8 +216,8 @@ export const handleRehearsalSupervisorMessage = async (
   if (!isRecord(message) || message.type !== "git") {
     return { ok: false, error: "Unsupported rehearsal supervisor message: only git is allowed." };
   }
-  if (!isStringArray(message.args) || typeof message.cwd !== "string") {
-    return { ok: false, error: "Invalid git message: args and cwd are required." };
+  if (!isRecord(message.operation) || typeof message.cwd !== "string") {
+    return { ok: false, error: "Invalid git message: operation and cwd are required." };
   }
   const cwd = message.cwd;
   if (cwd.length === 0) {
@@ -235,8 +232,8 @@ export const handleRehearsalSupervisorMessage = async (
   if (!isDirectory) {
     return { ok: false, error: `Invalid git cwd: ${cwd} must exist and be a directory.` };
   }
-  const args = message.args;
-  if (!isAllowedRehearsalProcess("git", args)) {
+  const operation = validateRehearsalGitOperation(message.operation);
+  if (operation === undefined) {
     return { ok: false, error: "Git command rejected by the rehearsal allowlist." };
   }
   const homeDir =
@@ -259,9 +256,9 @@ export const handleRehearsalSupervisorMessage = async (
     requestedTimeoutMs > 0
       ? Math.min(Math.floor(requestedTimeoutMs), timeoutMsLimit)
       : timeoutMsLimit;
-  const result = await runRehearsalGitRead({
+  const result = await runRehearsalGitOperation({
     cwd,
-    args,
+    operation,
     homeDir,
     maxOutputBytes,
     timeoutMs,

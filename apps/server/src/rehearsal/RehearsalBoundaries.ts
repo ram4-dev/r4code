@@ -13,8 +13,17 @@ import * as Sink from "effect/Sink";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as RehearsalPolicy from "./RehearsalPolicy.ts";
+import {
+  buildRehearsalGitOperationArgs,
+  REHEARSAL_GIT_DENIED,
+  translateRehearsalGitArgs,
+  validateRehearsalGitOperation,
+  type RehearsalGitOperation,
+  type RehearsalGitSubcommand,
+} from "./RehearsalGitOperations.ts";
 
-export const REHEARSAL_GIT_DENIED = "Rehearsal mode refused this git command.";
+export { REHEARSAL_GIT_DENIED, validateRehearsalGitOperation };
+export type { RehearsalGitOperation, RehearsalGitOption } from "./RehearsalGitOperations.ts";
 
 const REHEARSAL_WRITABLE_STATE_DIRECTORIES = ["userdata", "tmp"] as const;
 
@@ -23,572 +32,8 @@ export const rehearsalWritableDirectories = (homeDir: string): ReadonlyArray<str
     NodePath.join(NodePath.resolve(homeDir), name),
   );
 
-const REHEARSAL_GIT_SUBCOMMANDS = new Set([
-  "status",
-  "rev-parse",
-  "log",
-  "diff",
-  "branch",
-  "show",
-  "for-each-ref",
-  "ls-files",
-  "ls-tree",
-  "cat-file",
-  "merge-base",
-  "rev-list",
-  "show-ref",
-  "blame",
-  "describe",
-  "symbolic-ref",
-  "diff-tree",
-  "diff-index",
-  "diff-files",
-  "grep",
-]);
-
-const COMMON_SAFE_OPTIONS = new Set(["--no-optional-locks", "--no-pager", "-P"]);
-
-const SUBCOMMAND_OPTION_PATTERNS: Readonly<Record<string, ReadonlyArray<RegExp>>> = {
-  status: [
-    /^--porcelain(?:=v1|=v2)?$/,
-    /^--short$/,
-    /^--branch$/,
-    /^--show-stash$/,
-    /^--ahead-behind$/,
-    /^--no-ahead-behind$/,
-    /^--untracked-files(?:=no|=normal|=all)?$/,
-    /^--ignored(?:=traditional|=no|=matching)?$/,
-    /^--renames$/,
-    /^--no-renames$/,
-    /^--find-renames(?:=.*)?$/,
-    /^--long$/,
-    /^--column(?:=.*)?$/,
-    /^--no-column$/,
-    /^--ignore-submodules(?:=.*)?$/,
-    /^-[sbz]$/,
-    /^-[sbz]{2,3}$/,
-  ],
-  "rev-parse": [
-    /^--show-toplevel$/,
-    /^--git-dir$/,
-    /^--git-common-dir$/,
-    /^--absolute-git-dir$/,
-    /^--show-superproject-working-tree$/,
-    /^--show-prefix$/,
-    /^--show-cdup$/,
-    /^--is-inside-work-tree$/,
-    /^--is-inside-git-dir$/,
-    /^--is-bare-repository$/,
-    /^--is-shallow-repository$/,
-    /^--verify$/,
-    /^--quiet$/,
-    /^--short(?:=\d+)?$/,
-    /^--abbrev-ref(?:=.*)?$/,
-    /^--symbolic(?:-full-name)?$/,
-    /^--all$/,
-    /^--branches(?:=.*)?$/,
-    /^--tags(?:=.*)?$/,
-    /^--remotes(?:=.*)?$/,
-    /^--default$/,
-    /^--path-format=(?:absolute|relative)$/,
-    /^--git-path$/,
-    /^--show-object-format$/,
-    /^--since(?:=.*)?$/,
-    /^--until(?:=.*)?$/,
-    /^--sq$/,
-    /^--revs-only$/,
-    /^--no-revs$/,
-    /^--flags$/,
-    /^--no-flags$/,
-    /^--end-of-options$/,
-  ],
-  log: [
-    /^--max-count(?:=.*)?$/,
-    /^-n\d*$/,
-    /^--oneline$/,
-    /^--format(?:=.*)?$/,
-    /^--pretty(?:=.*)?$/,
-    /^--no-show-signature$/,
-    /^--no-color$/,
-    /^--color(?:=.*)?$/,
-    /^--abbrev-commit$/,
-    /^--abbrev(?:=\d+)?$/,
-    /^--stat(?:=.*)?$/,
-    /^--numstat$/,
-    /^--shortstat$/,
-    /^--name-only$/,
-    /^--name-status$/,
-    /^--first-parent$/,
-    /^--merges$/,
-    /^--no-merges$/,
-    /^--all$/,
-    /^--branches(?:=.*)?$/,
-    /^--tags(?:=.*)?$/,
-    /^--remotes(?:=.*)?$/,
-    /^--decorate(?:=.*)?$/,
-    /^--date(?:=.*)?$/,
-    /^--author(?:=.*)?$/,
-    /^--committer(?:=.*)?$/,
-    /^--grep(?:=.*)?$/,
-    /^--since(?:=.*)?$/,
-    /^--until(?:=.*)?$/,
-    /^--skip(?:=.*)?$/,
-    /^--reverse$/,
-    /^--follow$/,
-    /^--raw$/,
-    /^--patch$/,
-    /^-p$/,
-    /^--no-patch$/,
-    /^--diff-filter(?:=.*)?$/,
-    /^--full-history$/,
-    /^--simplify-merges$/,
-    /^--cherry-pick$/,
-    /^--left-right$/,
-    /^--graph$/,
-    /^--relative-date$/,
-    /^--no-renames$/,
-    /^--find-renames(?:=.*)?$/,
-    /^--no-ext-diff$/,
-    /^--no-textconv$/,
-    /^--ignore-submodules(?:=.*)?$/,
-    /^--no-walk(?:=.*)?$/,
-    /^--max-parents(?:=.*)?$/,
-    /^--min-parents(?:=.*)?$/,
-    /^--ancestry-path(?:=.*)?$/,
-    /^--boundary$/,
-    /^--topo-order$/,
-    /^--date-order$/,
-    /^--author-date-order$/,
-    /^--unified(?:=\d+)?$/,
-    /^-U\d*$/,
-    /^-\d+$/,
-  ],
-  show: [
-    /^--format(?:=.*)?$/,
-    /^--pretty(?:=.*)?$/,
-    /^--no-show-signature$/,
-    /^--no-color$/,
-    /^--color(?:=.*)?$/,
-    /^--stat(?:=.*)?$/,
-    /^--numstat$/,
-    /^--shortstat$/,
-    /^--name-only$/,
-    /^--name-status$/,
-    /^--first-parent$/,
-    /^--abbrev-commit$/,
-    /^--abbrev(?:=\d+)?$/,
-    /^--no-patch$/,
-    /^--patch$/,
-    /^-p$/,
-    /^--raw$/,
-    /^--no-ext-diff$/,
-    /^--no-textconv$/,
-    /^--ignore-submodules(?:=.*)?$/,
-    /^--no-renames$/,
-    /^--find-renames(?:=.*)?$/,
-    /^--diff-filter(?:=.*)?$/,
-    /^--unified(?:=\d+)?$/,
-    /^-U\d*$/,
-    /^--date(?:=.*)?$/,
-  ],
-  diff: [
-    /^--stat(?:=.*)?$/,
-    /^--numstat$/,
-    /^--shortstat$/,
-    /^--name-only$/,
-    /^--name-status$/,
-    /^--no-ext-diff$/,
-    /^--no-textconv$/,
-    /^--ignore-submodules(?:=.*)?$/,
-    /^--cached$/,
-    /^--staged$/,
-    /^--check$/,
-    /^--exit-code$/,
-    /^--quiet$/,
-    /^--binary$/,
-    /^--full-index$/,
-    /^--abbrev(?:=\d+)?$/,
-    /^--raw$/,
-    /^--patch$/,
-    /^-p$/,
-    /^--unified(?:=\d+)?$/,
-    /^-U\d*$/,
-    /^--no-renames$/,
-    /^--find-renames(?:=.*)?$/,
-    /^--diff-filter(?:=.*)?$/,
-    /^--color(?:=.*)?$/,
-    /^--no-color$/,
-    /^--word-diff(?:=.*)?$/,
-    /^--submodule(?:=.*)?$/,
-    /^--no-color$/,
-    /^--relative(?:=.*)?$/,
-  ],
-  branch: [
-    /^--show-current$/,
-    /^--list$/,
-    /^-a$/,
-    /^--all$/,
-    /^-r$/,
-    /^--remotes$/,
-    /^-v$/,
-    /^-vv$/,
-    /^--verbose$/,
-    /^--contains$/,
-    /^--no-contains$/,
-    /^--merged$/,
-    /^--no-merged$/,
-    /^--format(?:=.*)?$/,
-    /^--sort(?:=.*)?$/,
-    /^--no-color$/,
-    /^--color(?:=.*)?$/,
-    /^--abbrev(?:=\d+)?$/,
-    /^--points-at$/,
-    /^--ignore-case$/,
-    /^--column(?:=.*)?$/,
-    /^--no-column$/,
-  ],
-  "for-each-ref": [
-    /^--format(?:=.*)?$/,
-    /^--sort(?:=.*)?$/,
-    /^--count(?:=.*)?$/,
-    /^--shell$/,
-    /^--perl$/,
-    /^--python$/,
-    /^--tcl$/,
-    /^--merged(?:=.*)?$/,
-    /^--no-merged(?:=.*)?$/,
-    /^--contains(?:=.*)?$/,
-    /^--no-contains(?:=.*)?$/,
-    /^--points-at(?:=.*)?$/,
-    /^--ignore-case$/,
-  ],
-  "ls-files": [
-    /^--cached$/,
-    /^--others$/,
-    /^--ignored$/,
-    /^--exclude-standard$/,
-    /^--modified$/,
-    /^--deleted$/,
-    /^--unmerged$/,
-    /^--stage$/,
-    /^--full-name$/,
-    /^--name-only$/,
-    /^--error-unmatch$/,
-    /^--directory$/,
-    /^--no-empty-directory$/,
-    /^--deduplicate$/,
-    /^--eol$/,
-    /^--resolve-undo$/,
-    /^--format(?:=.*)?$/,
-    /^-[zctv]$/,
-  ],
-  "ls-tree": [
-    /^-r$/,
-    /^--name-only$/,
-    /^--name-status$/,
-    /^--full-name$/,
-    /^--full-tree$/,
-    /^-l$/,
-    /^--long$/,
-    /^-d$/,
-    /^-z$/,
-    /^--abbrev(?:=\d+)?$/,
-    /^--object-only$/,
-    /^--format(?:=.*)?$/,
-  ],
-  "cat-file": [
-    /^-t$/,
-    /^-s$/,
-    /^-e$/,
-    /^-p$/,
-    /^--batch$/,
-    /^--batch-check(?:=.*)?$/,
-    /^--batch-all-objects$/,
-    /^--buffer$/,
-    /^--follow-symlinks$/,
-    /^--path=.*$/,
-  ],
-  "merge-base": [/^--all$/, /^--octopus$/, /^--independent$/, /^--is-ancestor$/, /^--fork-point$/],
-  "rev-list": [
-    /^--count$/,
-    /^--left-right$/,
-    /^--cherry-pick$/,
-    /^--max-count(?:=.*)?$/,
-    /^-n\d*$/,
-    /^--skip(?:=.*)?$/,
-    /^--first-parent$/,
-    /^--merges$/,
-    /^--no-merges$/,
-    /^--all$/,
-    /^--branches(?:=.*)?$/,
-    /^--tags(?:=.*)?$/,
-    /^--remotes(?:=.*)?$/,
-    /^--objects$/,
-    /^--in-commit-order$/,
-    /^--no-walk(?:=.*)?$/,
-    /^--max-parents(?:=.*)?$/,
-    /^--min-parents(?:=.*)?$/,
-    /^--ancestry-path(?:=.*)?$/,
-    /^--boundary$/,
-    /^--reverse$/,
-    /^--topo-order$/,
-    /^--date-order$/,
-    /^--author-date-order$/,
-    /^--since(?:=.*)?$/,
-    /^--until(?:=.*)?$/,
-    /^--grep(?:=.*)?$/,
-    /^--format(?:=.*)?$/,
-    /^--pretty(?:=.*)?$/,
-    /^--no-show-signature$/,
-    /^--full-history$/,
-    /^--simplify-merges$/,
-    /^--left-right$/,
-    /^--cherry-mark$/,
-    /^--cherry$/,
-  ],
-  "show-ref": [
-    /^--heads$/,
-    /^--tags$/,
-    /^--head$/,
-    /^--verify$/,
-    /^--hash(?:=\d+)?$/,
-    /^--abbrev(?:=\d+)?$/,
-    /^--dereference$/,
-    /^-d$/,
-    /^-s$/,
-    /^--quiet$/,
-    /^--branches(?:=.*)?$/,
-    /^--tags(?:=.*)?$/,
-  ],
-  blame: [
-    /^--line-porcelain$/,
-    /^--porcelain$/,
-    /^-s$/,
-    /^-l$/,
-    /^-e$/,
-    /^--root$/,
-    /^--show-stats$/,
-    /^--date(?:=.*)?$/,
-    /^--abbrev(?:=\d+)?$/,
-    /^-L\d+(?:,\d+|\+\d+)?$/,
-    /^--encoding=.*$/,
-  ],
-  describe: [
-    /^--tags$/,
-    /^--always$/,
-    /^--long$/,
-    /^--abbrev(?:=\d+)?$/,
-    /^--match=.*$/,
-    /^--exclude=.*$/,
-    /^--all$/,
-    /^--first-parent$/,
-    /^--exact-match$/,
-    /^--candidates=\d+$/,
-  ],
-  "symbolic-ref": [
-    /^--quiet$/,
-    /^-q$/,
-    /^--short$/,
-    /^--no-recurse$/,
-    /^--recurse$/,
-    /^--no-color$/,
-    /^--color(?:=.*)?$/,
-  ],
-  "diff-tree": [
-    /^-r$/,
-    /^-z$/,
-    /^-m$/,
-    /^--no-commit-id$/,
-    /^--root$/,
-    /^--stat(?:=.*)?$/,
-    /^--numstat$/,
-    /^--name-only$/,
-    /^--name-status$/,
-    /^--raw$/,
-    /^--patch$/,
-    /^-p$/,
-    /^--abbrev(?:=\d+)?$/,
-    /^--no-ext-diff$/,
-    /^--no-textconv$/,
-    /^--ignore-submodules(?:=.*)?$/,
-    /^--no-renames$/,
-    /^--find-renames(?:=.*)?$/,
-    /^--diff-filter(?:=.*)?$/,
-  ],
-  "diff-index": [
-    /^-M(?:=\d+%?)?$/,
-    /^-C(?:=\d+%?)?$/,
-    /^--numstat$/,
-    /^--stat(?:=.*)?$/,
-    /^--name-only$/,
-    /^--name-status$/,
-    /^-z$/,
-    /^--cached$/,
-    /^--raw$/,
-    /^--patch$/,
-    /^-p$/,
-    /^--abbrev(?:=\d+)?$/,
-    /^--no-ext-diff$/,
-    /^--no-textconv$/,
-    /^--ignore-submodules(?:=.*)?$/,
-    /^--no-renames$/,
-    /^--find-renames(?:=.*)?$/,
-    /^--diff-filter(?:=.*)?$/,
-  ],
-  "diff-files": [
-    /^--numstat$/,
-    /^--stat(?:=.*)?$/,
-    /^--name-only$/,
-    /^--name-status$/,
-    /^-z$/,
-    /^--raw$/,
-    /^--patch$/,
-    /^-p$/,
-    /^--abbrev(?:=\d+)?$/,
-    /^--no-ext-diff$/,
-    /^--no-textconv$/,
-    /^--ignore-submodules(?:=.*)?$/,
-  ],
-  grep: [
-    /^--cached$/,
-    /^--untracked$/,
-    /^--no-index$/,
-    /^--exclude-standard$/,
-    /^--no-exclude-standard$/,
-    /^--ignored$/,
-    /^--threads(?:=.*)?$/,
-    /^--break$/,
-    /^--heading$/,
-    /^--full-name$/,
-    /^--line-number$/,
-    /^-n$/,
-    /^--column$/,
-    /^--color(?:=.*)?$/,
-    /^--no-color$/,
-    /^--function-context$/,
-    /^-W$/,
-    /^--files-with-matches$/,
-    /^-l$/,
-    /^--files-without-match$/,
-    /^-L$/,
-    /^--count$/,
-    /^-c$/,
-    /^--word-regexp$/,
-    /^-w$/,
-    /^--invert-match$/,
-    /^-v$/,
-    /^--ignore-case$/,
-    /^-i$/,
-    /^--fixed-strings$/,
-    /^-F$/,
-    /^--extended-regexp$/,
-    /^-E$/,
-    /^--perl-regexp$/,
-    /^-P$/,
-    /^--max-count(?:=.*)?$/,
-    /^-m\d*$/,
-    /^-[nclwivFEP]+$/,
-  ],
-};
-
-const SIGNATURE_PLACEHOLDER_PATTERN = /%G[?SGKFPT]/i;
-
-const formatValue = (args: ReadonlyArray<string>, index: number): string | undefined => {
-  const arg = args[index];
-  if (arg === undefined) return undefined;
-  if (arg.startsWith("--format=")) return arg.slice("--format=".length);
-  if (arg.startsWith("--pretty=")) return arg.slice("--pretty=".length);
-  if (arg === "--format" || arg === "--pretty") return args[index + 1];
-  return undefined;
-};
-
-const BRANCH_LISTING_SELECTORS = new Set([
-  "--list",
-  "--contains",
-  "--no-contains",
-  "--merged",
-  "--no-merged",
-  "--points-at",
-]);
-
-const GIT_OPTIONS_CONSUMING_VALUE = new Set(["--sort"]);
-
-const validateGitArgs = (args: ReadonlyArray<string>): string | undefined => {
-  const subcommand = args[0];
-  if (subcommand === undefined || !REHEARSAL_GIT_SUBCOMMANDS.has(subcommand)) {
-    return REHEARSAL_GIT_DENIED;
-  }
-  const patterns = SUBCOMMAND_OPTION_PATTERNS[subcommand] ?? [];
-  const positionals: string[] = [];
-  let afterSeparator = false;
-  let branchListing = false;
-  for (let index = 1; index < args.length; index += 1) {
-    const arg = args[index]!;
-    if (arg === "--") {
-      if (subcommand === "branch" || subcommand === "symbolic-ref") {
-        return REHEARSAL_GIT_DENIED;
-      }
-      afterSeparator = true;
-      continue;
-    }
-    if (afterSeparator) {
-      positionals.push(arg);
-      continue;
-    }
-    const formatted = formatValue(args, index);
-    if (formatted !== undefined && SIGNATURE_PLACEHOLDER_PATTERN.test(formatted)) {
-      return REHEARSAL_GIT_DENIED;
-    }
-    if (formatted !== undefined && (arg === "--format" || arg === "--pretty")) {
-      index += 1;
-      continue;
-    }
-    if (arg.startsWith("-")) {
-      if (COMMON_SAFE_OPTIONS.has(arg)) continue;
-      if (
-        arg === "-c" ||
-        arg === "--ext-diff" ||
-        arg === "--textconv" ||
-        arg === "--show-signature" ||
-        arg === "--filters" ||
-        arg === "-O" ||
-        arg === "--open-files-in-pager" ||
-        arg.startsWith("--open-files-in-pager=") ||
-        arg.startsWith("--exec-path") ||
-        arg.startsWith("--git-dir") ||
-        arg.startsWith("--work-tree") ||
-        arg.startsWith("--config-env") ||
-        arg.startsWith("--namespace") ||
-        arg.startsWith("--super-prefix") ||
-        arg.startsWith("--output") ||
-        arg.startsWith("--no-index")
-      ) {
-        return REHEARSAL_GIT_DENIED;
-      }
-      if (!patterns.some((pattern) => pattern.test(arg))) {
-        return REHEARSAL_GIT_DENIED;
-      }
-      if (subcommand === "branch" && BRANCH_LISTING_SELECTORS.has(arg)) {
-        branchListing = true;
-      }
-      if (GIT_OPTIONS_CONSUMING_VALUE.has(arg)) {
-        index += 1;
-      }
-      continue;
-    }
-    positionals.push(arg);
-  }
-  if (subcommand === "branch" && positionals.length > 0 && !branchListing) {
-    return REHEARSAL_GIT_DENIED;
-  }
-  if (subcommand === "symbolic-ref" && positionals.length > 1) {
-    return REHEARSAL_GIT_DENIED;
-  }
-  return undefined;
-};
-
 export const isAllowedRehearsalProcess = (command: string, args: ReadonlyArray<string>) =>
-  command === "git" && validateGitArgs(args) === undefined;
+  command === "git" && translateRehearsalGitArgs(args) !== undefined;
 
 export interface RehearsalGitInvocation {
   readonly args: ReadonlyArray<string>;
@@ -716,48 +161,156 @@ const resolveRehearsalGitExecutable = (): string | undefined => {
 
 const MAX_REHEARSAL_GIT_CONFIG_BYTES = 4 * 1024 * 1024;
 
+const splitPhysicalPath = (value: string) => value.split("/").filter((part) => part.length > 0);
+
+const canonicalPhysicalPath = (
+  baseDirectory: string,
+  rawValue: string,
+  options: { readonly allowMissingFinal?: boolean } = {},
+): string | undefined => {
+  if (rawValue.length === 0 || rawValue.includes("\0")) return undefined;
+  let current = rawValue.startsWith("/") ? "/" : baseDirectory;
+  if (current.length === 0 || !current.startsWith("/")) return undefined;
+  const pending = rawValue.startsWith("/")
+    ? splitPhysicalPath(rawValue.slice(1))
+    : splitPhysicalPath(rawValue);
+  let links = 0;
+  while (pending.length > 0) {
+    const part = pending.shift();
+    if (part === undefined || part === "" || part === ".") continue;
+    if (part === "..") {
+      current = NodePath.dirname(current);
+      continue;
+    }
+    const candidate = NodePath.join(current, part);
+    let stats: NodeFS.Stats;
+    try {
+      stats = NodeFS.lstatSync(candidate);
+    } catch (error) {
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      if (code === "ENOENT" && options.allowMissingFinal === true && pending.length === 0) {
+        current = candidate;
+        continue;
+      }
+      return undefined;
+    }
+    if (stats.isSymbolicLink()) {
+      links += 1;
+      if (links > 40) return undefined;
+      let target: string;
+      try {
+        target = NodeFS.readlinkSync(candidate);
+      } catch {
+        return undefined;
+      }
+      if (target.length === 0) return undefined;
+      if (target.startsWith("/")) {
+        current = "/";
+        pending.unshift(...splitPhysicalPath(target.slice(1)));
+      } else {
+        pending.unshift(...splitPhysicalPath(target));
+      }
+      continue;
+    }
+    if (pending.length > 0 && !stats.isDirectory()) return undefined;
+    current = candidate;
+  }
+  return NodePath.resolve(current);
+};
+
+const resolvePhysicalGitConfigValue = (
+  value: string,
+  baseDirectory: string,
+  environment: NodeJS.ProcessEnv,
+  allowMissingFinal = false,
+): string | undefined => {
+  if (value.length === 0) return undefined;
+  if (value === "~") return undefined;
+  if (value.startsWith("~/")) {
+    const homeValue = environment.HOME;
+    if (homeValue === undefined || homeValue.length === 0) return undefined;
+    return canonicalPhysicalPath("/", `${homeValue}/${value.slice(2)}`, { allowMissingFinal });
+  }
+  if (value.startsWith("~")) return undefined;
+  if (value.startsWith("/")) return canonicalPhysicalPath("/", value, { allowMissingFinal });
+  return canonicalPhysicalPath(baseDirectory, value, { allowMissingFinal });
+};
+
 const validateRehearsalGitConfigPath = (
-  label: "origin" | "include",
-  candidate: string,
+  label: string,
+  canonical: string | undefined,
+  raw: string,
   home: string,
 ): { readonly canonical?: string; readonly error?: string } => {
-  const canonical = canonicalExistingPath(candidate);
   if (canonical === undefined) {
     return {
-      error: `Rehearsal mode refused git config ${label} that cannot be resolved: ${candidate}`,
+      error: `Rehearsal mode refused git config ${label} that cannot be resolved: ${raw}`,
     };
   }
   if (!isPathWithin(canonical, home)) {
     return {
-      error: `Rehearsal mode refused git config ${label} outside the rehearsal home: ${candidate}`,
+      error: `Rehearsal mode refused git config ${label} outside the rehearsal home: ${raw}`,
     };
   }
   if (isChildWritablePath(canonical, home)) {
     return {
-      error: `Rehearsal mode refused git config ${label} writable by the sandboxed child: ${candidate}`,
+      error: `Rehearsal mode refused git config ${label} writable by the sandboxed child: ${raw}`,
     };
   }
   return { canonical };
 };
 
-const resolveRehearsalGitIncludeCandidate = (
-  value: string,
-  originDirectory: string,
-): string | undefined => {
-  if (value.length === 0) return undefined;
-  if (value === "~") return undefined;
-  if (value.startsWith("~/")) {
-    const home = process.env.HOME;
-    if (home === undefined || home.length === 0) return undefined;
-    return NodePath.join(home, value.slice(2));
-  }
-  if (value.startsWith("~")) return undefined;
-  return NodePath.isAbsolute(value) ? value : NodePath.resolve(originDirectory, value);
-};
-
 const isRehearsalGitIncludeKey = (key: string): boolean => {
   const lower = key.toLowerCase();
   return lower === "include.path" || (lower.startsWith("includeif.") && lower.endsWith(".path"));
+};
+
+const auditRehearsalGitConfigPathValue = (
+  key: string,
+  value: string,
+  repo: RehearsalGitRepositoryInfo,
+  originDirectory: string,
+): string | undefined => {
+  const lower = key.toLowerCase();
+  if (isRehearsalGitIncludeKey(key)) {
+    const includeCanonical = resolvePhysicalGitConfigValue(value, originDirectory, process.env);
+    const includeValidation = validateRehearsalGitConfigPath(
+      "include",
+      includeCanonical,
+      value,
+      repo.home,
+    );
+    if (includeValidation.error !== undefined) return includeValidation.error;
+    try {
+      if (!NodeFS.statSync(includeValidation.canonical!).isFile()) {
+        return `Rehearsal mode refused git config include that cannot be resolved: ${value}`;
+      }
+    } catch {
+      return `Rehearsal mode refused git config include that cannot be resolved: ${value}`;
+    }
+    return undefined;
+  }
+  if (lower === "core.attributesfile" || lower === "core.excludesfile") {
+    const base = repo.workTree ?? repo.cwd;
+    const canonical = resolvePhysicalGitConfigValue(value, base, process.env, true);
+    const validation = validateRehearsalGitConfigPath(key, canonical, value, repo.home);
+    if (validation.error !== undefined) return validation.error;
+    return undefined;
+  }
+  if (lower === "core.hookspath") {
+    const bases = [
+      ...new Set(
+        [repo.workTree, repo.gitDir, repo.cwd].filter((item): item is string => item !== undefined),
+      ),
+    ];
+    for (const base of bases) {
+      const canonical = resolvePhysicalGitConfigValue(value, base, process.env, true);
+      const validation = validateRehearsalGitConfigPath(key, canonical, value, repo.home);
+      if (validation.error !== undefined) return validation.error;
+    }
+    return undefined;
+  }
+  return undefined;
 };
 
 const auditRehearsalGitDirectorySymlinks = (
@@ -877,31 +430,83 @@ const auditRehearsalGitConfig = (
     if (rawOriginPath.length === 0) {
       return `Rehearsal mode refused git config origin: ${origin}`;
     }
-    const originCandidate = NodePath.isAbsolute(rawOriginPath)
-      ? rawOriginPath
-      : NodePath.resolve(repo.cwd, rawOriginPath);
-    const originValidation = validateRehearsalGitConfigPath("origin", originCandidate, repo.home);
+    const originCanonical = rawOriginPath.startsWith("/")
+      ? canonicalPhysicalPath("/", rawOriginPath)
+      : canonicalPhysicalPath(repo.cwd, rawOriginPath);
+    const originValidation = validateRehearsalGitConfigPath(
+      "origin",
+      originCanonical,
+      rawOriginPath,
+      repo.home,
+    );
     if (originValidation.error !== undefined) return originValidation.error;
-    if (includesKey) {
-      const includeCandidate = resolveRehearsalGitIncludeCandidate(
-        value,
-        NodePath.dirname(originCandidate),
-      );
-      if (includeCandidate === undefined) {
-        return `Rehearsal mode refused git config include that cannot be resolved: ${value}`;
+    const originDirectory = NodePath.dirname(originValidation.canonical!);
+    const pathError = auditRehearsalGitConfigPathValue(key, value, repo, originDirectory);
+    if (pathError !== undefined) return pathError;
+  }
+  return undefined;
+};
+
+const MAX_REHEARSAL_GIT_ALTERNATES_BYTES = 1024 * 1024;
+
+const auditRehearsalGitAlternates = (repo: RehearsalGitRepositoryInfo): string | undefined => {
+  const objectsDirectories = [
+    ...new Set([NodePath.join(repo.commonDir, "objects"), NodePath.join(repo.gitDir, "objects")]),
+  ];
+  for (const objectsDirectory of objectsDirectories) {
+    const alternatesPath = NodePath.join(objectsDirectory, "info", "alternates");
+    let stats: NodeFS.Stats;
+    try {
+      stats = NodeFS.lstatSync(alternatesPath);
+    } catch (error) {
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      if (code === "ENOENT" || code === "ENOTDIR") continue;
+      return `Rehearsal mode refused git alternates that cannot be inspected: ${alternatesPath}`;
+    }
+    if (!stats.isFile()) {
+      return `Rehearsal mode refused git alternates that is not a regular file: ${alternatesPath}`;
+    }
+    if (stats.size > MAX_REHEARSAL_GIT_ALTERNATES_BYTES) {
+      return `Rehearsal mode refused git alternates: file exceeded limit: ${alternatesPath}`;
+    }
+    const canonicalObjects = canonicalExistingPath(objectsDirectory);
+    if (
+      canonicalObjects === undefined ||
+      !isPathWithin(canonicalObjects, repo.home) ||
+      isChildWritablePath(canonicalObjects, repo.home)
+    ) {
+      return `Rehearsal mode refused git objects directory: ${objectsDirectory}`;
+    }
+    let content: string;
+    try {
+      content = NodeFS.readFileSync(alternatesPath, "utf8");
+    } catch {
+      return `Rehearsal mode refused git alternates that cannot be read: ${alternatesPath}`;
+    }
+    for (const rawLine of content.split("\n")) {
+      const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+      if (line.length === 0) continue;
+      if (line.includes("\0")) {
+        return "Rehearsal mode refused git alternates entry with a NUL byte.";
       }
-      const includeValidation = validateRehearsalGitConfigPath(
-        "include",
-        includeCandidate,
+      const alternateCanonical = line.startsWith("/")
+        ? canonicalPhysicalPath("/", line)
+        : canonicalPhysicalPath(canonicalObjects, line);
+      const validation = validateRehearsalGitConfigPath(
+        "alternates",
+        alternateCanonical,
+        line,
         repo.home,
       );
-      if (includeValidation.error !== undefined) return includeValidation.error;
+      if (validation.error !== undefined) return validation.error;
+      let alternateStats: NodeFS.Stats;
       try {
-        if (!NodeFS.statSync(includeValidation.canonical!).isFile()) {
-          return `Rehearsal mode refused git config include that cannot be resolved: ${includeCandidate}`;
-        }
+        alternateStats = NodeFS.statSync(validation.canonical!);
       } catch {
-        return `Rehearsal mode refused git config include that cannot be resolved: ${includeCandidate}`;
+        return `Rehearsal mode refused git alternates that cannot be resolved: ${line}`;
+      }
+      if (!alternateStats.isDirectory()) {
+        return `Rehearsal mode refused git alternates that is not a directory: ${line}`;
       }
     }
   }
@@ -1043,6 +648,8 @@ const rehearsalGitRepositoryInfo = (
   };
   const configError = auditRehearsalGitConfig(gitExecutable, info);
   if (configError !== undefined) return { error: configError };
+  const alternatesError = auditRehearsalGitAlternates(info);
+  if (alternatesError !== undefined) return { error: alternatesError };
   return { info };
 };
 
@@ -1071,44 +678,28 @@ const filterConfig = (filterDrivers: ReadonlyArray<string>) =>
     `filter.${driver}.required=false`,
   ]);
 
-const injectSafeSubcommandOptions = (args: ReadonlyArray<string>): ReadonlyArray<string> => {
-  const subcommand = args[0] ?? "";
-  const extra: string[] = [];
-  if (
-    subcommand === "diff" ||
-    subcommand === "log" ||
-    subcommand === "show" ||
-    subcommand === "diff-tree" ||
-    subcommand === "diff-index" ||
-    subcommand === "diff-files"
-  ) {
-    extra.push("--no-ext-diff", "--no-textconv", "--ignore-submodules=all");
-  }
-  if (subcommand === "blame") {
-    extra.push("--no-textconv");
-  }
-  if (subcommand === "status") {
-    extra.push("--ignore-submodules=all");
-  }
-  if (subcommand === "log" || subcommand === "show" || subcommand === "rev-list") {
-    extra.push("--no-show-signature");
-  }
-  if (extra.length === 0) return args;
-  const separatorIndex = args.indexOf("--");
-  if (separatorIndex === -1) return [...args, ...extra];
-  return [...args.slice(0, separatorIndex), ...extra, ...args.slice(separatorIndex)];
+const buildRehearsalGitInvocationForOperation = (
+  operation: RehearsalGitOperation,
+  input: {
+    readonly env: NodeJS.ProcessEnv;
+    readonly filterDrivers?: ReadonlyArray<string>;
+    readonly homeDir: string;
+  },
+): RehearsalGitInvocation => {
+  const configs = [...HARDENED_CONFIG, ...filterConfig(input.filterDrivers ?? [])];
+  const configArgs = configs.flatMap((config) => ["-c", config]);
+  return {
+    args: ["--no-optional-locks", ...configArgs, ...buildRehearsalGitOperationArgs(operation)],
+    env: cleanGitEnv(input.env, input.homeDir),
+  };
 };
 
 export const buildRehearsalGitInvocation = (
   input: RehearsalGitInvocationInput,
 ): RehearsalGitInvocation | undefined => {
-  if (validateGitArgs(input.args) !== undefined) return undefined;
-  const configs = [...HARDENED_CONFIG, ...filterConfig(input.filterDrivers ?? [])];
-  const configArgs = configs.flatMap((config) => ["-c", config]);
-  return {
-    args: ["--no-optional-locks", ...configArgs, ...injectSafeSubcommandOptions(input.args)],
-    env: cleanGitEnv(input.env, input.homeDir),
-  };
+  const operation = translateRehearsalGitArgs(input.args);
+  if (operation === undefined) return undefined;
+  return buildRehearsalGitInvocationForOperation(operation, input);
 };
 
 const MAX_FILTER_CONFIG_BYTES = 1024 * 1024;
@@ -1220,6 +811,7 @@ const listenForSupervisorResponses = () => {
 
 const runRehearsalGitReadViaSupervisor = (
   input: RehearsalGitReadInput,
+  operation: RehearsalGitOperation,
 ): Promise<RehearsalGitReadResult> => {
   listenForSupervisorResponses();
   return new Promise((resolve) => {
@@ -1240,7 +832,7 @@ const runRehearsalGitReadViaSupervisor = (
     Reflect.apply(send, process, [
       {
         type: "git",
-        args: [...input.args],
+        operation,
         cwd: input.cwd,
         requestId,
         ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
@@ -1257,10 +849,10 @@ const prepareRehearsalGitIndexOverride = (input: {
   readonly gitExecutable: string;
   readonly cwd: string;
   readonly homeDir: string;
-  readonly args: ReadonlyArray<string>;
+  readonly command: RehearsalGitSubcommand;
   readonly repo: RehearsalGitRepositoryInfo;
 }): { readonly env: NodeJS.ProcessEnv; readonly cleanup: () => void; readonly error?: string } => {
-  if (!INDEX_WRITING_SUBCOMMANDS.has(input.args[0] ?? "")) {
+  if (!INDEX_WRITING_SUBCOMMANDS.has(input.command)) {
     return { env: {}, cleanup: () => {} };
   }
   const lookup = runRehearsalGitDiscovery(
@@ -1346,14 +938,21 @@ const prepareRehearsalGitIndexOverride = (input: {
   };
 };
 
-export const runRehearsalGitRead = async (
-  input: RehearsalGitReadInput,
+export interface RehearsalGitOperationReadInput {
+  readonly cwd: string;
+  readonly operation: RehearsalGitOperation;
+  readonly homeDir: string;
+  readonly maxOutputBytes?: number;
+  readonly timeoutMs?: number;
+  readonly gitExecutable?: string;
+}
+
+const runRehearsalGitOperationCore = async (
+  input: RehearsalGitOperationReadInput,
 ): Promise<RehearsalGitReadResult> => {
-  if (validateGitArgs(input.args) !== undefined) {
+  const operation = validateRehearsalGitOperation(input.operation);
+  if (operation === undefined) {
     return { exitCode: 1, stdout: "", stderr: REHEARSAL_GIT_DENIED };
-  }
-  if (typeof process.send === "function" && process.env.R4CODE_REHEARSAL_SANDBOX_CHILD === "1") {
-    return await runRehearsalGitReadViaSupervisor(input);
   }
   const gitExecutable = input.gitExecutable ?? resolveRehearsalGitExecutable();
   if (gitExecutable === undefined) {
@@ -1370,20 +969,16 @@ export const runRehearsalGitRead = async (
   if (filter.error !== undefined) {
     return { exitCode: 1, stdout: "", stderr: filter.error, error: filter.error };
   }
-  const invocation = buildRehearsalGitInvocation({
-    args: input.args,
+  const invocation = buildRehearsalGitInvocationForOperation(operation, {
     env: process.env,
     filterDrivers: filter.drivers ?? [],
     homeDir: repo.home,
   });
-  if (invocation === undefined) {
-    return { exitCode: 1, stdout: "", stderr: REHEARSAL_GIT_DENIED };
-  }
   const indexOverride = prepareRehearsalGitIndexOverride({
     gitExecutable,
     cwd: repo.cwd,
     homeDir: repo.home,
-    args: input.args,
+    command: operation.command,
     repo,
   });
   if (indexOverride.error !== undefined) {
@@ -1425,6 +1020,30 @@ export const runRehearsalGitRead = async (
   } finally {
     indexOverride.cleanup();
   }
+};
+
+export const runRehearsalGitOperation = async (
+  input: RehearsalGitOperationReadInput,
+): Promise<RehearsalGitReadResult> => runRehearsalGitOperationCore(input);
+
+export const runRehearsalGitRead = async (
+  input: RehearsalGitReadInput,
+): Promise<RehearsalGitReadResult> => {
+  const operation = translateRehearsalGitArgs(input.args);
+  if (operation === undefined) {
+    return { exitCode: 1, stdout: "", stderr: REHEARSAL_GIT_DENIED };
+  }
+  if (typeof process.send === "function" && process.env.R4CODE_REHEARSAL_SANDBOX_CHILD === "1") {
+    return await runRehearsalGitReadViaSupervisor(input, operation);
+  }
+  return await runRehearsalGitOperationCore({
+    cwd: input.cwd,
+    operation,
+    homeDir: input.homeDir,
+    ...(input.maxOutputBytes === undefined ? {} : { maxOutputBytes: input.maxOutputBytes }),
+    ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+    ...(input.gitExecutable === undefined ? {} : { gitExecutable: input.gitExecutable }),
+  });
 };
 
 export const makeRehearsalFileSystem = (

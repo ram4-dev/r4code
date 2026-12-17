@@ -121,14 +121,31 @@ of rolling back the whole upgrade, so a restart after a crash is safe.
   ATTACH/DETACH and extension loading fail. The git helper only reads repositories whose cwd, git dir,
   common dir, and worktree resolve inside the copy's home and outside those child-writable state
   directories, so projects whose working directories are production paths fail closed instead of
-  running production repository config or touching their index. Before running git it checks that the
-  repository is not writable by the sandboxed child and fails closed if it cannot confirm that or
-  resolve the layout; it rejects git dir symlinks into child-writable state directories or outside
-  the home, audits `git config --list --show-origin --includes` for origins or includes resolving in
-  `userdata/` or `tmp/` (or that cannot be resolved), pins an absolute git executable without a PATH
-  lookup per command, pins `GIT_DIR` and `GIT_WORK_TREE` to the checked paths, refuses filter
-  enumeration or index lookup errors and output limits, and runs `diff`-family commands against a
-  temporary index copy inside the home so the repository index is never rewritten.
+  running production repository config or touching their index. Over IPC the sandboxed server sends
+  only typed read-only operations (subcommand, structured options, revisions, paths, and an optional
+  grep pattern); the supervisor validates them against per-subcommand specs and a fixed format
+  allowlist without signature placeholders, rebuilds argv itself, separates revisions with
+  `--end-of-options` and paths with `--`, and keeps `--output` and unknown options inexpressible.
+  Before running git it checks that the repository is not writable by the sandboxed child and fails
+  closed if it cannot confirm that or resolve the layout; it rejects git dir symlinks into
+  child-writable state directories or outside the home, resolves physically component by component
+  (without lexical `..` collapsing across symlinks) every config origin, `include.path`,
+  `includeIf.*.path`, `core.attributesFile`, `core.excludesFile`, `core.hooksPath`, and every entry of
+  `objects/info/alternates`, refusing anything outside the home, inside child-writable state
+  directories, dangling, or of the wrong type; pins an absolute git executable without a PATH lookup
+  per command, pins `GIT_DIR` and `GIT_WORK_TREE` to the checked paths, refuses filter enumeration or
+  index lookup errors and output limits, and runs `diff`-family commands against a temporary index
+  copy inside the home so the repository index is never rewritten. The preload guard opens writable
+  files with `O_NOFOLLOW` through tracked descriptors, runs path-based mutating `fs` calls
+  synchronously before their callback or promise settles, refuses symlink creation, directory and
+  symlink renames, hard links to symlinks or directories, and `cp` copies whose source tree contains a
+  symlink, and refuses `process.kill`. Keeping confinement in the Node permission model plus those
+  preload invariants instead of a kernel namespace was deliberate: making bubblewrap mandatory would
+  fail on CI runners that do not provide it, and `sandbox-exec` is deprecated and macOS-only. The cost
+  is that an OS-level sandbox is absent, so the invariants against creating symlinks or renaming
+  directories must hold for the asynchronous final open of `fs.promises.open` as well; that open still
+  validates the canonical target and adds `O_NOFOLLOW`, and the runbook symlink audit keeps copied
+  trees free of links that could satisfy it.
 
   The neutralisation script below remains as the documented fallback for hosts that cannot run
   `--rehearsal`, and for the disposable copy in [restore step 6](#restore-from-a-backup) that must start

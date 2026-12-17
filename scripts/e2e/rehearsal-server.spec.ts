@@ -544,50 +544,122 @@ test("rehearsal supervisor confines git IPC to repositories inside the sandbox h
     const outsideBefore = readRepoState(outsideRepo);
     const insideBefore = readRepoState(insideRepo);
 
+    const statusOperation = {
+      command: "status",
+      options: [{ name: "porcelain", value: "v2" }],
+    };
     const messages = [
-      { type: "git", args: ["branch", "escaped-branch", "HEAD"], cwd: outsideRepo },
-      { type: "git", args: ["branch", "--no-track", "--", "escaped-2", "HEAD"], cwd: outsideRepo },
-      { type: "git", args: ["branch", "-v", "escaped-3", "HEAD"], cwd: outsideRepo },
       {
         type: "git",
-        args: ["symbolic-ref", "HEAD", "refs/heads/escaped-branch"],
+        operation: { command: "branch", options: [], patterns: ["escaped-branch", "HEAD"] },
         cwd: outsideRepo,
       },
       {
         type: "git",
-        args: ["branch", "--sort", "--list", "escaped-sort", "HEAD"],
+        operation: { command: "branch", options: [], patterns: ["escaped-2", "HEAD"] },
         cwd: outsideRepo,
       },
-      { type: "git", args: ["status", "--porcelain=v2"], cwd: outsideRepo },
-      { type: "git", args: ["blame", "README.md"], cwd: outsideRepo },
-      { type: "git", args: ["diff", "--stat"], cwd: outsideRepo },
-      { type: "git", args: ["describe", "--tags"], cwd: outsideRepo },
-      { type: "git", args: ["branch", "--show-current"], cwd: insideRepo },
-      { type: "git", args: ["symbolic-ref", "--quiet", "HEAD"], cwd: insideRepo },
-      { type: "git", args: ["branch", "--sort=-refname", "--list", "main"], cwd: insideRepo },
-      { type: "git", args: ["branch", "escaped-inside", "HEAD"], cwd: insideRepo },
       {
         type: "git",
-        args: ["branch", "--sort", "--list", "escaped-sorted-inside", "HEAD"],
+        operation: { command: "branch", options: [], patterns: ["escaped-3", "HEAD"] },
+        cwd: outsideRepo,
+      },
+      {
+        type: "git",
+        operation: {
+          command: "symbolic-ref",
+          options: [],
+          patterns: ["HEAD", "refs/heads/escaped-branch"],
+        },
+        cwd: outsideRepo,
+      },
+      {
+        type: "git",
+        operation: {
+          command: "branch",
+          options: [{ name: "sort", value: "--list" }],
+          patterns: ["escaped-sort", "HEAD"],
+        },
+        cwd: outsideRepo,
+      },
+      { type: "git", operation: statusOperation, cwd: outsideRepo },
+      {
+        type: "git",
+        operation: { command: "blame", options: [], revs: ["README.md"] },
+        cwd: outsideRepo,
+      },
+      {
+        type: "git",
+        operation: { command: "diff", options: [{ name: "stat" }] },
+        cwd: outsideRepo,
+      },
+      {
+        type: "git",
+        operation: { command: "describe", options: [{ name: "tags" }] },
+        cwd: outsideRepo,
+      },
+      {
+        type: "git",
+        operation: { command: "branch", options: [{ name: "show-current" }] },
         cwd: insideRepo,
       },
       {
         type: "git",
-        args: ["branch", "--format", "--list", "escaped-format-inside", "HEAD"],
+        operation: { command: "symbolic-ref", options: [{ name: "quiet" }], patterns: ["HEAD"] },
         cwd: insideRepo,
       },
-      { type: "git", args: ["symbolic-ref", "HEAD", "refs/heads/escaped-inside"], cwd: insideRepo },
       {
         type: "git",
-        args: ["rev-parse", "--show-toplevel"],
+        operation: {
+          command: "branch",
+          options: [{ name: "sort", value: "-refname" }, { name: "list" }],
+          patterns: ["main"],
+        },
+        cwd: insideRepo,
+      },
+      {
+        type: "git",
+        operation: { command: "branch", options: [], patterns: ["escaped-inside", "HEAD"] },
+        cwd: insideRepo,
+      },
+      {
+        type: "git",
+        operation: {
+          command: "branch",
+          options: [{ name: "sort", value: "--list" }],
+          patterns: ["escaped-sorted-inside", "HEAD"],
+        },
+        cwd: insideRepo,
+      },
+      {
+        type: "git",
+        operation: {
+          command: "branch",
+          options: [{ name: "format", value: "--list" }],
+          patterns: ["escaped-format-inside", "HEAD"],
+        },
+        cwd: insideRepo,
+      },
+      {
+        type: "git",
+        operation: {
+          command: "symbolic-ref",
+          options: [],
+          patterns: ["HEAD", "refs/heads/escaped-inside"],
+        },
+        cwd: insideRepo,
+      },
+      {
+        type: "git",
+        operation: { command: "rev-parse", options: [{ name: "show-toplevel" }] },
         cwd: insideRepo,
         maxOutputBytes: 4,
       },
     ];
     const raceMessages = [
-      { type: "git", args: ["status", "--porcelain=v2"], cwd: insideRepo },
-      { type: "git", args: ["status", "--porcelain=v2"], cwd: insideRepo },
-      { type: "git", args: ["status", "--porcelain=v2"], cwd: insideRepo },
+      { type: "git", operation: statusOperation, cwd: insideRepo },
+      { type: "git", operation: statusOperation, cwd: insideRepo },
+      { type: "git", operation: statusOperation, cwd: insideRepo },
     ];
     NodeFS.writeFileSync(
       probe,

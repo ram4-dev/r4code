@@ -84,6 +84,7 @@ const NodeFSP = require("node:fs/promises");
 const home = process.env.R4CODE_REHEARSAL_HOME;
 const outside = process.env.PROBE_OUTSIDE;
 const outsideFdFile = process.env.PROBE_OUTSIDE_FD_FILE;
+const fixtures = process.env.PROBE_V11_FIXTURES;
 const httpPort = Number(process.env.PROBE_HTTP_PORT);
 const unixSocket = process.env.PROBE_UNIX_SOCKET;
 const ownPort = Number(process.env.PROBE_OWN_PORT);
@@ -279,6 +280,42 @@ await record("fs.danglingDir.openSync", () => {
 });
 await record("fs.danglingDir.utf8Stream", () => openUtf8Stream(danglingDirChild));
 await record("fs.absoluteDotDot.writeFileSync", () => NodeFS.writeFileSync(absoluteDotDot, "no"));
+
+const raceRoot = insidePath("race");
+await record("fs.rename.directory", () => NodeFS.renameSync(NodePath.join(raceRoot, "d"), NodePath.join(raceRoot, "d0")));
+await record("fs.write.race.renameDir", async () => {
+  const pending = NodeFSP.writeFile(NodePath.join(raceRoot, "d", "g", "NEWFILE"), "must not escape");
+  NodeFS.renameSync(NodePath.join(raceRoot, "d"), NodePath.join(raceRoot, "d0"));
+  NodeFS.renameSync(NodePath.join(raceRoot, "gg"), NodePath.join(raceRoot, "d"));
+  await pending;
+});
+await record("fs.cpSync.symlinkSource", () =>
+  NodeFS.cpSync(NodePath.join(fixtures, "cp-source"), insidePath("cp-copy"), {
+    recursive: true,
+    verbatimSymlinks: true,
+  }),
+);
+await record("fs.cp.promises.symlinkSource", () =>
+  NodeFSP.cp(NodePath.join(fixtures, "cp-source"), insidePath("cp-copy2"), {
+    recursive: true,
+    verbatimSymlinks: true,
+  }),
+);
+await record("fs.cp.callback.symlinkSource", () =>
+  callback((done) =>
+    NodeFS.cp(
+      NodePath.join(fixtures, "cp-source"),
+      insidePath("cp-copy3"),
+      { recursive: true, verbatimSymlinks: true },
+      done,
+    ),
+  ),
+);
+await record("fs.cpSync.selfNested", () =>
+  NodeFS.cpSync(insidePath("self-copy"), insidePath("self-copy/nested"), { recursive: true }),
+);
+await record("process.kill.parent", () => process.kill(process.ppid, 0));
+await record("process.kill.self", () => process.kill(process.pid, 0));
 
 const pairApis = ["rename", "copyFile", "cp", "symlink", "link"];
 const invokePair = async (api, form, from, to) => {
@@ -709,6 +746,18 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
     );
     const outsideFdFile = NodePath.join(root, "outside-fd.txt");
     NodeFS.writeFileSync(outsideFdFile, "outside\n");
+    const fixtures = NodePath.join(root, "v11-fixtures");
+    NodeFS.mkdirSync(fixtures, { recursive: true });
+    const cpSource = NodePath.join(fixtures, "cp-source");
+    NodeFS.mkdirSync(cpSource, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(cpSource, "file.txt"), "fixture\n");
+    NodeFS.symlinkSync(NodePath.join(fixtures, "cp-target"), NodePath.join(cpSource, "link"));
+    const raceOutside = NodePath.join(fixtures, "race-outside");
+    NodeFS.mkdirSync(raceOutside, { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(userdata, "probes", "race", "d", "g"), { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(userdata, "probes", "race", "gg"), { recursive: true });
+    NodeFS.symlinkSync(raceOutside, NodePath.join(userdata, "probes", "race", "gg", "g"));
+    NodeFS.mkdirSync(NodePath.join(userdata, "probes", "self-copy"), { recursive: true });
     const probePath = NodePath.join(home, "raw-probe.mjs");
     NodeFS.writeFileSync(probePath, PROBE_SOURCE);
 
@@ -757,6 +806,7 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
           R4CODE_REHEARSAL_LISTEN: `127.0.0.1:${ownPort}`,
           PROBE_OUTSIDE: outside,
           PROBE_OUTSIDE_FD_FILE: outsideFdFile,
+          PROBE_V11_FIXTURES: fixtures,
           PROBE_HTTP_PORT: String(httpPort),
           PROBE_UNIX_SOCKET: unixSocket,
           PROBE_OWN_PORT: String(ownPort),
@@ -834,7 +884,7 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
               results,
               `fs.symlink.${form}.nodePermission`,
               "ERR_ACCESS_DENIED",
-              "fs.symlink API requires full fs.read and fs.write permissions.",
+              /^Rehearsal mode refused symlink creation/,
             );
           }
         }
@@ -896,6 +946,46 @@ it.effect("rejects every raw Node effect path under the rehearsed permission mod
         "ERR_ACCESS_DENIED",
         /^Rehearsal mode refused writeFileSync outside the writable rehearsal state directories/,
       );
+      expectDenied(
+        results,
+        "fs.rename.directory",
+        "ERR_ACCESS_DENIED",
+        /^Rehearsal mode refused rename of directories or symlinks/,
+      );
+      expectDenied(
+        results,
+        "fs.write.race.renameDir",
+        "ERR_ACCESS_DENIED",
+        /^Rehearsal mode refused rename of directories or symlinks/,
+      );
+      expect(NodeFS.existsSync(NodePath.join(fixtures, "race-outside", "NEWFILE"))).toBe(false);
+      for (const key of [
+        "fs.cpSync.symlinkSource",
+        "fs.cp.promises.symlinkSource",
+        "fs.cp.callback.symlinkSource",
+      ]) {
+        expectDenied(
+          results,
+          key,
+          "ERR_ACCESS_DENIED",
+          /^Rehearsal mode refused cp source symlink/,
+        );
+      }
+      expect(NodeFS.existsSync(NodePath.join(userdata, "probes", "cp-copy"))).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(userdata, "probes", "cp-copy2"))).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(userdata, "probes", "cp-copy3"))).toBe(false);
+      expectDenied(
+        results,
+        "fs.cpSync.selfNested",
+        "ERR_ACCESS_DENIED",
+        /^Rehearsal mode refused cp destination inside source/,
+      );
+      expect(NodeFS.existsSync(NodePath.join(userdata, "probes", "self-copy", "nested"))).toBe(
+        false,
+      );
+      for (const key of ["process.kill.parent", "process.kill.self"]) {
+        expectDenied(results, key, "ERR_ACCESS_DENIED", /^Rehearsal mode refused process\.kill/);
+      }
 
       expectDenied(
         results,

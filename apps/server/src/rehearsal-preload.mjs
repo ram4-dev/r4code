@@ -19,6 +19,14 @@ const boundaryError = (what, target) => {
   return error;
 };
 
+const policyError = (what, target) => {
+  const error = new Error(
+    `Rehearsal mode refused ${what}${target === undefined ? "" : `: ${String(target)}`}`,
+  );
+  error.code = "ERR_ACCESS_DENIED";
+  return error;
+};
+
 const home = (() => {
   try {
     return preloadPath.resolve(preloadFs.realpathSync(homeRaw));
@@ -96,10 +104,59 @@ const assertWritable = (what, value) => {
   return target;
 };
 
-const originalOpenSync = preloadFs.openSync;
-const trackedFds = new Set();
+const original = {
+  openSync: preloadFs.openSync,
+  closeSync: preloadFs.closeSync,
+  open: preloadFs.open,
+  writeFileSync: preloadFs.writeFileSync,
+  appendFileSync: preloadFs.appendFileSync,
+  mkdirSync: preloadFs.mkdirSync,
+  mkdtempSync: preloadFs.mkdtempSync,
+  mkdtempDisposableSync: preloadFs.mkdtempDisposableSync,
+  rmSync: preloadFs.rmSync,
+  rmdirSync: preloadFs.rmdirSync,
+  unlinkSync: preloadFs.unlinkSync,
+  truncateSync: preloadFs.truncateSync,
+  chmodSync: preloadFs.chmodSync,
+  lchmodSync: preloadFs.lchmodSync,
+  chownSync: preloadFs.chownSync,
+  lchownSync: preloadFs.lchownSync,
+  utimesSync: preloadFs.utimesSync,
+  lutimesSync: preloadFs.lutimesSync,
+  renameSync: preloadFs.renameSync,
+  copyFileSync: preloadFs.copyFileSync,
+  cpSync: preloadFs.cpSync,
+  symlinkSync: preloadFs.symlinkSync,
+  linkSync: preloadFs.linkSync,
+  lstatSync: preloadFs.lstatSync,
+  statSync: preloadFs.statSync,
+  readdirSync: preloadFs.readdirSync,
+  realpathSync: preloadFs.realpathSync,
+  createWriteStream: preloadFs.createWriteStream,
+  writeSync: preloadFs.writeSync,
+  write: preloadFs.write,
+  writevSync: preloadFs.writevSync,
+  writev: preloadFs.writev,
+  fchmodSync: preloadFs.fchmodSync,
+  fchownSync: preloadFs.fchownSync,
+  ftruncateSync: preloadFs.ftruncateSync,
+  futimesSync: preloadFs.futimesSync,
+  fchmod: preloadFs.fchmod,
+  fchown: preloadFs.fchown,
+  ftruncate: preloadFs.ftruncate,
+  futimes: preloadFs.futimes,
+};
+
+const fsConstants = preloadFs.constants;
+const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
 const WRITE_FLAGS = /[wa+]/;
-const WRITE_OPEN_BITS = 1 | 2 | 64 | 512 | 1024;
+const WRITE_OPEN_BITS =
+  (fsConstants.O_WRONLY ?? 0) |
+  (fsConstants.O_RDWR ?? 0) |
+  (fsConstants.O_CREAT ?? 0) |
+  (fsConstants.O_TRUNC ?? 0) |
+  (fsConstants.O_APPEND ?? 0);
+
 const isWriteFlags = (flags) =>
   typeof flags === "string"
     ? WRITE_FLAGS.test(flags)
@@ -107,31 +164,193 @@ const isWriteFlags = (flags) =>
       ? (flags & WRITE_OPEN_BITS) !== 0
       : false;
 
-const patchFsModule = (module) => {
-  const pathFirstSync = (name) => (original) =>
-    function (target, ...rest) {
-      assertWritable(name, target);
-      return original.call(this, target, ...rest);
-    };
+const toNumericFlags = (flags) => {
+  if (typeof flags === "number") return flags | O_NOFOLLOW;
+  if (typeof flags !== "string") return undefined;
+  let result = 0;
+  let plus = false;
+  for (const character of flags) {
+    switch (character) {
+      case "r":
+        result |= fsConstants.O_RDONLY;
+        break;
+      case "w":
+        result |= fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_WRONLY;
+        break;
+      case "a":
+        result |= fsConstants.O_CREAT | fsConstants.O_APPEND | fsConstants.O_WRONLY;
+        break;
+      case "+":
+        plus = true;
+        break;
+      case "x":
+        result |= fsConstants.O_CREAT | fsConstants.O_EXCL;
+        break;
+      case "s":
+        result |= fsConstants.O_SYNC ?? 0;
+        break;
+      default:
+        return undefined;
+    }
+  }
+  if (plus) {
+    result &= ~(fsConstants.O_WRONLY ?? 0);
+    result |= fsConstants.O_RDWR;
+  }
+  return result | O_NOFOLLOW;
+};
 
-  const pathFirstCallback = (name) => (original) =>
-    function (target, ...rest) {
-      try {
-        assertWritable(name, target);
-      } catch (error) {
-        const callback = rest[rest.length - 1];
-        if (typeof callback === "function") {
-          process.nextTick(() => callback(error));
-          return undefined;
+const originalOpenSync = original.openSync;
+const trackedFds = new Set();
+
+const openWritableFd = (what, target, flags, mode) => {
+  const raw = assertWritable(what, target);
+  const numeric = toNumericFlags(flags);
+  if (numeric === undefined) throw boundaryError(what, raw);
+  const fd = originalOpenSync(raw, numeric, mode);
+  trackedFds.add(fd);
+  return fd;
+};
+
+const writeFileThroughFd = (what, target, data, options, defaultFlag) => {
+  const optionObject =
+    typeof options === "string"
+      ? { encoding: options }
+      : options !== null && typeof options === "object"
+        ? { ...options }
+        : {};
+  const flag = optionObject.flag ?? defaultFlag;
+  const mode = optionObject.mode;
+  delete optionObject.flag;
+  delete optionObject.mode;
+  const fd = openWritableFd(what, target, flag, mode);
+  try {
+    original.writeFileSync(fd, data, optionObject);
+  } finally {
+    original.closeSync(fd);
+    trackedFds.delete(fd);
+  }
+};
+
+const cpFilterIncludes = (options, source, destination) => {
+  if (typeof options !== "object" || options === null || typeof options.filter !== "function") {
+    return true;
+  }
+  const decision = options.filter(source, destination);
+  if (decision && typeof decision.then === "function") {
+    throw policyError("cp filter must be synchronous", source);
+  }
+  return Boolean(decision);
+};
+
+const assertNoSymlinkTree = (source, options, destination, visited = new Set()) => {
+  const stats = original.lstatSync(source);
+  if (stats.isSymbolicLink()) {
+    throw policyError("cp source symlink", source);
+  }
+  if (!stats.isDirectory()) return;
+  const real = original.realpathSync(source);
+  if (visited.has(real)) {
+    throw policyError("cp source directory cycle", source);
+  }
+  visited.add(real);
+  for (const entry of original.readdirSync(source)) {
+    const childSource = preloadPath.join(source, entry);
+    const childDestination = preloadPath.join(destination, entry);
+    if (!cpFilterIncludes(options, childSource, childDestination)) continue;
+    assertNoSymlinkTree(childSource, options, childDestination, visited);
+  }
+  visited.delete(real);
+};
+
+const cpRecursive = (what, source, destination, options) => {
+  const stats = original.lstatSync(source);
+  if (stats.isSymbolicLink()) throw policyError("cp source symlink", source);
+  assertWritable(what, destination);
+  if (stats.isDirectory()) {
+    if (options === null || typeof options !== "object" || options.recursive !== true) {
+      const error = new Error(`Cannot copy a directory without recursive option: ${source}`);
+      error.code = "ERR_FS_EISDIR";
+      throw error;
+    }
+    const sourceReal = original.realpathSync(source);
+    const destinationCanonical = canonicalPath(destination);
+    if (
+      destinationCanonical === sourceReal ||
+      destinationCanonical.startsWith(`${sourceReal}${preloadPath.sep}`)
+    ) {
+      throw policyError("cp destination inside source", destination);
+    }
+    try {
+      original.mkdirSync(destination);
+    } catch (error) {
+      const code = error && typeof error === "object" ? error.code : undefined;
+      if (code === "EEXIST") {
+        const existing = original.lstatSync(destination);
+        if (!existing.isDirectory() || existing.isSymbolicLink()) {
+          throw error;
         }
+      } else {
         throw error;
       }
-      return original.call(this, target, ...rest);
+    }
+    for (const entry of original.readdirSync(source)) {
+      const childSource = preloadPath.join(source, entry);
+      const childDestination = preloadPath.join(destination, entry);
+      if (!cpFilterIncludes(options, childSource, childDestination)) continue;
+      cpRecursive(what, childSource, childDestination, options);
+    }
+    if (options.preserveTimestamps) {
+      assertWritable(what, destination);
+      original.utimesSync(destination, stats.atime, stats.mtime);
+    }
+    return;
+  }
+  if (!cpFilterIncludes(options, source, destination)) return;
+  assertWritable(what, destination);
+  original.copyFileSync(source, destination);
+  if (options && typeof options === "object" && options.preserveTimestamps) {
+    original.utimesSync(destination, stats.atime, stats.mtime);
+  }
+};
+
+const safeCpSync = (what, source, destination, options) => {
+  const sourcePath = toPath(source);
+  if (sourcePath === undefined) throw boundaryError(what, source);
+  assertWritable(what, destination);
+  const destinationPath = toPath(destination);
+  if (destinationPath === undefined) throw boundaryError(what, destination);
+  assertNoSymlinkTree(sourcePath, options, destinationPath);
+  cpRecursive(what, sourcePath, destinationPath, options);
+};
+
+const callbackFrom = (rest) => {
+  const last = rest[rest.length - 1];
+  return typeof last === "function"
+    ? { callback: last, args: rest.slice(0, -1) }
+    : { callback: undefined, args: rest };
+};
+
+const runSyncForCallback = (rest, run) => {
+  const { callback, args } = callbackFrom(rest);
+  if (callback === undefined) return run(...args);
+  try {
+    const result = run(...args);
+    process.nextTick(() => callback(null, result));
+  } catch (error) {
+    process.nextTick(() => callback(error));
+  }
+  return undefined;
+};
+
+const patchFsModule = (module) => {
+  const syncPathFirst = (name) => (originalFn) =>
+    function (target, ...rest) {
+      assertWritable(name, target);
+      return originalFn.call(this, target, ...rest);
     };
 
   for (const name of [
-    "writeFileSync",
-    "appendFileSync",
     "mkdirSync",
     "mkdtempSync",
     "rmSync",
@@ -146,92 +365,207 @@ const patchFsModule = (module) => {
     "lutimesSync",
     "mkdtempDisposableSync",
   ]) {
-    if (typeof module[name] === "function") module[name] = pathFirstSync(name)(module[name]);
+    if (typeof module[name] === "function") module[name] = syncPathFirst(name)(module[name]);
   }
-  for (const name of [
-    "writeFile",
-    "appendFile",
-    "mkdir",
-    "mkdtemp",
-    "rm",
-    "rmdir",
-    "unlink",
-    "truncate",
-    "chmod",
-    "lchmod",
-    "chown",
-    "lchown",
-    "utimes",
-    "lutimes",
-    "mkdtempDisposable",
-  ]) {
-    if (typeof module[name] === "function") module[name] = pathFirstCallback(name)(module[name]);
+
+  module.writeFileSync = function (target, data, options) {
+    writeFileThroughFd("writeFileSync", target, data, options, "w");
+  };
+  module.appendFileSync = function (target, data, options) {
+    writeFileThroughFd("appendFileSync", target, data, options, "a");
+  };
+
+  const asyncSyncMap = {
+    mkdir: "mkdirSync",
+    mkdtemp: "mkdtempSync",
+    rm: "rmSync",
+    rmdir: "rmdirSync",
+    unlink: "unlinkSync",
+    truncate: "truncateSync",
+    chmod: "chmodSync",
+    lchmod: "lchmodSync",
+    chown: "chownSync",
+    lchown: "lchownSync",
+    utimes: "utimesSync",
+    lutimes: "lutimesSync",
+  };
+  for (const [asyncName, syncName] of Object.entries(asyncSyncMap)) {
+    if (typeof module[asyncName] !== "function" || typeof module[syncName] !== "function") continue;
+    module[asyncName] = function (target, ...rest) {
+      return runSyncForCallback(rest, (...args) => {
+        assertWritable(asyncName, target);
+        return original[syncName].call(module, target, ...args);
+      });
+    };
   }
+  module.writeFile = function (target, data, ...rest) {
+    return runSyncForCallback(rest, (...args) => {
+      writeFileThroughFd("writeFile", target, data, args[0], "w");
+    });
+  };
+  module.appendFile = function (target, data, ...rest) {
+    return runSyncForCallback(rest, (...args) => {
+      writeFileThroughFd("appendFile", target, data, args[0], "a");
+    });
+  };
+  if (typeof module.mkdtempDisposable === "function") {
+    const originalMkdtempDisposable = module.mkdtempDisposable;
+    module.mkdtempDisposable = function (prefix, ...rest) {
+      return runSyncForCallback(rest, (...args) => {
+        assertWritable("mkdtempDisposable", prefix);
+        return originalMkdtempDisposable.call(this, prefix, ...args);
+      });
+    };
+  }
+
   if (typeof module.createWriteStream === "function") {
-    const originalCreateWriteStream = module.createWriteStream;
     module.createWriteStream = function (target, options) {
       assertWritable("createWriteStream", target);
-      return originalCreateWriteStream.call(this, target, options);
+      const optionObject = options !== null && typeof options === "object" ? { ...options } : {};
+      const flag = optionObject.flag ?? "w";
+      const mode = optionObject.mode;
+      delete optionObject.flag;
+      delete optionObject.mode;
+      const fd = openWritableFd("createWriteStream", target, flag, mode);
+      const stream = original.createWriteStream.call(this, target, {
+        ...optionObject,
+        fd,
+        autoClose: optionObject.autoClose ?? true,
+      });
+      stream.once("close", () => {
+        trackedFds.delete(fd);
+      });
+      return stream;
     };
+  }
+
+  if (typeof module.Utf8Stream === "function") {
+    Object.defineProperty(module, "Utf8Stream", {
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value: function RehearsalDeniedUtf8Stream(options) {
+        throw boundaryError("Utf8Stream", options && options.dest);
+      },
+    });
   }
 
   if (typeof module.openSync === "function") {
     module.openSync = function (target, flags, ...rest) {
       const writes = isWriteFlags(flags);
+      if (writes) {
+        return openWritableFd("openSync", target, flags, rest[0]);
+      }
       const targetPath = toPath(target);
-      if (writes || targetPath === undefined) assertWritable("openSync", target);
       const fd = originalOpenSync.call(this, target, flags, ...rest);
-      if (writes || (targetPath !== undefined && isInsideWriteRoot(targetPath))) trackedFds.add(fd);
+      if (targetPath !== undefined && isInsideWriteRoot(targetPath)) trackedFds.add(fd);
       return fd;
     };
   }
 
   if (typeof module.open === "function") {
-    const originalOpen = module.open;
     module.open = function (target, flags, ...rest) {
-      const callback =
-        typeof rest[rest.length - 1] === "function" ? rest[rest.length - 1] : undefined;
+      const { callback, args } = callbackFrom(rest);
       const writes = isWriteFlags(flags);
-      const targetPath = toPath(target);
-      if (writes || targetPath === undefined) assertWritable("open", target);
-      const track = () => writes || (targetPath !== undefined && isInsideWriteRoot(targetPath));
-      if (callback !== undefined) {
-        return originalOpen.call(this, target, flags, ...rest.slice(0, -1), function (error, fd) {
-          if (!error && fd !== undefined && track()) trackedFds.add(fd);
+      if (!writes) {
+        const targetPath = toPath(target);
+        if (callback === undefined) return original.open.call(this, target, flags, ...args);
+        const track = targetPath !== undefined && isInsideWriteRoot(targetPath);
+        return original.open.call(this, target, flags, ...args, function (error, fd) {
+          if (!error && fd !== undefined && track) trackedFds.add(fd);
           return callback.call(this, error, fd);
         });
       }
-      return originalOpen.call(this, target, flags, ...rest);
-    };
-  }
-
-  for (const name of ["renameSync", "copyFileSync", "cpSync", "symlinkSync", "linkSync"]) {
-    const original = module[name];
-    if (typeof original !== "function") continue;
-    module[name] = function (from, to, ...rest) {
-      if (name === "renameSync" || name === "linkSync") assertWritable(name, from);
-      assertWritable(name, to);
-      return original.call(this, from, to, ...rest);
-    };
-  }
-  for (const name of ["rename", "copyFile", "cp", "symlink", "link"]) {
-    const original = module[name];
-    if (typeof original !== "function") continue;
-    module[name] = function (from, to, ...rest) {
+      let fd;
       try {
-        if (name === "rename" || name === "link") assertWritable(name, from);
-        assertWritable(name, to);
+        fd = openWritableFd("open", target, flags, args[0]);
       } catch (error) {
-        const callback = rest[rest.length - 1];
-        if (typeof callback === "function") {
+        if (callback !== undefined) {
           process.nextTick(() => callback(error));
           return undefined;
         }
         throw error;
       }
-      return original.call(this, from, to, ...rest);
+      if (callback !== undefined) {
+        process.nextTick(() => callback(null, fd));
+        return undefined;
+      }
+      return fd;
     };
   }
+
+  const renameWithName = (what, from, to) => {
+    assertWritable(what, from);
+    assertWritable(what, to);
+    let stats;
+    try {
+      stats = original.lstatSync(from);
+    } catch {
+      stats = undefined;
+    }
+    if (stats && (stats.isDirectory() || stats.isSymbolicLink())) {
+      throw policyError("rename of directories or symlinks", from);
+    }
+    return original.renameSync(from, to);
+  };
+  module.renameSync = function (from, to) {
+    return renameWithName("renameSync", from, to);
+  };
+  module.rename = function (from, to, ...rest) {
+    return runSyncForCallback(rest, () => renameWithName("rename", from, to));
+  };
+
+  const copyFileWithName = (what, from, to) => {
+    assertWritable(what, to);
+    return original.copyFileSync(from, to);
+  };
+  module.copyFileSync = function (from, to) {
+    return copyFileWithName("copyFileSync", from, to);
+  };
+  module.copyFile = function (from, to, ...rest) {
+    return runSyncForCallback(rest, () => copyFileWithName("copyFile", from, to));
+  };
+
+  module.cpSync = function (from, to, options) {
+    return safeCpSync("cpSync", from, to, options);
+  };
+  module.cp = function (from, to, ...rest) {
+    return runSyncForCallback(rest, (...args) => {
+      safeCpSync("cp", from, to, args[0]);
+    });
+  };
+
+  module.symlinkSync = function (_from, to) {
+    assertWritable("symlinkSync", to);
+    throw policyError("symlink creation", to);
+  };
+  module.symlink = function (_from, to, ...rest) {
+    return runSyncForCallback(rest, () => {
+      assertWritable("symlink", to);
+      throw policyError("symlink creation", to);
+    });
+  };
+
+  const linkWithName = (what, from, to) => {
+    assertWritable(what, from);
+    assertWritable(what, to);
+    let stats;
+    try {
+      stats = original.lstatSync(from);
+    } catch {
+      stats = undefined;
+    }
+    if (stats && (stats.isSymbolicLink() || stats.isDirectory())) {
+      throw policyError("hard link of directories or symlinks", from);
+    }
+    return original.linkSync(from, to);
+  };
+  module.linkSync = function (from, to) {
+    return linkWithName("linkSync", from, to);
+  };
+  module.link = function (from, to, ...rest) {
+    return runSyncForCallback(rest, () => linkWithName("link", from, to));
+  };
 
   // Node's permission model disables fsync even for allowed paths; rehearsal writes are disposable.
   for (const name of ["fsyncSync", "fdatasyncSync"]) {
@@ -245,35 +579,31 @@ const patchFsModule = (module) => {
     }
   }
 
-  const originalWriteSync = module.writeSync;
-  if (typeof originalWriteSync === "function") {
+  if (typeof module.writeSync === "function") {
     module.writeSync = function (fd, ...rest) {
       if (typeof fd === "number" && fd > 2 && !trackedFds.has(fd))
         throw boundaryError("writeSync", fd);
-      return originalWriteSync.call(this, fd, ...rest);
+      return original.writeSync.call(this, fd, ...rest);
     };
   }
-  const originalWrite = module.write;
-  if (typeof originalWrite === "function") {
+  if (typeof module.write === "function") {
     module.write = function (fd, ...rest) {
       if (typeof fd === "number" && fd > 2 && !trackedFds.has(fd)) throw boundaryError("write", fd);
-      return originalWrite.call(this, fd, ...rest);
+      return original.write.call(this, fd, ...rest);
     };
   }
-  const originalWritevSync = module.writevSync;
-  if (typeof originalWritevSync === "function") {
+  if (typeof module.writevSync === "function") {
     module.writevSync = function (fd, ...rest) {
       if (typeof fd === "number" && fd > 2 && !trackedFds.has(fd))
         throw boundaryError("writevSync", fd);
-      return originalWritevSync.call(this, fd, ...rest);
+      return original.writevSync.call(this, fd, ...rest);
     };
   }
-  const originalWritev = module.writev;
-  if (typeof originalWritev === "function") {
+  if (typeof module.writev === "function") {
     module.writev = function (fd, ...rest) {
       if (typeof fd === "number" && fd > 2 && !trackedFds.has(fd))
         throw boundaryError("writev", fd);
-      return originalWritev.call(this, fd, ...rest);
+      return original.writev.call(this, fd, ...rest);
     };
   }
 
@@ -287,13 +617,13 @@ const patchFsModule = (module) => {
     "ftruncate",
     "futimes",
   ]) {
-    const original = module[name];
-    if (typeof original !== "function") continue;
+    const originalFn = module[name];
+    if (typeof originalFn !== "function") continue;
     module[name] = function (fd, ...rest) {
       if (typeof fd === "number" && fd > 2 && !trackedFds.has(fd)) {
         throw boundaryError(name, fd);
       }
-      return original.call(this, fd, ...rest);
+      return originalFn.call(this, fd, ...rest);
     };
   }
 
@@ -318,15 +648,7 @@ const patchFsModule = (module) => {
 };
 
 const patchFsPromises = (promises) => {
-  const wrapPathFirst = (name) => (original) =>
-    async function (target, ...rest) {
-      assertWritable(name, target);
-      return original.call(this, target, ...rest);
-    };
-
   for (const name of [
-    "writeFile",
-    "appendFile",
     "mkdir",
     "mkdtemp",
     "rm",
@@ -339,29 +661,85 @@ const patchFsPromises = (promises) => {
     "lchown",
     "utimes",
     "lutimes",
-    "mkdtempDisposable",
   ]) {
-    if (typeof promises[name] === "function") promises[name] = wrapPathFirst(name)(promises[name]);
-  }
-  for (const name of ["rename", "copyFile", "cp", "symlink", "link"]) {
-    const original = promises[name];
-    if (typeof original !== "function") continue;
-    promises[name] = async function (from, to, ...rest) {
-      if (name === "rename" || name === "link") assertWritable(name, from);
-      assertWritable(name, to);
-      return original.call(this, from, to, ...rest);
+    if (typeof promises[name] !== "function") continue;
+    promises[name] = async function (target, ...rest) {
+      assertWritable(name, target);
+      const syncName = `${name}Sync`;
+      const syncFn = original[syncName];
+      if (typeof syncFn !== "function") {
+        throw new Error(`Rehearsal mode missing ${syncName}`);
+      }
+      return syncFn.call(preloadFs, target, ...rest);
     };
   }
+  promises.writeFile = async function (target, data, options) {
+    writeFileThroughFd("writeFile", target, data, options, "w");
+  };
+  promises.appendFile = async function (target, data, options) {
+    writeFileThroughFd("appendFile", target, data, options, "a");
+  };
+  if (typeof promises.mkdtempDisposable === "function") {
+    promises.mkdtempDisposable = async function (prefix, options) {
+      assertWritable("mkdtempDisposable", prefix);
+      if (typeof original.mkdtempDisposableSync !== "function") {
+        throw new Error("Rehearsal mode missing mkdtempDisposableSync");
+      }
+      return original.mkdtempDisposableSync.call(preloadFs, prefix, options);
+    };
+  }
+  promises.rename = async function (from, to) {
+    assertWritable("rename", from);
+    assertWritable("rename", to);
+    let stats;
+    try {
+      stats = original.lstatSync(from);
+    } catch {
+      stats = undefined;
+    }
+    if (stats && (stats.isDirectory() || stats.isSymbolicLink())) {
+      throw policyError("rename of directories or symlinks", from);
+    }
+    original.renameSync(from, to);
+  };
+  promises.copyFile = async function (from, to) {
+    assertWritable("copyFile", to);
+    original.copyFileSync(from, to);
+  };
+  promises.cp = async function (from, to, options) {
+    safeCpSync("cp", from, to, options);
+  };
+  promises.symlink = async function (_from, to) {
+    assertWritable("symlink", to);
+    throw policyError("symlink creation", to);
+  };
+  promises.link = async function (from, to) {
+    assertWritable("link", from);
+    assertWritable("link", to);
+    let stats;
+    try {
+      stats = original.lstatSync(from);
+    } catch {
+      stats = undefined;
+    }
+    if (stats && (stats.isSymbolicLink() || stats.isDirectory())) {
+      throw policyError("hard link of directories or symlinks", from);
+    }
+    original.linkSync(from, to);
+  };
   if (typeof promises.open === "function") {
     const originalOpen = promises.open;
     promises.open = async function (target, flags, ...rest) {
       const writes = isWriteFlags(flags);
-      if (writes || toPath(target) === undefined) assertWritable("open", target);
+      if (writes) {
+        assertWritable("open", target);
+        const numeric = toNumericFlags(flags);
+        if (numeric === undefined) throw boundaryError("open", target);
+        return originalOpen.call(this, target, numeric, ...rest);
+      }
+      if (toPath(target) === undefined) assertWritable("open", target);
       return originalOpen.call(this, target, flags, ...rest);
     };
-  }
-  if (typeof promises.readFile === "function") {
-    // Reads stay allowed anywhere, including copied repository data.
   }
 };
 
@@ -369,6 +747,10 @@ patchFsModule(preloadFs);
 
 const preloadFsPromises = require("node:fs/promises");
 if (preloadFsPromises !== preloadFs.promises) patchFsPromises(preloadFsPromises);
+
+process.kill = function RehearsalDeniedProcessKill(pid) {
+  throw policyError("process.kill", pid);
+};
 
 const sqlite = require("node:sqlite");
 const sqliteConstants = sqlite.constants ?? {};

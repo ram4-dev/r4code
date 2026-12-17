@@ -11,6 +11,7 @@ import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
@@ -46,7 +47,9 @@ const migrate = Effect.gen(function* () {
   yield* WorkflowActionProvenanceMigration;
 });
 
-const withStore = <A, E>(use: Effect.Effect<A, E, WorkflowStore.WorkflowStore>) =>
+const withStore = <A, E>(
+  use: Effect.Effect<A, E, WorkflowStore.WorkflowStore | SqlClient.SqlClient>,
+) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -182,10 +185,21 @@ it.effect("replaying a reopen with the same token keeps the winning claim and it
       const askedAt = (yield* store.waitAt({ runId: "r1", wait: "count" }))!.opened_at;
       const woke = { expired: false, value: { value: "42" } };
       const receipt = { askedAt, session: phone.sessionId, contentSha: "sha-42" };
+      const sender = {
+        requestedByMemberId: "member:bea",
+        answeredAt: "2026-01-01T00:00:00.000Z",
+      };
+      const senderJson = Effect.flatMap(
+        SqlClient.SqlClient,
+        (sql) =>
+          sql<{ readonly sender_json: string | null }>`
+          SELECT sender_json FROM workflow_waits WHERE run_id = 'r1' AND name = 'count'`,
+      ).pipe(Effect.map((rows) => rows[0]?.sender_json ?? null));
       assert.equal(
-        yield* store.waitSignalled("r1", "count", woke, "answer:t1", undefined, receipt),
+        yield* store.waitSignalled("r1", "count", woke, "answer:t1", undefined, receipt, sender),
         "claimed",
       );
+      assert.include((yield* senderJson) ?? "", "member:bea");
 
       // The reopen activity runs again after a crash with the same wake token.
       yield* store.waitReopened("r1", "count", "t1");
@@ -197,6 +211,7 @@ it.effect("replaying a reopen with the same token keeps the winning claim and it
         session: phone.sessionId,
         contentSha: "sha-42",
       });
+      assert.include((yield* senderJson) ?? "", "member:bea");
 
       // A later reopen under its own fresh token does clear the rejected claim and receipt.
       yield* store.waitReopened("r1", "count", "t2");
@@ -204,6 +219,7 @@ it.effect("replaying a reopen with the same token keeps the winning claim and it
       assert.isUndefined(yield* store.answerReceipt("r1", "count", askedAt));
       const wait = yield* store.waitAt({ runId: "r1", wait: "count" });
       assert.deepStrictEqual([wait?.token, wait?.woke_json], ["t2", null]);
+      assert.isNull(yield* senderJson);
     }),
   ),
 );

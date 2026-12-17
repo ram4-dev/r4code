@@ -105,14 +105,14 @@
           "content_hash": "70a19f2059a7001ca248d2ad60263ed8217b50c66b09fc817b0619738dd90ddb"
         },
         "apps/server/src/workflows/WorkflowActionProvenance.test.ts": {
-          "content_hash": "82056d4c8c6e69fef2ea4abef3a780577566aa9cc45cb42c987a7bb87112e716"
+          "content_hash": "b4e32ed529612c763680399870e3e8fb3482d2e448fdd56a8c64c8a6f2fc4d1b"
         }
       }
     },
     "invariant.workflow_answer_has_single_winner": {
       "verifier_files": {
         "apps/server/src/workflows/WorkflowAnswerSingleWinner.test.ts": {
-          "content_hash": "c311550cd0a8968f4f17d8cfc7ff3672b952cdee22740039195136baa04e0eb3"
+          "content_hash": "a27b8ba68be4c78b9d0389755e84842938f87a3412f7c01d9ba491fa735d99e1"
         }
       }
     },
@@ -233,7 +233,7 @@
       "signatures": {
         "apps::server::src::workflows::WorkflowStore::WorkflowStore": {
           "file": "apps/server/src/workflows/WorkflowStore.ts",
-          "signature_hash": "68ede96225c270ed9fa076d2f80b2372c575d8c0effeadc52e59d1b7a2500a3d"
+          "signature_hash": "503397c58255086fed25dce9b0512df789140a625067ede849dab58ae7eee2be"
         }
       }
     },
@@ -265,7 +265,7 @@
       "signatures": {
         "apps::server::src::workflows::WorkflowStore::WorkflowStore": {
           "file": "apps/server/src/workflows/WorkflowStore.ts",
-          "signature_hash": "68ede96225c270ed9fa076d2f80b2372c575d8c0effeadc52e59d1b7a2500a3d"
+          "signature_hash": "503397c58255086fed25dce9b0512df789140a625067ede849dab58ae7eee2be"
         },
         "apps::server::src::workflows::Workflows::Workflows": {
           "file": "apps/server/src/workflows/Workflows.ts",

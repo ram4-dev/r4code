@@ -512,7 +512,14 @@ export class WorkflowStore extends Context.Service<
     >;
     /** Who sent the kept signal and when it came. Undefined when none is kept, or it kept neither. */
     readonly mailSender: (signalId: string) => Effect.Effect<SignalSender | undefined>;
-    readonly mailDelete: (signalId: string) => Effect.Effect<void>;
+    /**
+     * Deletes a kept signal. With `sender`, removes the row only while its kept sender is that
+     * member, in one statement, so another sender's row under the same id stays.
+     */
+    readonly mailDelete: (
+      signalId: string,
+      sender?: Pick<SignalSender, "requestedByMemberId">,
+    ) => Effect.Effect<boolean>;
     readonly mailExpire: Effect.Effect<void>;
     readonly run: (runId: string) => Effect.Effect<RunRow | undefined>;
     /** The run a workflow was started as under `key`, of whichever version. */
@@ -1794,8 +1801,21 @@ export const make = Effect.gen(function* () {
       const kept = rows[0]?.sender_json;
       return kept === undefined || kept === null ? undefined : senderOf(kept);
     }),
-    mailDelete: Effect.fn("WorkflowStore.mailDelete")(function* (signalId) {
-      yield* sql`DELETE FROM workflow_mail WHERE signal_id = ${signalId}`.pipe(Effect.orDie);
+    mailDelete: Effect.fn("WorkflowStore.mailDelete")(function* (signalId, sender) {
+      const deleted = yield* (
+        sender === undefined
+          ? sql<{ readonly signal_id: string }>`
+              DELETE FROM workflow_mail WHERE signal_id = ${signalId} RETURNING signal_id
+            `
+          : sql<{ readonly signal_id: string }>`
+              DELETE FROM workflow_mail
+              WHERE signal_id = ${signalId}
+                AND sender_json IS NOT NULL
+                AND json_extract(sender_json, '$.requestedByMemberId') IS ${sender.requestedByMemberId ?? null}
+              RETURNING signal_id
+            `
+      ).pipe(Effect.orDie);
+      return deleted.length > 0;
     }),
     mailExpire: Effect.gen(function* () {
       const at = yield* DateTime.now;

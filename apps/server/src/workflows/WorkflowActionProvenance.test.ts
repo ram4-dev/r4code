@@ -337,8 +337,14 @@ it.effect(
               })
             : inner.waitAt(address),
         mailPut: (mail) => inner.mailPut(mail).pipe(Effect.andThen(grants.remove("member:bea"))),
-        mailDelete: (signalId) =>
-          inner.mailDelete(signalId).pipe(Effect.andThen(Deferred.succeed(deleted, signalId))),
+        mailDelete: (signalId, sender) =>
+          inner
+            .mailDelete(signalId, sender)
+            .pipe(
+              Effect.tap((discarded) =>
+                discarded ? Deferred.succeed(deleted, signalId) : Effect.void,
+              ),
+            ),
       }));
       const logs: Array<string> = [];
       const logger = Logger.make(({ logLevel, message }) => {
@@ -420,8 +426,14 @@ it.effect("a buffered signal revalidated when the wait opens is discarded withou
     const release = yield* Deferred.make<void>();
     const deleted = yield* Deferred.make<string>();
     const store = makeStore((inner) => ({
-      mailDelete: (signalId) =>
-        inner.mailDelete(signalId).pipe(Effect.andThen(Deferred.succeed(deleted, signalId))),
+      mailDelete: (signalId, sender) =>
+        inner
+          .mailDelete(signalId, sender)
+          .pipe(
+            Effect.tap((discarded) =>
+              discarded ? Deferred.succeed(deleted, signalId) : Effect.void,
+            ),
+          ),
     }));
     const logs: Array<string> = [];
     const logger = Logger.make(({ logLevel, message }) => {
@@ -507,8 +519,14 @@ it.effect("channel signals and buffered delivery check the destination run's pro
     const release = yield* Deferred.make<void>();
     const deleted = yield* Deferred.make<string>();
     const store = makeStore((inner) => ({
-      mailDelete: (signalId) =>
-        inner.mailDelete(signalId).pipe(Effect.andThen(Deferred.succeed(deleted, signalId))),
+      mailDelete: (signalId, sender) =>
+        inner
+          .mailDelete(signalId, sender)
+          .pipe(
+            Effect.tap((discarded) =>
+              discarded ? Deferred.succeed(deleted, signalId) : Effect.void,
+            ),
+          ),
     }));
     const logs: Array<string> = [];
     const logger = Logger.make(({ logLevel, message }) => {
@@ -817,6 +835,183 @@ it.effect(
           assert.equal(done.result, "owner-early");
         }),
         { store },
+      );
+    }),
+);
+
+it.effect("a refused member signal deletes only its own buffered mail, atomically", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({ "member:bea": [["p2", "editor"]] });
+    const address = { workflow: "channelGate", channel: "shared" };
+    const ownerSenderJson = JSON.stringify({ answeredAt: "2026-01-01T00:00:00.000Z" });
+    let innerStore: WorkflowStore.WorkflowStore["Service"] | undefined;
+    let armed = false;
+    const store = makeStore((inner, sql) => {
+      innerStore = inner;
+      const swap = Effect.suspend(() => {
+        if (!armed) return Effect.void;
+        armed = false;
+        return sql`
+          UPDATE workflow_mail SET value_json = '123', sender_json = ${ownerSenderJson}
+          WHERE signal_id = 'atomic'
+        `;
+      }).pipe(Effect.orDie);
+      return {
+        mailDelete: (signalId, sender) =>
+          (signalId === "atomic" ? swap : Effect.void).pipe(
+            Effect.andThen(inner.mailDelete(signalId, sender)),
+          ),
+      };
+    });
+    yield* runWorkflows(
+      [channelGate],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const run = yield* workflows.start(
+          "channelGate",
+          {},
+          { idempotencyKey: "atomic-discard", subject: subjectOn("p1") },
+        );
+        yield* workflows.waitFor(
+          run.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        yield* innerStore!.mailPut({
+          signalId: "atomic",
+          address,
+          valueJson: JSON.stringify("bea-value"),
+          expiresAt: "9999-12-31T23:59:59.999Z",
+          sender: { requestedByMemberId: "member:bea", answeredAt: "2026-01-01T00:00:00.000Z" },
+        });
+        armed = true;
+        const refused = yield* workflows
+          .signal(address, "bea-value", {
+            id: "atomic",
+            caller: { kind: "member", memberId: "member:bea" },
+          })
+          .pipe(Effect.flip);
+        assert.equal(refused._tag, "WorkflowInputError");
+        assert.equal((yield* workflows.get(run.runId)).run.status, "waiting");
+        const mail = yield* mailRows;
+        assert.equal(mail.length, 1);
+        assert.equal(mail[0]!.value_json, "123");
+        assert.notInclude(mail[0]!.sender_json ?? "", "member:bea");
+      }),
+      { store },
+    );
+  }),
+);
+
+it.effect("a refused member signal deletes its own buffered signal", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({ "member:bea": [["p2", "editor"]] });
+    const address = { workflow: "channelGate", channel: "shared" };
+    let innerStore: WorkflowStore.WorkflowStore["Service"] | undefined;
+    const store = makeStore((inner) => {
+      innerStore = inner;
+      return {};
+    });
+    yield* runWorkflows(
+      [channelGate],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const run = yield* workflows.start(
+          "channelGate",
+          {},
+          { idempotencyKey: "own-discard", subject: subjectOn("p1") },
+        );
+        yield* workflows.waitFor(
+          run.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        yield* innerStore!.mailPut({
+          signalId: "own",
+          address,
+          valueJson: JSON.stringify("bea-value"),
+          expiresAt: "9999-12-31T23:59:59.999Z",
+          sender: { requestedByMemberId: "member:bea", answeredAt: "2026-01-01T00:00:00.000Z" },
+        });
+        const refused = yield* workflows
+          .signal(address, "bea-value", {
+            id: "own",
+            caller: { kind: "member", memberId: "member:bea" },
+          })
+          .pipe(Effect.flip);
+        assert.equal(refused._tag, "WorkflowInputError");
+        assert.equal((yield* workflows.get(run.runId)).run.status, "waiting");
+        assert.deepEqual(yield* mailRows, []);
+      }),
+      { store },
+    );
+  }),
+);
+
+it.effect(
+  "a channel signal from another project's member fails closed instead of skipping to its own project's run",
+  () =>
+    Effect.gen(function* () {
+      const grants = makeGrants({ "member:bea": [["p2", "editor"]] });
+      const address = { workflow: "channelGate", channel: "shared" };
+      yield* runWorkflows(
+        [channelGate],
+        grants,
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const p1Run = yield* workflows.start(
+            "channelGate",
+            {},
+            { idempotencyKey: "channel-p1", subject: subjectOn("p1") },
+          );
+          yield* workflows.waitFor(
+            p1Run.runId,
+            (running) => running.status === "waiting" && running.detail === "go",
+          );
+          yield* TestClock.adjust("1 second");
+          const p2Run = yield* workflows.start(
+            "channelGate",
+            {},
+            { idempotencyKey: "channel-p2", subject: subjectOn("p2") },
+          );
+          yield* workflows.waitFor(
+            p2Run.runId,
+            (running) => running.status === "waiting" && running.detail === "go",
+          );
+          const refused = yield* workflows
+            .signal(address, "bea-value", {
+              id: "skip-p1",
+              caller: { kind: "member", memberId: "member:bea" },
+            })
+            .pipe(Effect.flip);
+          assert.equal(refused._tag, "WorkflowInputError");
+          assert.equal((yield* workflows.get(p1Run.runId)).run.status, "waiting");
+          assert.equal((yield* workflows.get(p2Run.runId)).run.status, "waiting");
+          assert.deepEqual(yield* mailRows, []);
+
+          assert.equal(
+            yield* workflows.signal(address, "owner-first", {
+              id: "owner-first",
+              caller: { kind: "owner" },
+            }),
+            "delivered",
+          );
+          assert.equal(
+            (yield* workflows.waitFor(p1Run.runId, status("completed"))).result,
+            "owner-first",
+          );
+          assert.equal(
+            yield* workflows.signal(address, "bea-own", {
+              id: "bea-own",
+              caller: { kind: "member", memberId: "member:bea" },
+            }),
+            "delivered",
+          );
+          assert.equal(
+            (yield* workflows.waitFor(p2Run.runId, status("completed"))).result,
+            "bea-own",
+          );
+        }),
       );
     }),
 );

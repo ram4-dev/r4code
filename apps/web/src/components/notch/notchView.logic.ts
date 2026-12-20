@@ -9,6 +9,8 @@ export interface NotchViewInput {
   readonly pending: string | null;
   readonly problem: string | null;
   readonly menuBarHeight: number | null;
+  readonly topBand?: NotchView["topBand"];
+  readonly accessibility?: NotchView["accessibility"];
 }
 
 /** What the notch window draws, already decided by the main window. */
@@ -34,6 +36,8 @@ export function notchView(input: NotchViewInput): NotchView {
     pending: input.pending,
     problem: input.problem,
     menuBarHeight: input.menuBarHeight,
+    ...(input.topBand === undefined ? {} : { topBand: input.topBand }),
+    ...(input.accessibility === undefined ? {} : { accessibility: input.accessibility }),
   };
 }
 

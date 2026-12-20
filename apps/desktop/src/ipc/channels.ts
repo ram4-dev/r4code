@@ -163,3 +163,5 @@ export const SHOW_NOTCH_PANEL_CHANNEL = "desktop:show-notch-panel";
 export const GET_NOTCH_LAYOUT_CHANNEL = "desktop:get-notch-layout";
 export const GET_NOTCH_LOCKED_CHANNEL = "desktop:get-notch-locked";
 export const NOTCH_LOCK_CHANGED_CHANNEL = "desktop:notch-lock-changed";
+export const REQUEST_NOTCH_ACCESSIBILITY_CHANNEL = "desktop:request-notch-accessibility";
+export const NOTCH_ACCESSIBILITY_CHANGED_CHANNEL = "desktop:notch-accessibility-changed";

@@ -84,6 +84,7 @@ const MEMBER_RPC_RULES: Readonly<Record<string, MemberRpcRule>> = {
   [WS_METHODS.serverGetSettings]: environment,
   [WS_METHODS.serverProbe]: environment,
   [WS_METHODS.serverReportClientActivity]: environment,
+  [WS_METHODS.subscribeNotchDisplay]: environment,
 };
 
 /**

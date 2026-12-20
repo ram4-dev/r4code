@@ -1,4 +1,4 @@
-import { EnvironmentRegistry } from "@t3tools/client-runtime/connection";
+import { EnvironmentRegistry, EnvironmentSupervisor } from "@t3tools/client-runtime/connection";
 import {
   EnvironmentRpcSubscriptionObserver,
   request,
@@ -7,13 +7,20 @@ import {
 import {
   type BackgroundScope,
   type ClientActivityReportInput,
+  type DesktopBridge,
   type EnvironmentId,
+  type NotchAccessibilityState,
+  type NotchDisplayPreference,
+  type NotchDisplayRevision,
+  type NotchLayout,
   WS_METHODS,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
@@ -29,6 +36,16 @@ const LEASE_TTL_MS = 45_000;
 const RECENT_INTERACTION_WINDOW_MS = LEASE_TTL_MS;
 const BASELINE_SCOPES: ReadonlyArray<BackgroundScope> = [{ type: "provider-status" }];
 
+const awaitRpcSession = Effect.gen(function* () {
+  const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+  const current = yield* SubscriptionRef.get(supervisor.session);
+  if (Option.isSome(current)) return;
+  yield* SubscriptionRef.changes(supervisor.session).pipe(
+    Stream.filter(Option.isSome),
+    Stream.runHead,
+  );
+});
+
 interface RetainedScope {
   readonly environmentId: EnvironmentId;
   readonly scope: BackgroundScope;
@@ -37,6 +54,65 @@ interface RetainedScope {
 
 const retainedScopes = new Map<string, RetainedScope>();
 const retainedScopeListeners = new Set<() => void>();
+let notchAccessibilityState: NotchAccessibilityState | null = null;
+let notchDisplayReportable = false;
+let notchDisplayPreference: NotchDisplayPreference = "main";
+let notchDisplayRevision: NotchDisplayRevision | undefined;
+let notchDisplayChanged: (() => void) | null = null;
+
+export function setNotchDisplayPreference(display: NotchDisplayPreference): void {
+  if (notchDisplayPreference === display) return;
+  notchDisplayPreference = display;
+  notchDisplayChanged?.();
+}
+
+export function acknowledgeNotchDisplayRevision(revision: NotchDisplayRevision): void {
+  if (notchDisplayRevision === revision) return;
+  notchDisplayRevision = revision;
+  notchDisplayChanged?.();
+}
+
+function startNotchAccessibilityReporting(
+  bridge: DesktopBridge | undefined,
+  onStateChange: () => void,
+): () => void {
+  if (
+    bridge === undefined ||
+    typeof bridge.getNotchLayout !== "function" ||
+    bridge.getClientPlatform?.() !== "darwin"
+  ) {
+    return () => {};
+  }
+  let live = true;
+  notchDisplayReportable = true;
+  notchAccessibilityState = "unknown";
+  const setState = (next: NotchAccessibilityState) => {
+    if (!live || notchAccessibilityState === next) return;
+    notchAccessibilityState = next;
+    onStateChange();
+  };
+  const apply = (layout: NotchLayout | null) => setState(layout?.accessibility ?? "unknown");
+  const refresh = () => {
+    void bridge
+      .getNotchLayout()
+      .then(apply)
+      .catch(() => setState("unknown"));
+  };
+  refresh();
+  const stop = bridge.onNotchAccessibilityChange?.((layout) => {
+    if (layout === null) refresh();
+    else apply(layout);
+  });
+  window.addEventListener("focus", refresh);
+  return () => {
+    live = false;
+    notchAccessibilityState = null;
+    notchDisplayReportable = false;
+    notchDisplayRevision = undefined;
+    stop?.();
+    window.removeEventListener("focus", refresh);
+  };
+}
 
 function notifyRetainedScopesChanged(): void {
   for (const listener of retainedScopeListeners) {
@@ -61,7 +137,7 @@ function stableScopeKey(environmentId: EnvironmentId, scope: BackgroundScope): s
   }
 }
 
-function getClientId(): string {
+export function getClientId(): string {
   try {
     const existing = window.localStorage.getItem(CLIENT_ID_STORAGE_KEY);
     if (existing) return existing;
@@ -86,6 +162,7 @@ function wasRecentlyInteracted(lastInteractionAtMs: number, observedAtMs: number
 
 function createActivityReport(
   environmentId: EnvironmentId,
+  primaryEnvironmentId: EnvironmentId | undefined,
   lastInteractionAtMs: number,
   observedAtMs: number,
 ): ClientActivityReportInput {
@@ -106,6 +183,15 @@ function createActivityReport(
     scopes,
     ttlMs: LEASE_TTL_MS,
     observedAt: DateTime.makeUnsafe(observedAtMs),
+    ...(notchAccessibilityState === null
+      ? {}
+      : { notchAccessibility: { state: notchAccessibilityState } }),
+    ...(notchDisplayReportable && environmentId === primaryEnvironmentId
+      ? {
+          notchDisplay: notchDisplayPreference,
+          ...(notchDisplayRevision === undefined ? {} : { notchDisplayRevision }),
+        }
+      : {}),
   };
 }
 
@@ -180,8 +266,26 @@ export const layer = Layer.effectDiscard(
 
     const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
     const clock = yield* Clock.Clock;
-    const reportRequests = yield* Queue.sliding<void>(1);
-    const requestReport = () => Queue.offerUnsafe(reportRequests, undefined);
+    const reporters = new Map<
+      EnvironmentId,
+      { readonly queue: Queue.Queue<void>; readonly fiber: Fiber.Fiber<void> }
+    >();
+    const requestReport = () => {
+      for (const reporter of reporters.values()) {
+        Queue.offerUnsafe(reporter.queue, undefined);
+      }
+    };
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        notchDisplayChanged = requestReport;
+        return startNotchAccessibilityReporting(window.desktopBridge, requestReport);
+      }),
+      (stop) =>
+        Effect.sync(() => {
+          if (notchDisplayChanged === requestReport) notchDisplayChanged = null;
+          stop();
+        }),
+    );
     let lastInteractionAtMs = clock.currentTimeMillisUnsafe();
     const recordInteraction = () => {
       const observedAtMs = clock.currentTimeMillisUnsafe();
@@ -193,27 +297,60 @@ export const layer = Layer.effectDiscard(
     };
     const passiveListenerOptions = { passive: true } as const;
 
-    const report = Effect.gen(function* () {
-      const observedAtMs = yield* Clock.currentTimeMillis;
-      const entries = yield* SubscriptionRef.get(registry.entries);
-      yield* Effect.forEach(
-        entries.keys(),
-        (environmentId) =>
-          registry
-            .run(
-              environmentId,
-              request(
-                WS_METHODS.serverReportClientActivity,
-                createActivityReport(environmentId, lastInteractionAtMs, observedAtMs),
+    const reportFor = (environmentId: EnvironmentId) =>
+      registry
+        .run(
+          environmentId,
+          Effect.gen(function* () {
+            yield* awaitRpcSession;
+            const entries = yield* SubscriptionRef.get(registry.entries);
+            const primaryEnvironmentId = [...entries].find(
+              ([, entry]) => entry.target._tag === "PrimaryConnectionTarget",
+            )?.[0];
+            const observedAtMs = yield* Clock.currentTimeMillis;
+            return yield* request(
+              WS_METHODS.serverReportClientActivity,
+              createActivityReport(
+                environmentId,
+                primaryEnvironmentId,
+                lastInteractionAtMs,
+                observedAtMs,
               ),
-            )
-            // Not `ignore`: tearing down an environment mid-request interrupts its report,
-            // and an interrupt leaking out here would end the reporting loop for good.
-            // The timeout covers a live connection that never answers, which would stall it.
-            .pipe(Effect.timeout(`${REPORT_TIMEOUT_MS} millis`), Effect.ignoreCause),
-        { concurrency: "unbounded", discard: true },
-      );
-    }).pipe(Effect.withSpan("web.backgroundActivity.report"));
+            );
+          }),
+        )
+        // Not `ignore`: tearing down an environment mid-request interrupts its report,
+        // and an interrupt leaking out here would end its reporting loop for good.
+        // The timeout covers a live connection that never answers, which would stall it.
+        .pipe(
+          Effect.timeout(`${REPORT_TIMEOUT_MS} millis`),
+          Effect.ignoreCause,
+          Effect.withSpan("web.backgroundActivity.report"),
+        );
+
+    // One reporting fiber per environment, so an offline remote waiting for its
+    // session cannot hold up reports to the primary environment.
+    const syncReporters = Effect.gen(function* () {
+      const entries = yield* SubscriptionRef.get(registry.entries);
+      for (const environmentId of entries.keys()) {
+        if (reporters.has(environmentId)) continue;
+        const queue = yield* Queue.sliding<void>(1);
+        const fiber = yield* Stream.fromQueue(queue).pipe(
+          Stream.debounce("250 millis"),
+          Stream.runForEach(() => reportFor(environmentId)),
+          Effect.forkScoped,
+        );
+        reporters.set(environmentId, { queue, fiber });
+        Queue.offerUnsafe(queue, undefined);
+      }
+      for (const [environmentId, reporter] of reporters) {
+        if (entries.has(environmentId)) continue;
+        reporters.delete(environmentId);
+        yield* Fiber.interrupt(reporter.fiber);
+      }
+    });
+
+    yield* syncReporters;
 
     yield* Effect.acquireRelease(
       Effect.sync(() => {
@@ -242,12 +379,7 @@ export const layer = Layer.effectDiscard(
     );
 
     yield* SubscriptionRef.changes(registry.entries).pipe(
-      Stream.runForEach(() => Effect.sync(requestReport)),
-      Effect.forkScoped,
-    );
-    yield* Stream.fromQueue(reportRequests).pipe(
-      Stream.debounce("250 millis"),
-      Stream.runForEach(() => report),
+      Stream.runForEach(() => syncReporters.pipe(Effect.tap(() => Effect.sync(requestReport)))),
       Effect.forkScoped,
     );
     yield* Effect.sync(requestReport).pipe(

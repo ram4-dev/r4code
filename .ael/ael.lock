@@ -34,10 +34,30 @@
         }
       }
     },
+    "invariant.notch_accessibility_state_is_owner_or_member_readable": {
+      "verifier_files": {
+        "apps/server/src/notch/NotchAccessibilityRegistry.test.ts": {
+          "content_hash": "99891943eae26038552bc5c9fbd4877bc7c760e36322cedbcc06dc87e4aa9348"
+        }
+      }
+    },
+    "invariant.notch_display_is_owner_controlled": {
+      "verifier_files": {
+        "apps/server/src/notch/NotchDisplayRegistry.test.ts": {
+          "content_hash": "79fd01351c2117a2e9ab54d4ceb6157fab90fd20f75e150dbac41286506b805a"
+        },
+        "apps/server/src/ws.test.ts": {
+          "content_hash": "96b89137f043390c164981041a0c2973d231ee15e16f960d8456d270560ec00c"
+        },
+        "scripts/e2e/notch-mcp.spec.ts": {
+          "content_hash": "d5ba734c91d79c3400f5677e959b6f2682c231a4a9649d35ce4604f9c956e802"
+        }
+      }
+    },
     "invariant.notch_hides_locked_decisions": {
       "verifier_files": {
         "apps/desktop/src/notch/DesktopNotchLock.test.ts": {
-          "content_hash": "67f8e76f9915ba527349e058fbd41be1b2c268a11adf6ff5d9d94266f55096db"
+          "content_hash": "7fe1446c42b1c5dc198a3fd1156b7a2528806345f5d77038ad165928b9b35a67"
         },
         "apps/web/src/components/notch/NotchDecisionCoordinatorLock.browser.test.tsx": {
           "content_hash": "5d4ac52c306cf7015bc22148b8c3b08d826f5ce480094e004499f2caaffb3fb2"
@@ -47,6 +67,20 @@
         },
         "apps/web/src/components/notch/notchLock.logic.test.ts": {
           "content_hash": "c6abe24e38d36077ebaa0b3a9ca2edfea16b680c3df91a331400fd87ef055954"
+        }
+      }
+    },
+    "invariant.notch_surface_clears_menu_bar": {
+      "verifier_files": {
+        "apps/desktop/src/notch/notchSurfaceClearance.test.ts": {
+          "content_hash": "2fe2d6af260b0e692e82fe2f40ed58cd8f67176cdad939a2a6baa814fd7fae75"
+        }
+      }
+    },
+    "invariant.notch_surface_targets_selected_display": {
+      "verifier_files": {
+        "apps/desktop/src/notch/notchDisplaySelection.test.ts": {
+          "content_hash": "b4bc62c620f9df6223c2448da91c0e06be4067bf8a6846214cd8710f565cec20"
         }
       }
     },
@@ -181,7 +215,15 @@
         },
         "packages::contracts::src::rpc::WS_METHODS": {
           "file": "packages/contracts/src/rpc.ts",
-          "signature_hash": "13ab5084e5d8fb75fc40543bfe2d5a17cdb544fffdc16c78caa1049a7a50a7d1"
+          "signature_hash": "4129b105a64f7a5a934d9abd623def1a3b9f76f38c9b055b034d2354be122a8e"
+        }
+      }
+    },
+    "state.desktop::notch_surface": {
+      "signatures": {
+        "apps::desktop::src::notch::DesktopNotch::DesktopNotch": {
+          "file": "apps/desktop/src/notch/DesktopNotch.ts",
+          "signature_hash": "966bc74d2f611cc0973ed1884684590430a9ccfe1a749c0769fa3d7a806b49d2"
         }
       }
     },
@@ -206,6 +248,14 @@
         "apps::server::src::persistence::ProjectBots::ProjectBotRepository": {
           "file": "apps/server/src/persistence/ProjectBots.ts",
           "signature_hash": "49f46074517181fe0f869544106132c7738adfc80cd212ff6116431b854c4ed6"
+        }
+      }
+    },
+    "state.server::notch_display": {
+      "signatures": {
+        "apps::server::src::notch::NotchDisplayRegistry::NotchDisplayRegistry": {
+          "file": "apps/server/src/notch/NotchDisplayRegistry.ts",
+          "signature_hash": "8477ae25cdc3a522470374bdfcc806762ef1796a0d236aa0883f1136154abcfe"
         }
       }
     },
@@ -242,6 +292,14 @@
         "apps::server::src::workflows::WorkflowHookTokens::WorkflowHookTokens": {
           "file": "apps/server/src/workflows/WorkflowHookTokens.ts",
           "signature_hash": "b57642ca1b264ff2b83d2c3f0e7aad18b17c0420e25218a009313a33413b5adf"
+        }
+      }
+    },
+    "operation.desktop::notch_accessibility": {
+      "signatures": {
+        "apps::desktop::src::notch::DesktopNotch::DesktopNotch": {
+          "file": "apps/desktop/src/notch/DesktopNotch.ts",
+          "signature_hash": "966bc74d2f611cc0973ed1884684590430a9ccfe1a749c0769fa3d7a806b49d2"
         }
       }
     },

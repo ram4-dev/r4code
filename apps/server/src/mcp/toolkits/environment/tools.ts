@@ -4,6 +4,10 @@ import {
   ExecutionEnvironmentDescriptor,
   HostPressureLevel,
   McpServerName,
+  NotchAccessibilityDevice,
+  NotchDisplayClientId,
+  NotchDisplayDevice,
+  NotchDisplayPreference,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   ProjectId,
@@ -68,7 +72,7 @@ const Machine = Schema.Struct({
 const EnvironmentReadTool = Tool.make("t3_environment_read", {
   ...shared,
   description:
-    "Read this server's identity, preferences and current machine load. To pick the least loaded machine, read each linked environment and compare `machine`. Providers and models: `orchestrator_capabilities`.",
+    "Read this server's identity, preferences and machine load. Compare `machine` across linked environments. Providers and models: `orchestrator_capabilities`.",
   parameters: Schema.Struct({ environmentId: OrchestratorMcpEnvironmentTarget }),
   success: Schema.Struct({
     environmentId: ExecutionEnvironmentDescriptor.fields.environmentId,
@@ -83,10 +87,37 @@ const EnvironmentReadTool = Tool.make("t3_environment_read", {
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
+const NotchAccessibilityReadTool = Tool.make("t3_notch_accessibility_read", {
+  ...shared,
+  description: "Read macOS notch Accessibility states.",
+  parameters: Schema.Struct({ clientId: Schema.optionalKey(Schema.String) }),
+  success: Schema.Struct({ devices: Schema.Array(NotchAccessibilityDevice) }),
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+const NotchDisplayReadTool = Tool.make("t3_notch_display_read", {
+  ...shared,
+  description:
+    "Read which display the macOS notch uses on connected desktop clients: main or automatic.",
+  parameters: Schema.Struct({ clientId: Schema.optionalKey(NotchDisplayClientId) }),
+  success: Schema.Struct({ devices: Schema.Array(NotchDisplayDevice) }),
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+const NotchDisplaySetTool = Tool.make("t3_notch_display_set", {
+  ...shared,
+  description:
+    "Set which display the macOS notch uses on a connected desktop client: main (macOS main display, simulated notch when it has no cutout) or automatic (prefer a hardware-notch display). Updates the desktop app live and matches Settings. A caller can change only the desktop clients reported by its own identity: the owner changes its own devices and a member changes their own.",
+  parameters: Schema.Struct({
+    clientId: Schema.optionalKey(NotchDisplayClientId),
+    display: NotchDisplayPreference,
+  }),
+  success: Schema.Struct({ device: NotchDisplayDevice }),
+}).annotate(Tool.Destructive, true);
 const EnvironmentPreferencesTool = Tool.make("t3_environment_preferences_update", {
   ...shared,
   description:
-    "Update environment-wide preferences. Live full-access or default caller thread only. Omitted fields are unchanged; `customInstructions: ''` clears it.",
+    "Update environment preferences. Live full-access or default caller only. Omitted fields stay; `customInstructions: ''` clears.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     defaultThreadEnvMode: ServerSettingsPatch.fields.defaultThreadEnvMode,
@@ -126,7 +157,7 @@ const mcpShared = {
 const McpServersReadTool = Tool.make("t3_mcp_servers_read", {
   ...mcpShared,
   description:
-    "List the MCP servers this environment gives agents, or with `projectId` that project's own entries. A secret shows as `{ stored }`.",
+    "List MCP servers this environment gives agents, or with `projectId` that project's. A secret shows as `{ stored }`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
@@ -140,7 +171,7 @@ const McpServersReadTool = Tool.make("t3_mcp_servers_read", {
 const McpServerUpdateTool = Tool.make("t3_mcp_server_update", {
   ...mcpShared,
   description:
-    "Add, replace or remove (`server: null`) an MCP server this environment gives agents. Live full-access or default caller only. `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a client the user registered with a server that needs one, such as Google's). Values are saved as written, so a secret is `${ENV_VAR}`, `{ secretRef, prefix? }` from `request_secret`, or `{ stored: true }` to keep one. With `projectId`, that project only; there `{ enabled }` alone switches the environment's server.",
+    "Add, replace or remove (`server: null`) an MCP server this environment gives agents. Live full-access or default caller only. Use `command` (+ `args`, `env`) or `url` (+ `headers`, `oauth` for a registered client). Saved as written: `${ENV_VAR}`, `{ secretRef, prefix? }` from `request_secret`, or `{ stored: true }`. With `projectId`, that project only; there `{ enabled }` switches the environment's server.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
@@ -153,6 +184,9 @@ const McpServerUpdateTool = Tool.make("t3_mcp_server_update", {
 }).annotate(Tool.Destructive, true);
 export const EnvironmentToolkit = Toolkit.make(
   EnvironmentReadTool,
+  NotchAccessibilityReadTool,
+  NotchDisplayReadTool,
+  NotchDisplaySetTool,
   EnvironmentPreferencesTool,
   McpServersReadTool,
   McpServerUpdateTool,

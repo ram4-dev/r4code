@@ -1,9 +1,10 @@
-import { EnvironmentRegistry } from "@t3tools/client-runtime/connection";
+import { EnvironmentRegistry, EnvironmentSupervisor } from "@t3tools/client-runtime/connection";
 import { EnvironmentId, WS_METHODS } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
@@ -48,6 +49,7 @@ describe("layer", () => {
     const listeners = {
       addEventListener: target.addEventListener.bind(target),
       removeEventListener: target.removeEventListener.bind(target),
+      dispatchEvent: target.dispatchEvent.bind(target),
     };
     vi.stubGlobal("window", {
       ...listeners,
@@ -64,7 +66,12 @@ describe("layer", () => {
   it.effect("keeps reporting after a report is interrupted", () =>
     Effect.gen(function* () {
       const entries = yield* SubscriptionRef.make(
-        new Map([[EnvironmentId.make("environment-reporter-test"), {}]]),
+        new Map([
+          [
+            EnvironmentId.make("environment-reporter-test"),
+            { target: { _tag: "PrimaryConnectionTarget" as const } },
+          ],
+        ]),
       );
       let calls = 0;
       const registry = EnvironmentRegistry.EnvironmentRegistry.of({
@@ -86,10 +93,150 @@ describe("layer", () => {
     }),
   );
 
+  it.effect("waits for the environment's RPC session before sending a report", () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("environment-session-wait-test");
+      const entries = yield* SubscriptionRef.make(
+        new Map([[environmentId, { target: { _tag: "PrimaryConnectionTarget" as const } }]]),
+      );
+      const session = yield* SubscriptionRef.make<Option.Option<unknown>>(Option.none());
+      const reports: Array<unknown> = [];
+      const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+        entries,
+        run: <A, E, R>(_environmentId: EnvironmentId, effect: Effect.Effect<A, E, R>) =>
+          Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, {
+            target: { environmentId, label: "test" },
+            session,
+          } as unknown as EnvironmentSupervisor.EnvironmentSupervisor["Service"]),
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+      yield* Layer.build(
+        layer.pipe(Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry))),
+      );
+      yield* TestClock.adjust("1 second");
+      expect(reports).toEqual([]);
+
+      yield* SubscriptionRef.set(
+        session,
+        Option.some({
+          client: {
+            [WS_METHODS.serverReportClientActivity]: (input: unknown) =>
+              Effect.sync(() => {
+                reports.push(input);
+              }),
+          },
+        }),
+      );
+      yield* TestClock.adjust("1 millis");
+      expect(reports).toHaveLength(1);
+    }),
+  );
+
+  it.effect("does not let an offline remote delay the next report to the primary", () =>
+    Effect.gen(function* () {
+      const primaryId = EnvironmentId.make("environment-primary-offline-remote-test");
+      const remoteId = EnvironmentId.make("environment-remote-offline-test");
+      const entries = yield* SubscriptionRef.make(
+        new Map([
+          [primaryId, { target: { _tag: "PrimaryConnectionTarget" as const } }],
+          [remoteId, { target: { _tag: "BearerConnectionTarget" as const } }],
+        ]),
+      );
+      const primaryReports: Array<unknown> = [];
+      const primarySession = yield* SubscriptionRef.make<Option.Option<unknown>>(
+        Option.some({
+          client: {
+            [WS_METHODS.serverReportClientActivity]: (input: unknown) =>
+              Effect.sync(() => {
+                primaryReports.push(input);
+              }),
+          },
+        }),
+      );
+      const offlineSession = yield* SubscriptionRef.make<Option.Option<unknown>>(Option.none());
+      const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+        entries,
+        run: <A, E, R>(environmentId: EnvironmentId, effect: Effect.Effect<A, E, R>) =>
+          Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, {
+            target: { environmentId, label: "test" },
+            session: environmentId === primaryId ? primarySession : offlineSession,
+          } as unknown as EnvironmentSupervisor.EnvironmentSupervisor["Service"]),
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+      yield* Layer.build(
+        layer.pipe(Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry))),
+      );
+      yield* TestClock.adjust("1 second");
+      expect(primaryReports).toHaveLength(1);
+
+      (window as unknown as EventTarget).dispatchEvent(new Event("focus"));
+      yield* TestClock.adjust("1 second");
+      expect(primaryReports).toHaveLength(2);
+    }),
+  );
+
+  it.effect("reports notchDisplay only to the primary environment", () =>
+    Effect.gen(function* () {
+      const baseWindow = window as unknown as Record<string, unknown>;
+      vi.stubGlobal("window", {
+        ...baseWindow,
+        desktopBridge: {
+          getNotchLayout: () => Promise.resolve(null),
+          getClientPlatform: () => "darwin",
+          onNotchAccessibilityChange: () => () => {},
+        },
+      });
+      const primaryId = EnvironmentId.make("environment-primary-notch-test");
+      const remoteId = EnvironmentId.make("environment-remote-notch-test");
+      const entries = yield* SubscriptionRef.make(
+        new Map([
+          [primaryId, { target: { _tag: "PrimaryConnectionTarget" as const } }],
+          [remoteId, { target: { _tag: "BearerConnectionTarget" as const } }],
+        ]),
+      );
+      const reports: Array<Record<string, unknown>> = [];
+      const session = yield* SubscriptionRef.make<Option.Option<unknown>>(
+        Option.some({
+          client: {
+            [WS_METHODS.serverReportClientActivity]: (input: unknown) =>
+              Effect.sync(() => {
+                reports.push(input as Record<string, unknown>);
+              }),
+          },
+        }),
+      );
+      const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+        entries,
+        run: <A, E, R>(environmentId: EnvironmentId, effect: Effect.Effect<A, E, R>) =>
+          Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, {
+            target: { environmentId, label: "test" },
+            session,
+          } as unknown as EnvironmentSupervisor.EnvironmentSupervisor["Service"]),
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+      yield* Layer.build(
+        layer.pipe(Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry))),
+      );
+      yield* TestClock.adjust("1 second");
+
+      const primaryReport = reports.find((report) => report.environmentId === primaryId);
+      const remoteReport = reports.find((report) => report.environmentId === remoteId);
+      expect(primaryReport?.notchDisplay).toBe("main");
+      expect(remoteReport).toBeDefined();
+      expect(remoteReport?.notchDisplay).toBeUndefined();
+      expect("notchDisplay" in remoteReport!).toBe(false);
+    }),
+  );
+
   it.effect("keeps reporting after a report never settles", () =>
     Effect.gen(function* () {
       const entries = yield* SubscriptionRef.make(
-        new Map([[EnvironmentId.make("environment-reporter-test"), {}]]),
+        new Map([
+          [
+            EnvironmentId.make("environment-reporter-test"),
+            { target: { _tag: "PrimaryConnectionTarget" as const } },
+          ],
+        ]),
       );
       let calls = 0;
       const registry = EnvironmentRegistry.EnvironmentRegistry.of({

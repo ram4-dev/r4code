@@ -352,6 +352,40 @@ it.effect("live subscriptions deliver a newer own display change to the connecte
   }).pipe(Effect.provide(registryLayer())),
 );
 
+it.effect("serializes concurrent display writes into monotonic published revisions", () =>
+  Effect.gen(function* () {
+    const registry = yield* NotchDisplayRegistry.NotchDisplayRegistry;
+    yield* report(registry, "member:ana", "ana-mac", "main", 1);
+    const writes = 24;
+    const collected = yield* registry
+      .subscribe("ana-mac")
+      .pipe(Stream.take(writes), Stream.runCollect, Effect.forkChild({ startImmediately: true }));
+    yield* Effect.yieldNow;
+    const fibers = yield* Effect.forEach(
+      Array.from({ length: writes }, () => "automatic" as const),
+      (display) =>
+        registry
+          .set({ kind: "member", memberId: "ana" }, { clientId: "ana-mac", display })
+          .pipe(Effect.forkChild({ startImmediately: true })),
+    );
+    yield* Effect.forEach(fibers, Fiber.join, { discard: true });
+    const updates = yield* Fiber.join(collected);
+    expect(updates).toHaveLength(writes);
+    const bootId = updates[0]!.revision.split(":")[0];
+    expect(
+      updates.map((update) => {
+        const [boot, counter] = update.revision.split(":");
+        expect(boot).toBe(bootId);
+        return Number(counter);
+      }),
+    ).toEqual(Array.from({ length: writes }, (_, index) => index + 1));
+    const last = updates.at(-1)!;
+    expect((yield* registry.read({ kind: "owner" }))[0]?.display).toBe(last.display);
+    yield* report(registry, "member:ana", "ana-mac", last.display, 1, last.revision);
+    expect((yield* registry.read({ kind: "owner" }))[0]?.display).toBe(last.display);
+  }).pipe(Effect.provide(registryLayer())),
+);
+
 const ownerThread = ThreadId.make("thread:notch-display-owner");
 const memberThread = ThreadId.make("thread:notch-display-member");
 const unattributableThread = ThreadId.make("thread:notch-display-unattributable");

@@ -17,6 +17,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
@@ -119,8 +120,9 @@ const make = Effect.gen(function* () {
   const nextCounter = yield* Ref.make(0);
   const changes = yield* PubSub.unbounded<NotchDisplayUpdateInternal>();
   const grants = yield* ProjectMemberGrants.ProjectMemberGrants;
+  const writeLock = yield* Semaphore.make(1);
 
-  const report = Effect.fn("NotchDisplayRegistry.report")(function* (
+  const reportLocked = Effect.fn("NotchDisplayRegistry.reportLocked")(function* (
     input: NotchDisplayReportInput,
   ) {
     const key = entryKey(input.sessionId, input.rpcClientId, input.clientId);
@@ -154,7 +156,13 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const removeRpcClient = Effect.fn("NotchDisplayRegistry.removeRpcClient")(function* (
+  const report = Effect.fn("NotchDisplayRegistry.report")(function* (
+    input: NotchDisplayReportInput,
+  ) {
+    yield* Semaphore.withPermit(writeLock, reportLocked(input));
+  });
+
+  const removeRpcClientLocked = Effect.fn("NotchDisplayRegistry.removeRpcClientLocked")(function* (
     sessionId: AuthSessionId,
     rpcClientId: RpcClientId,
   ) {
@@ -165,6 +173,13 @@ const make = Effect.gen(function* () {
       }
       return next;
     });
+  });
+
+  const removeRpcClient = Effect.fn("NotchDisplayRegistry.removeRpcClient")(function* (
+    sessionId: AuthSessionId,
+    rpcClientId: RpcClientId,
+  ) {
+    yield* Semaphore.withPermit(writeLock, removeRpcClientLocked(sessionId, rpcClientId));
   });
 
   const checkView = Effect.fn("NotchDisplayRegistry.checkView")(function* (
@@ -195,7 +210,7 @@ const make = Effect.gen(function* () {
       .toSorted((left, right) => left.clientId.localeCompare(right.clientId));
   });
 
-  const set = Effect.fn("NotchDisplayRegistry.set")(function* (
+  const setLocked = Effect.fn("NotchDisplayRegistry.setLocked")(function* (
     view: NotchDisplayReadView,
     input: {
       readonly clientId?: NotchDisplayClientId | undefined;
@@ -280,6 +295,16 @@ const make = Effect.gen(function* () {
       observedAt: first.observedAt,
       attribution: first.attribution,
     } satisfies NotchDisplayDevice;
+  });
+
+  const set = Effect.fn("NotchDisplayRegistry.set")(function* (
+    view: NotchDisplayReadView,
+    input: {
+      readonly clientId?: NotchDisplayClientId | undefined;
+      readonly display: NotchDisplayPreference;
+    },
+  ) {
+    return yield* Semaphore.withPermit(writeLock, setLocked(view, input));
   });
 
   const subscribe = (clientId: NotchDisplayClientId) =>

@@ -15,6 +15,29 @@ const native = vi.hoisted(() => ({
   getSystemIdleState: vi.fn((): "unknown" | "active" | "idle" | "locked" => "active"),
   listeners: new Map<string, () => void>(),
 }));
+const helper = vi.hoisted(() => ({
+  calls: 0,
+  inFlight: 0,
+  maxInFlight: 0,
+  gate: null as Promise<void> | null,
+  started: null as Promise<void> | null,
+  markStarted: null as (() => void) | null,
+}));
+vi.mock("./macNotchHelper.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./macNotchHelper.ts")>()),
+  readMacNotchHelper: vi.fn(async () => {
+    helper.calls += 1;
+    helper.inFlight += 1;
+    helper.maxInFlight = Math.max(helper.maxInFlight, helper.inFlight);
+    helper.markStarted?.();
+    try {
+      if (helper.gate !== null) await helper.gate;
+      return null;
+    } finally {
+      helper.inFlight -= 1;
+    }
+  }),
+}));
 vi.mock("electron", () => ({
   app: {
     isReady: native.isReady,
@@ -53,6 +76,7 @@ const makePanel = (loadURL: () => Promise<void> = () => Promise.resolve()) => ({
   loadURL: vi.fn(loadURL),
   showInactive: vi.fn(),
   setBounds: vi.fn(),
+  setIgnoreMouseEvents: vi.fn(),
   hide: vi.fn(),
   isDestroyed: vi.fn(() => false),
 });
@@ -81,6 +105,93 @@ beforeEach(() => {
   native.listeners.clear();
   native.isReady.mockReturnValue(true);
   native.getSystemIdleState.mockReturnValue("active");
+  helper.calls = 0;
+  helper.inFlight = 0;
+  helper.maxInFlight = 0;
+  helper.gate = null;
+  helper.started = null;
+  helper.markStarted = null;
+});
+
+it.effect("coalesces pointer bursts onto one resolved surface and serializes pass-through", () => {
+  const panel = makePanel();
+  return Effect.gen(function* () {
+    const notch = yield* DesktopNotch.DesktopNotch;
+    yield* notch.setPanel({
+      visible: true,
+      count: 1,
+      height: 160,
+      pointer: { x: 0, y: 10 },
+    });
+    expect(helper.calls).toBe(1);
+    expect(panel.setIgnoreMouseEvents).toHaveBeenLastCalledWith(true, { forward: true });
+    const pointers = Array.from({ length: 61 }, (_, index) =>
+      index % 2 === 0 ? { x: 230, y: 100 } : { x: 0, y: 10 },
+    );
+    for (const pointer of pointers) {
+      yield* notch.setPanel({ visible: true, count: 1, height: 160, pointer });
+    }
+    expect(helper.calls).toBe(1);
+    expect(helper.maxInFlight).toBe(1);
+    expect(panel.setBounds).toHaveBeenCalledTimes(1);
+    expect(panel.setIgnoreMouseEvents).toHaveBeenLastCalledWith(false, { forward: true });
+  }).pipe(
+    Effect.provide(
+      layerTest({
+        create: vi.fn(() => Effect.succeed(panel as unknown as Electron.BrowserWindow)),
+      }),
+    ),
+  );
+});
+
+it.effect("keeps one surface resolution in flight while a pointer burst waits", () => {
+  const panel = makePanel();
+  let release: () => void = () => {};
+  helper.gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let markStarted: () => void = () => {};
+  helper.started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  helper.markStarted = markStarted;
+  return Effect.gen(function* () {
+    const notch = yield* DesktopNotch.DesktopNotch;
+    const first = yield* notch
+      .setPanel({ visible: true, count: 1, height: 160, pointer: { x: 0, y: 10 } })
+      .pipe(Effect.forkChild({ startImmediately: true }));
+    yield* Effect.promise(() => helper.started!);
+    const burst = yield* Effect.forEach(
+      Array.from({ length: 30 }, (_, index) =>
+        index % 2 === 0 ? { x: 230, y: 100 } : { x: 0, y: 10 },
+      ),
+      (pointer) =>
+        notch
+          .setPanel({ visible: true, count: 1, height: 160, pointer })
+          .pipe(Effect.forkChild({ startImmediately: true })),
+    );
+    yield* Effect.yieldNow;
+    expect(helper.calls).toBe(1);
+    expect(helper.maxInFlight).toBe(1);
+    release();
+    yield* Fiber.join(first);
+    yield* Effect.forEach(burst, Fiber.join, { discard: true });
+    expect(helper.calls).toBe(1);
+    expect(helper.maxInFlight).toBe(1);
+    yield* notch.setPanel({
+      visible: true,
+      count: 1,
+      height: 160,
+      pointer: { x: 230, y: 100 },
+    });
+    expect(panel.setIgnoreMouseEvents).toHaveBeenLastCalledWith(false, { forward: true });
+  }).pipe(
+    Effect.provide(
+      layerTest({
+        create: vi.fn(() => Effect.succeed(panel as unknown as Electron.BrowserWindow)),
+      }),
+    ),
+  );
 });
 
 it.effect("counts each hide separately when any main window closes", () => {

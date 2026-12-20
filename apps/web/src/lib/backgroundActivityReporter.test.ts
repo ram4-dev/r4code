@@ -65,7 +65,12 @@ describe("layer", () => {
   it.effect("keeps reporting after a report is interrupted", () =>
     Effect.gen(function* () {
       const entries = yield* SubscriptionRef.make(
-        new Map([[EnvironmentId.make("environment-reporter-test"), {}]]),
+        new Map([
+          [
+            EnvironmentId.make("environment-reporter-test"),
+            { target: { _tag: "PrimaryConnectionTarget" as const } },
+          ],
+        ]),
       );
       let calls = 0;
       const registry = EnvironmentRegistry.EnvironmentRegistry.of({
@@ -90,7 +95,9 @@ describe("layer", () => {
   it.effect("waits for the environment's RPC session before sending a report", () =>
     Effect.gen(function* () {
       const environmentId = EnvironmentId.make("environment-session-wait-test");
-      const entries = yield* SubscriptionRef.make(new Map([[environmentId, {}]]));
+      const entries = yield* SubscriptionRef.make(
+        new Map([[environmentId, { target: { _tag: "PrimaryConnectionTarget" as const } }]]),
+      );
       const session = yield* SubscriptionRef.make<Option.Option<unknown>>(Option.none());
       const reports: Array<unknown> = [];
       const registry = EnvironmentRegistry.EnvironmentRegistry.of({
@@ -124,10 +131,68 @@ describe("layer", () => {
     }),
   );
 
+  it.effect("reports notchDisplay only to the primary environment", () =>
+    Effect.gen(function* () {
+      const baseWindow = window as unknown as Record<string, unknown>;
+      vi.stubGlobal("window", {
+        ...baseWindow,
+        desktopBridge: {
+          getNotchLayout: () => Promise.resolve(null),
+          getClientPlatform: () => "darwin",
+          onNotchAccessibilityChange: () => () => {},
+        },
+      });
+      const primaryId = EnvironmentId.make("environment-primary-notch-test");
+      const remoteId = EnvironmentId.make("environment-remote-notch-test");
+      const entries = yield* SubscriptionRef.make(
+        new Map([
+          [primaryId, { target: { _tag: "PrimaryConnectionTarget" as const } }],
+          [remoteId, { target: { _tag: "BearerConnectionTarget" as const } }],
+        ]),
+      );
+      const reports: Array<Record<string, unknown>> = [];
+      const session = yield* SubscriptionRef.make<Option.Option<unknown>>(
+        Option.some({
+          client: {
+            [WS_METHODS.serverReportClientActivity]: (input: unknown) =>
+              Effect.sync(() => {
+                reports.push(input as Record<string, unknown>);
+              }),
+          },
+        }),
+      );
+      const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+        entries,
+        run: <A, E, R>(environmentId: EnvironmentId, effect: Effect.Effect<A, E, R>) =>
+          Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, {
+            target: { environmentId, label: "test" },
+            session,
+          } as unknown as EnvironmentSupervisor.EnvironmentSupervisor["Service"]),
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+      yield* Layer.build(
+        layer.pipe(Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry))),
+      );
+      yield* TestClock.adjust("1 second");
+
+      const primaryReport = reports.find((report) => report.environmentId === primaryId);
+      const remoteReport = reports.find((report) => report.environmentId === remoteId);
+      expect(primaryReport?.notchDisplay).toBe("main");
+      expect(remoteReport).toBeDefined();
+      expect(remoteReport?.notchDisplay).toBeUndefined();
+      expect("notchDisplay" in remoteReport!).toBe(false);
+    }),
+  );
+
   it.effect("keeps reporting after a report never settles", () =>
     Effect.gen(function* () {
       const entries = yield* SubscriptionRef.make(
-        new Map([[EnvironmentId.make("environment-reporter-test"), {}]]),
+        new Map([
+          [
+            EnvironmentId.make("environment-reporter-test"),
+            { target: { _tag: "PrimaryConnectionTarget" as const } },
+          ],
+        ]),
       );
       let calls = 0;
       const registry = EnvironmentRegistry.EnvironmentRegistry.of({

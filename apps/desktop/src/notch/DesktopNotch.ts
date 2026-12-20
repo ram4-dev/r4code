@@ -7,6 +7,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Semaphore from "effect/Semaphore";
 
 import * as NodeCrypto from "node:crypto";
 
@@ -97,7 +98,9 @@ export const make = Effect.gen(function* () {
   let lastPointer: { readonly x: number; readonly y: number } | undefined;
   let lastIgnoreMouse: boolean | null = null;
   let lastIgnoreWindow: PanelWindow | null = null;
+  let lastSurfaceKey: string | null = null;
   let displayPreference: NotchDisplayPreference = "main";
+  const panelLock = yield* Semaphore.make(1);
 
   const livePanel = (): PanelWindow | null =>
     panel !== null && !panel.isDestroyed() ? panel : null;
@@ -251,6 +254,7 @@ export const make = Effect.gen(function* () {
         lastIgnoreMouse = null;
       }
       if (lastSurface !== null && panel === null) lastSurface = null;
+      lastSurfaceKey = null;
     });
     applyMousePassthrough(window, surface, undefined);
     yield* Effect.promise(() =>
@@ -316,20 +320,24 @@ export const make = Effect.gen(function* () {
   };
   const broadcastLayout = Effect.fn("desktop.notch.broadcastLayout")(function* () {
     const surface = yield* resolveSurface(0, true);
+    lastSurfaceKey = null;
     yield* electronWindow.sendAll(NOTCH_ACCESSIBILITY_CHANGED_CHANNEL, toNotchLayout(surface));
     return surface;
   });
   const handleExternalChange = () => {
     runFork(
-      Effect.gen(function* () {
-        const surface = yield* broadcastLayout();
-        const current = livePanel();
-        if (current !== null) {
-          lastSurface = surface;
-          yield* Effect.sync(() => setPanelBounds(current, surface.bounds));
-          applyMousePassthrough(current, surface, lastPointer);
-        }
-      }).pipe(Effect.ignoreCause),
+      Semaphore.withPermit(
+        panelLock,
+        Effect.gen(function* () {
+          const surface = yield* broadcastLayout();
+          const current = livePanel();
+          if (current !== null) {
+            lastSurface = surface;
+            yield* Effect.sync(() => setPanelBounds(current, surface.bounds));
+            applyMousePassthrough(current, surface, lastPointer);
+          }
+        }),
+      ).pipe(Effect.ignoreCause),
     );
   };
 
@@ -382,52 +390,81 @@ export const make = Effect.gen(function* () {
     supported,
     setPanel: Effect.fn("desktop.notch.setPanel")(function* (state) {
       if (!supported) return;
-      const preferencesChanged =
-        state.notchDisplay !== undefined && state.notchDisplay !== displayPreference;
-      if (state.notchDisplay !== undefined) displayPreference = state.notchDisplay;
-      const current = livePanel();
-      if (!state.visible) {
-        current?.hide();
-        return;
-      }
-      const surface = yield* resolveSurface(state.height, true);
-      lastSurface = surface;
-      if (state.pointer !== undefined) lastPointer = state.pointer;
-      const window = current ?? (yield* openPanel(surface));
-      if (window === null) return;
-      if (state.height > 0 || preferencesChanged) {
-        yield* Effect.sync(() => setPanelBounds(window, surface.bounds));
-      }
-      applyMousePassthrough(window, surface, lastPointer);
-      if (preferencesChanged) {
-        yield* electronWindow.sendAll(NOTCH_ACCESSIBILITY_CHANGED_CHANNEL, toNotchLayout(surface));
-      }
-      if (!(yield* watchMainWindow())) return;
-      // showInactive: the panel appears without taking focus from the app the user is typing in.
-      window.showInactive();
+      yield* Semaphore.withPermit(
+        panelLock,
+        Effect.gen(function* () {
+          const preferencesChanged =
+            state.notchDisplay !== undefined && state.notchDisplay !== displayPreference;
+          if (state.notchDisplay !== undefined) displayPreference = state.notchDisplay;
+          const current = livePanel();
+          if (!state.visible) {
+            current?.hide();
+            lastSurfaceKey = null;
+            return;
+          }
+          const surfaceKey = `${state.height}:${displayPreference}`;
+          const cachedSurface = lastSurface;
+          const reusedSurface = cachedSurface !== null && lastSurfaceKey === surfaceKey;
+          const surface =
+            reusedSurface && cachedSurface !== null
+              ? cachedSurface
+              : yield* resolveSurface(state.height, true);
+          lastSurfaceKey = surfaceKey;
+          lastSurface = surface;
+          if (state.pointer !== undefined) lastPointer = state.pointer;
+          const window = current ?? (yield* openPanel(surface));
+          if (window === null) return;
+          if (!reusedSurface || preferencesChanged) {
+            yield* Effect.sync(() => setPanelBounds(window, surface.bounds));
+          }
+          applyMousePassthrough(window, surface, lastPointer);
+          if (preferencesChanged) {
+            yield* electronWindow.sendAll(
+              NOTCH_ACCESSIBILITY_CHANGED_CHANNEL,
+              toNotchLayout(surface),
+            );
+          }
+          if (!(yield* watchMainWindow())) return;
+          // showInactive: the panel appears without taking focus from the app the user is typing in.
+          window.showInactive();
+        }),
+      );
     }),
     showPanel: Effect.fn("desktop.notch.showPanel")(function* (visible) {
       if (!supported) return null;
-      const current = livePanel();
-      if (!visible) {
-        current?.hide();
-        return null;
-      }
-      const surface = yield* resolveSurface(0, true);
-      lastSurface = surface;
-      // The height belongs to the renderer's measurement, so opening only reveals the default.
-      const window = current ?? (yield* openPanel(surface));
-      if (window !== null && (yield* watchMainWindow())) {
-        applyMousePassthrough(window, surface, lastPointer);
-        window.showInactive();
-      }
-      // Answered even when the panel failed to open: a later call reuses the same channel.
-      return channel;
+      return yield* Semaphore.withPermit(
+        panelLock,
+        Effect.gen(function* () {
+          const current = livePanel();
+          if (!visible) {
+            current?.hide();
+            lastSurfaceKey = null;
+            return null;
+          }
+          const surface = yield* resolveSurface(0, true);
+          lastSurface = surface;
+          lastSurfaceKey = null;
+          // The height belongs to the renderer's measurement, so opening only reveals the default.
+          const window = current ?? (yield* openPanel(surface));
+          if (window !== null && (yield* watchMainWindow())) {
+            applyMousePassthrough(window, surface, lastPointer);
+            window.showInactive();
+          }
+          // Answered even when the panel failed to open: a later call reuses the same channel.
+          return channel;
+        }),
+      );
     }),
     layout: Effect.gen(function* () {
       if (!supported) return null;
-      const surface = yield* resolveSurface(0, true);
-      return toNotchLayout(surface);
+      return yield* Semaphore.withPermit(
+        panelLock,
+        Effect.gen(function* () {
+          const surface = yield* resolveSurface(0, true);
+          lastSurfaceKey = null;
+          return toNotchLayout(surface);
+        }),
+      );
     }),
     locked: Ref.get(lockedRef),
   });

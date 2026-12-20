@@ -161,6 +161,7 @@ function wasRecentlyInteracted(lastInteractionAtMs: number, observedAtMs: number
 
 function createActivityReport(
   environmentId: EnvironmentId,
+  primaryEnvironmentId: EnvironmentId | undefined,
   lastInteractionAtMs: number,
   observedAtMs: number,
 ): ClientActivityReportInput {
@@ -184,7 +185,7 @@ function createActivityReport(
     ...(notchAccessibilityState === null
       ? {}
       : { notchAccessibility: { state: notchAccessibilityState } }),
-    ...(notchDisplayReportable
+    ...(notchDisplayReportable && environmentId === primaryEnvironmentId
       ? {
           notchDisplay: notchDisplayPreference,
           ...(notchDisplayRevision === undefined ? {} : { notchDisplayRevision }),
@@ -290,6 +291,9 @@ export const layer = Layer.effectDiscard(
 
     const report = Effect.gen(function* () {
       const entries = yield* SubscriptionRef.get(registry.entries);
+      const primaryEnvironmentId = [...entries].find(
+        ([, entry]) => entry.target._tag === "PrimaryConnectionTarget",
+      )?.[0];
       yield* Effect.forEach(
         entries.keys(),
         (environmentId) =>
@@ -301,7 +305,12 @@ export const layer = Layer.effectDiscard(
                 const observedAtMs = yield* Clock.currentTimeMillis;
                 return yield* request(
                   WS_METHODS.serverReportClientActivity,
-                  createActivityReport(environmentId, lastInteractionAtMs, observedAtMs),
+                  createActivityReport(
+                    environmentId,
+                    primaryEnvironmentId,
+                    lastInteractionAtMs,
+                    observedAtMs,
+                  ),
                 );
               }),
             )

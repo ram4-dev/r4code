@@ -12,8 +12,8 @@ export type NativePlatform = "ios" | "android";
 
 const app = "apps/mobile-nitro";
 
-// Native sources outside the app that it links, copies or compiles. Symlinks under Modules/ are
-// followed, so only what is reached another way is listed here.
+// Native and build inputs outside the app that it links, copies or compiles. Symlinks under
+// Modules/ are followed, so only what is reached another way is listed here.
 const sharedInputs = [
   `${app}/app.json`,
   `${app}/Modules`,
@@ -22,16 +22,16 @@ const sharedInputs = [
   `:(glob)${app}/src/**/*.svg`,
   "patches/nitro-*",
   // Modules/T3Markdown/scripts/vendor.sh unpacks these into the module.
-  "apps/mobile/deps/react-native-enriched-markdown-*",
-  "apps/mobile/assets/link-icons",
-  "apps/mobile/assets/file-icons",
+  "packages/mobile-native/deps/react-native-enriched-markdown-*",
+  "packages/mobile-native/assets/link-icons",
+  "packages/mobile-native/assets/file-icons",
 ];
 const platformInputs: Record<NativePlatform, ReadonlyArray<string>> = {
   ios: [`${app}/ios`],
   android: [
     `${app}/android`,
     // android/app/build.gradle.kts and Modules/T3Terminal/android/nitro-ui.cmake.
-    "apps/mobile/modules/t3-terminal/android/src/main/jniLibs",
+    "packages/mobile-native/modules/t3-terminal/android/src/main/jniLibs",
     "native/libghostty-vt/include",
   ],
 };

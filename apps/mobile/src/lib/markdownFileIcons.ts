@@ -1,7 +1,7 @@
 import { Image, type ImageSourcePropType } from "react-native";
 
 import type { MarkdownFileIcon } from "./markdownLinks";
-import { MARKDOWN_FILE_ICON_SOURCES } from "./markdownFileIcons.generated";
+import { MARKDOWN_FILE_ICON_SOURCES } from "@t3tools/mobile-native/markdown-file-icons";
 
 export function markdownFileIconSource(icon: MarkdownFileIcon): ImageSourcePropType {
   return MARKDOWN_FILE_ICON_SOURCES[icon];

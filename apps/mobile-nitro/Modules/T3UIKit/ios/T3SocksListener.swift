@@ -1,1 +1,1 @@
-../../../../mobile/modules/t3-preview-tunnel/ios/T3SocksListener.swift
+../../../../../packages/mobile-native/modules/t3-preview-tunnel/ios/T3SocksListener.swift

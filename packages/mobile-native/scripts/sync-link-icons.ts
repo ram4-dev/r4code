@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - standalone icon generator runs outside Effect.
 // The native markdown renderer draws a link's icon from a raster image, so each source control
 // host's mark is rendered from its definition's artwork into a bundled PNG.
 import * as NodeFS from "node:fs";
@@ -15,7 +16,7 @@ const appDirectory = NodePath.resolve(
   "..",
 );
 const outputDirectory = NodePath.join(appDirectory, "assets/link-icons");
-const generatedModulePath = NodePath.join(appDirectory, "src/lib/markdownLinkIcons.generated.ts");
+const generatedModulePath = NodePath.join(appDirectory, "src/markdownLinkIcons.generated.ts");
 const sharp = NodeModule.createRequire(
   NodePath.resolve(appDirectory, "../../scripts/package.json"),
 )("sharp");
@@ -73,7 +74,7 @@ NodeFS.writeFileSync(
     .toSorted()
     .map(
       (kind) =>
-        `  ${/^\w+$/u.test(kind) ? kind : `"${kind}"`}: require("../../assets/link-icons/${kind}.png"),`,
+        `  ${/^\w+$/u.test(kind) ? kind : `"${kind}"`}: require("../assets/link-icons/${kind}.png"),`,
     )
     .join("\n")}\n};\n`,
 );

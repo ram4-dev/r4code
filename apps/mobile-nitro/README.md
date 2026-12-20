@@ -50,7 +50,7 @@ Native modules in `Modules/`:
   `apps/mobile`'s sandboxed-iframe and secret-envelope model unchanged. Android is a stub.
 - `T3Markdown`: the renderer from the enriched-markdown fork that `apps/mobile` uses, as a Nitro
   view. `scripts/vendor.sh` extracts the fork's iOS and C++ sources from
-  `apps/mobile/deps/*.tgz` into the module's ignored `vendor/` (it is not a pnpm dependency
+  `packages/mobile-native/deps/*.tgz` into the module's ignored `vendor/` (it is not a pnpm dependency
   because it peers on `react-native`), then fetches the pinned tree-sitter runtime and grammars
   for syntax highlighting with the fork's `vendor-grammars.mjs`; run it before `nitro-ui
   prepare`. `native/` replaces the Fabric component with a plain `UIView` and shims the few React
@@ -63,10 +63,10 @@ Native modules in `Modules/`:
   (`src/features/review`), and its visible-range highlighting (`useNativeReviewDiffHighlighting`),
   fed by `setOnVisibleRowRange`. Android is a stub.
 - `T3Highlights`: `apps/mobile`'s @pierre/highlights lexer as a C++ HybridObject. `lexer/` links
-  `apps/mobile/modules/t3-highlights`' C sources instead of copying them, and builds them with its
+  `packages/mobile-native/modules/t3-highlights`' C sources instead of copying them, and builds them with its
   podspec's flags (`-O2` in every configuration, gnu99, the `WASM_RT_*` defines). iOS only; on
   Android code renders as plain text.
-- `T3Terminal`: `apps/mobile`'s libghostty-vt terminal (`modules/t3-terminal/ios` and `android`) as a HybridView.
+- `T3Terminal`: the shared libghostty-vt terminal (`packages/mobile-native/modules/t3-terminal/ios` and `android`) as a HybridView.
   `Vendor` links that module's `ghostty-vt.xcframework` as a SwiftPM binary target, and `core/`
   holds the view, ported off Expo, in its own target without C++ interop. The xcframework has no
   x86_64 simulator slice, so the project excludes that architecture for the simulator. Output goes
@@ -88,7 +88,7 @@ xcrun simctl launch <udid> com.t3tools.nitrotrial.dev -NitroUIDevServerURL http:
 It works like `apps/mobile`'s `mobile:install` (see that README for the cache, `--session`,
 `--prepare` and the `T3_NATIVE_CLIENT_*` switches), with this app's own fingerprint:
 `node scripts/native-fingerprint.ts <ios|android>` hashes `ios/` or `android/`, `Modules/` with the
-sources it links from `apps/mobile`, the SVGs under `src/` (a Debug app draws them from its own
+sources it links from `packages/mobile-native`, the SVGs under `src/` (a Debug app draws them from its own
 resources), `app.json`, the Nitro UI patches and the locked Nitro UI and Hermes versions. Any other
 change under `src/` or in a shared package keeps the fingerprint, and the installed app. On a miss the `Mobile Dev Client` workflow builds it once for everyone; a build on
 this machine goes to `.nitro/build`, so the next one is incremental.

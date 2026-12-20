@@ -16,6 +16,7 @@ const INERT = [
 const RUNS_EVERYTHING = [
   /^packages\/shared\/src\/(HostProcess|testing\/(longTempDir|providerEnv|gitEnv|gitRepositoryEnv))\.ts$/,
   /^apps\/mobile\/deps\//,
+  /^packages\/mobile-native\/deps\//,
 ];
 
 // Includes cross-package reads absent from package.json dependencies.
@@ -29,19 +30,11 @@ const EXTRA_OWNERS = [
   [/^native\/libghostty-vt\//, ["@t3tools/web", "@t3tools/mobile-nitro"]],
   // apps/server/src/cloud/ConnectReachability.test.ts checks the guide's headings.
   [/^docs\/user\/t3-connect-troubleshooting\.md$/, ["t3"]],
-  // apps/mobile-nitro's native build and app-icons generator share these inputs from apps/mobile;
-  // the enumerated exceptions live in .ael/system.k (shared_mobile_build_inputs).
-  [/^apps\/mobile\/assets\/(?:link-icons|file-icons)\//, ["@t3tools/mobile-nitro"]],
-  [/^apps\/mobile\/modules\/(?:t3-highlights|t3-terminal)\//, ["@t3tools/mobile-nitro"]],
+  // The shared mobile i18n config is run from packages/mobile-native and covers both mobile apps.
   [
-    /^apps\/mobile\/modules\/t3-preview-tunnel\/ios\/T3SocksListener\.swift$/,
-    ["@t3tools/mobile-nitro"],
+    /^scripts\/gt\.config\.json$/,
+    ["@t3tools/mobile", "@t3tools/mobile-nitro", "@t3tools/mobile-native"],
   ],
-  [/^apps\/mobile\/scripts\/sync-pierre-file-icons\.mjs$/, ["@t3tools/mobile-nitro"]],
-  [/^apps\/mobile\/src\/components\/ui\/AppSymbol\.android\.tsx$/, ["@t3tools/mobile-nitro"]],
-  [/^apps\/web\/src\/pierre-icons\.ts$/, ["@t3tools/mobile-nitro"]],
-  // The shared mobile i18n config is read by apps/mobile's i18n:generate and checks both apps.
-  [/^scripts\/gt\.config\.json$/, ["@t3tools/mobile", "@t3tools/mobile-nitro"]],
 ];
 const RUST = /^native\/(resource-monitor|kde-snap-shot|hyprland-snap-shot)\//;
 
@@ -62,7 +55,7 @@ const TEST_ONLY_DEPS = {
 const BUILD_ONLY_DEPS = { t3: ["@t3tools/web"] };
 
 const MOBILE_NATIVE =
-  /^apps\/mobile\/.*\.(swift|kt|kts)$|^apps\/mobile\/(\.swiftlint\.yml|detekt\.yml|\.editorconfig|Brewfile)$|^scripts\/mobile-native-static-check\.ts$|^package\.json$|^\.github\/workflows\/ci\.yml$|^\.github\/scripts\/ci-changes\.cjs$|^\.github\/actions\/ci-changes\//;
+  /^(?:apps\/mobile|packages\/mobile-native)\/.*\.(swift|kt|kts)$|^apps\/mobile\/(\.swiftlint\.yml|detekt\.yml|\.editorconfig|Brewfile)$|^scripts\/mobile-native-static-check\.ts$|^package\.json$|^\.github\/workflows\/ci\.yml$|^\.github\/scripts\/ci-changes\.cjs$|^\.github\/actions\/ci-changes\//;
 
 // Startup, migration, settlement, and sidebar paths that decide whether an upgraded user's
 // threads show after launch. Build runs scripts/smoke-desktop-app.ts for them, so they do not

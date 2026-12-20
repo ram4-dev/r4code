@@ -8,9 +8,9 @@ import { useSyncExternalStore } from "react";
 
 export type MessageResolver = M;
 
-// Shared catalogs live in packages/client-runtime; scripts/gt.config.json scans both mobile apps,
-// so `vp run i18n:generate` from apps/mobile keeps both apps' keys. English is the source and
-// loads nothing.
+// Shared catalogs live in packages/client-runtime; scripts/gt.config.json scans both mobile apps
+// when GT runs from packages/mobile-native, so `vp run i18n:generate` from apps/mobile keeps both
+// apps' keys. English is the source and loads nothing.
 const CATALOGS: Readonly<Record<string, () => Promise<{ readonly default: unknown }>>> = {
   es: () =>
     import("@t3tools/client-runtime/i18n/translations/es.json", {

@@ -60,6 +60,7 @@ on:
     paths:
       - apps/mobile/**
       - packages/client-runtime/**
+      - packages/mobile-native/**
       - packages/contracts/**
       - packages/shared/**
       - assets/**

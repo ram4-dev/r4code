@@ -7,7 +7,7 @@
   resetting the registry drops listeners on mounted consumers that Metro will not rerender.
 - **Registry-scoped supervisors.** Environment supervisor scopes are children of the registry scope
   so interrupted startup or runtime replacement closes late arrivals instead of leaking sockets.
-- **Native module `file:` copies.** Modules under `apps/mobile/modules/` are `file:` dependencies
+- **Native module `file:` copies.** Modules under `apps/mobile/modules/` and `packages/mobile-native/modules/` are `file:` dependencies
   that pnpm copies into its virtual store. Gradle and CocoaPods compile the worktree directly, but
   Metro bundles the pnpm copy—run `vp i` after editing a local module's TypeScript or changes will
   not appear on device.

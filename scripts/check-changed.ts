@@ -567,6 +567,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       file === ".pnpmfile.cjs" ||
       file.startsWith("patches/") ||
       file.startsWith("apps/mobile/deps/") ||
+      file.startsWith("packages/mobile-native/deps/") ||
       file.startsWith("apps/web/deps/") ||
       path.basename(file) === "package.json",
   );
@@ -585,14 +586,21 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       yield* copy("package.json");
       yield* copy("pnpm-workspace.yaml");
       for (const pkg of packages) yield* copy(`${pkg.dir}/package.json`);
-      const modulesDir = "apps/mobile/modules";
-      if (yield* fs.exists(inRoot(modulesDir))) {
-        for (const entry of yield* fs.readDirectory(inRoot(modulesDir))) {
-          const manifest = `${modulesDir}/${entry}/package.json`;
-          if (yield* fs.exists(inRoot(manifest))) yield* copy(manifest);
+      for (const modulesDir of ["apps/mobile/modules", "packages/mobile-native/modules"]) {
+        if (yield* fs.exists(inRoot(modulesDir))) {
+          for (const entry of yield* fs.readDirectory(inRoot(modulesDir))) {
+            const manifest = `${modulesDir}/${entry}/package.json`;
+            if (yield* fs.exists(inRoot(manifest))) yield* copy(manifest);
+          }
         }
       }
-      for (const extra of ["apps/mobile/deps", "apps/web/deps", "patches", ".pnpmfile.cjs"]) {
+      for (const extra of [
+        "apps/mobile/deps",
+        "packages/mobile-native/deps",
+        "apps/web/deps",
+        "patches",
+        ".pnpmfile.cjs",
+      ]) {
         if (yield* fs.exists(inRoot(extra))) yield* copy(extra);
       }
       const result = yield* vp(["install", "--lockfile-only", "--ignore-scripts"], temp);
@@ -616,9 +624,13 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   ].filter((dir) => files.some((file) => file.startsWith(`${dir}/`)));
   // CI's Lint job checks the GT catalogs, which gt generates from these apps and the
   // packages they depend on.
-  const runI18n = ["@t3tools/desktop", "@t3tools/mobile", "@t3tools/web"].some((app) =>
-    affected.includes(app),
-  );
+  const runI18n = [
+    "@t3tools/desktop",
+    "@t3tools/mobile",
+    "@t3tools/mobile-native",
+    "@t3tools/mobile-nitro",
+    "@t3tools/web",
+  ].some((app) => affected.includes(app));
   const filters = (names: ReadonlyArray<string>) => names.flatMap((name) => ["--filter", name]);
   const typecheckWorkers = Math.min(concurrency, affected.length);
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);

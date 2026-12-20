@@ -46,6 +46,7 @@
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
+    "@t3tools/mobile-native": "workspace:*",
     "@types/react": "catalog:",
     "vite-plus": "catalog:"
   }

@@ -14,6 +14,7 @@ const native = vi.hoisted(() => ({
   isReady: vi.fn(() => true),
   getSystemIdleState: vi.fn((): "unknown" | "active" | "idle" | "locked" => "active"),
   listeners: new Map<string, () => void>(),
+  appListeners: new Map<string, () => void>(),
 }));
 const helper = vi.hoisted(() => ({
   calls: 0,
@@ -42,6 +43,8 @@ vi.mock("electron", () => ({
   app: {
     isReady: native.isReady,
     once: vi.fn(),
+    on: (event: string, listener: () => void) => native.appListeners.set(event, listener),
+    removeListener: (event: string) => native.appListeners.delete(event),
   },
   powerMonitor: {
     on: (event: string, listener: () => void) => native.listeners.set(event, listener),
@@ -103,6 +106,7 @@ const layerTest = (overrides: ElectronWindowOverrides = {}, platform: NodeJS.Pla
 beforeEach(() => {
   vi.clearAllMocks();
   native.listeners.clear();
+  native.appListeners.clear();
   native.isReady.mockReturnValue(true);
   native.getSystemIdleState.mockReturnValue("active");
   helper.calls = 0;
@@ -189,6 +193,47 @@ it.effect("keeps one surface resolution in flight while a pointer burst waits", 
     Effect.provide(
       layerTest({
         create: vi.fn(() => Effect.succeed(panel as unknown as Electron.BrowserWindow)),
+      }),
+    ),
+  );
+});
+
+it.effect("keeps the open panel height when the main window focuses", () => {
+  const panel = makePanel();
+  let signalLayout: (() => void) | null = null;
+  const layoutBroadcast = new Promise<void>((resolve) => {
+    signalLayout = resolve;
+  });
+  const sendAll = vi.fn(() =>
+    Effect.sync(() => {
+      signalLayout?.();
+    }),
+  );
+  return Effect.gen(function* () {
+    const notch = yield* DesktopNotch.DesktopNotch;
+    yield* notch.setPanel({
+      visible: true,
+      count: 1,
+      height: 300,
+      pointer: { x: 230, y: 100 },
+    });
+    expect(panel.setBounds).toHaveBeenLastCalledWith(
+      expect.objectContaining({ height: 300 }),
+      true,
+    );
+    panel.setBounds.mockClear();
+    const focus = native.appListeners.get("browser-window-focus");
+    expect(focus).toBeDefined();
+    focus!();
+    yield* Effect.promise(() => layoutBroadcast);
+    yield* Effect.yieldNow;
+    expect(panel.setBounds).toHaveBeenCalledTimes(1);
+    expect(panel.setBounds).toHaveBeenCalledWith(expect.objectContaining({ height: 300 }), true);
+  }).pipe(
+    Effect.provide(
+      layerTest({
+        create: vi.fn(() => Effect.succeed(panel as unknown as Electron.BrowserWindow)),
+        sendAll,
       }),
     ),
   );

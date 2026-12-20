@@ -99,6 +99,7 @@ export const make = Effect.gen(function* () {
   let lastIgnoreMouse: boolean | null = null;
   let lastIgnoreWindow: PanelWindow | null = null;
   let lastSurfaceKey: string | null = null;
+  let lastRendererHeight = 0;
   let displayPreference: NotchDisplayPreference = "main";
   const panelLock = yield* Semaphore.make(1);
 
@@ -255,6 +256,7 @@ export const make = Effect.gen(function* () {
       }
       if (lastSurface !== null && panel === null) lastSurface = null;
       lastSurfaceKey = null;
+      lastRendererHeight = 0;
     });
     applyMousePassthrough(window, surface, undefined);
     yield* Effect.promise(() =>
@@ -318,8 +320,10 @@ export const make = Effect.gen(function* () {
       }),
     );
   };
-  const broadcastLayout = Effect.fn("desktop.notch.broadcastLayout")(function* () {
-    const surface = yield* resolveSurface(0, true);
+  const broadcastLayout = Effect.fn("desktop.notch.broadcastLayout")(function* (
+    rendererHeight: number,
+  ) {
+    const surface = yield* resolveSurface(rendererHeight, true);
     lastSurfaceKey = null;
     yield* electronWindow.sendAll(NOTCH_ACCESSIBILITY_CHANGED_CHANNEL, toNotchLayout(surface));
     return surface;
@@ -329,8 +333,8 @@ export const make = Effect.gen(function* () {
       Semaphore.withPermit(
         panelLock,
         Effect.gen(function* () {
-          const surface = yield* broadcastLayout();
           const current = livePanel();
+          const surface = yield* broadcastLayout(current === null ? 0 : lastRendererHeight);
           if (current !== null) {
             lastSurface = surface;
             yield* Effect.sync(() => setPanelBounds(current, surface.bounds));
@@ -400,8 +404,10 @@ export const make = Effect.gen(function* () {
           if (!state.visible) {
             current?.hide();
             lastSurfaceKey = null;
+            lastRendererHeight = 0;
             return;
           }
+          lastRendererHeight = state.height;
           const surfaceKey = `${state.height}:${displayPreference}`;
           const cachedSurface = lastSurface;
           const reusedSurface = cachedSurface !== null && lastSurfaceKey === surfaceKey;
@@ -439,9 +445,10 @@ export const make = Effect.gen(function* () {
           if (!visible) {
             current?.hide();
             lastSurfaceKey = null;
+            lastRendererHeight = 0;
             return null;
           }
-          const surface = yield* resolveSurface(0, true);
+          const surface = yield* resolveSurface(current === null ? 0 : lastRendererHeight, true);
           lastSurface = surface;
           lastSurfaceKey = null;
           // The height belongs to the renderer's measurement, so opening only reveals the default.

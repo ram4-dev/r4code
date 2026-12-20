@@ -44,7 +44,7 @@
     "invariant.notch_display_is_owner_controlled": {
       "verifier_files": {
         "apps/server/src/notch/NotchDisplayRegistry.test.ts": {
-          "content_hash": "4701d8329501037f59450b3b482d3d108a5383325d081a877142d8542787a51e"
+          "content_hash": "79fd01351c2117a2e9ab54d4ceb6157fab90fd20f75e150dbac41286506b805a"
         },
         "apps/server/src/ws.test.ts": {
           "content_hash": "96b89137f043390c164981041a0c2973d231ee15e16f960d8456d270560ec00c"

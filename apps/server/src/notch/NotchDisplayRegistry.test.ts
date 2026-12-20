@@ -649,6 +649,14 @@ it.effect("t3_notch_display_set changes only the caller's own device through MCP
       () => clientScope({ linked: true }),
       () =>
         clientScope({
+          senderThread: {
+            environmentId: EnvironmentId.make("environment:peer"),
+            threadId: ThreadId.make("thread:peer"),
+            title: "Peer",
+          },
+        }),
+      () =>
+        clientScope({
           linked: true,
           senderThread: {
             environmentId: EnvironmentId.make("environment:peer"),

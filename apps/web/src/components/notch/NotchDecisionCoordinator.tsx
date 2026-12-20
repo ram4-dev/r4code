@@ -311,9 +311,11 @@ export function NotchDecisionCoordinator() {
 
   const applyServerNotchDisplay = useEffectEvent(
     (display: NotchDisplayPreference, revision: NotchDisplayRevision) => {
+      setNotchDisplayPreference(display);
+      if (display !== settings.display) {
+        void updateClientSettings({ notchDisplay: display });
+      }
       acknowledgeNotchDisplayRevision(revision);
-      if (display === settings.display) return;
-      void updateClientSettings({ notchDisplay: display });
     },
   );
 

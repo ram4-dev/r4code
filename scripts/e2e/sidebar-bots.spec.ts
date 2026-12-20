@@ -62,7 +62,8 @@ test("owner manages sidebar bots, mentions one to open its thread, and viewers s
   memberPage,
 }, testInfo) => {
   const suffix = suffixFor(testInfo);
-  const botName = `Sidebar Bot ${suffix}`;
+  const createdName = `Sidebar Bot ${suffix}`;
+  const botName = `Sidebar Bot Edited ${suffix}`;
   const botHandle = boardHandle(botName);
 
   await page.goto("/");
@@ -77,12 +78,12 @@ test("owner manages sidebar bots, mentions one to open its thread, and viewers s
   await newBot.click();
 
   const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("Name").fill(botName);
+  await dialog.getByLabel("Name").fill(createdName);
   await dialog.getByLabel("Instructions").fill("Answer sidebar mentions briefly.");
   await dialog.getByRole("button", { name: "Create bot", exact: true }).click();
   await expect(dialog).toHaveCount(0);
 
-  const row = botRow(bots, botName);
+  const row = botRow(bots, createdName);
   await expect(row).toBeVisible({ timeout: 15_000 });
   await expect(row.getByRole("button", { name: "Edit", exact: true })).toBeVisible();
   await expect(row.getByRole("button", { name: "Archive", exact: true })).toBeVisible();
@@ -93,6 +94,32 @@ test("owner manages sidebar bots, mentions one to open its thread, and viewers s
   await row.getByRole("button", { name: "Resume", exact: true }).click();
   await expect(row.getByText("Active", { exact: true })).toBeVisible({ timeout: 15_000 });
   await expect(row.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+
+  await row.getByRole("button", { name: "Edit", exact: true }).click();
+  const editDialog = page.getByRole("dialog");
+  await expect(editDialog.getByRole("heading", { name: `Edit ${createdName}` })).toBeVisible();
+  await editDialog.getByLabel("Name").fill(botName);
+  await editDialog.getByLabel("Instructions").fill("Answer edited sidebar mentions briefly.");
+  await editDialog.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(editDialog).toHaveCount(0);
+  const editedRow = botRow(bots, botName);
+  await expect(editedRow).toBeVisible({ timeout: 15_000 });
+  await expect(botRow(bots, createdName)).toHaveCount(0);
+
+  await editedRow.getByRole("button", { name: "Archive", exact: true }).click();
+  await expect(botRow(bots, botName)).toHaveCount(0, { timeout: 15_000 });
+  const showArchived = bots.getByRole("button", { name: /^Show archived \(\d+\)$/ });
+  await expect(showArchived).toBeVisible();
+  await showArchived.click();
+  const archivedRow = botRow(bots, botName);
+  await expect(archivedRow).toBeVisible({ timeout: 15_000 });
+  await expect(archivedRow.getByText("Archived", { exact: true })).toBeVisible();
+  await expect(archivedRow.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
+  await expect(archivedRow.getByRole("button", { name: "Restore", exact: true })).toBeVisible();
+  await archivedRow.getByRole("button", { name: "Restore", exact: true }).click();
+  const restoredRow = botRow(bots, botName);
+  await expect(restoredRow.getByText("Active", { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(restoredRow.getByRole("button", { name: "Edit", exact: true })).toBeVisible();
 
   await page.keyboard.press("ControlOrMeta+k");
   const palette = page.getByTestId("command-palette");
@@ -185,7 +212,7 @@ test("MCP bot tools create, list, update and pause a bot that the sidebar reflec
     home: e2e.home,
     origin: e2e.origin,
     tool: "t3_bot_list",
-    args: { projectId: project.id },
+    args: { projectId: project.id, environmentId: e2e.environmentId },
   });
   expectMcpSuccess(listResult);
   const listed = decodeBotsSnapshot(listResult.structuredContent);
@@ -246,4 +273,31 @@ test("MCP bot tools create, list, update and pause a bot that the sidebar reflec
   await expect(row).toBeVisible({ timeout: 15_000 });
   await expect(row.getByText("Paused", { exact: true })).toBeVisible({ timeout: 15_000 });
   await expect(row.getByRole("button", { name: "Resume", exact: true })).toBeVisible();
+
+  const archiveResult = await callMcpTool({
+    home: e2e.home,
+    origin: e2e.origin,
+    tool: "t3_bot_set_status",
+    args: { projectId: project.id, botId, status: "archived" },
+  });
+  expectMcpSuccess(archiveResult);
+  const archived = decodeBotResult(archiveResult.structuredContent);
+  expect(archived.bot.status).toBe("archived");
+
+  const archivedListResult = await callMcpTool({
+    home: e2e.home,
+    origin: e2e.origin,
+    tool: "t3_bot_list",
+    args: { projectId: project.id },
+  });
+  expectMcpSuccess(archivedListResult);
+  const archivedList = decodeBotsSnapshot(archivedListResult.structuredContent);
+  expect(archivedList.bots.find((bot) => bot.botId === botId)?.status).toBe("archived");
+
+  await expect(botRow(bots, renamedName)).toHaveCount(0, { timeout: 15_000 });
+  await bots.getByRole("button", { name: /^Show archived \(\d+\)$/ }).click();
+  const archivedRow = botRow(bots, renamedName);
+  await expect(archivedRow).toBeVisible({ timeout: 15_000 });
+  await expect(archivedRow.getByText("Archived", { exact: true })).toBeVisible();
+  await expect(archivedRow.getByRole("button", { name: "Restore", exact: true })).toBeVisible();
 });

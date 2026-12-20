@@ -1,4 +1,5 @@
 import {
+  OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   ProjectBotCreateInput,
   ProjectBotResult,
@@ -39,8 +40,8 @@ const botSettings = {
 
 const BotListTool = Tool.make("t3_bot_list", {
   description:
-    "List a project's bots, recent runs and events. Anyone who can read the project may list them; projectId defaults to your thread's project.",
-  parameters: Schema.Struct({ projectId }),
+    "List a project's bots, runs, events. Anyone who can read the project may list them; projectId defaults to your thread's project. For a linked environment, pass environmentId and its projectId.",
+  parameters: Schema.Struct({ environmentId: OrchestratorMcpEnvironmentTarget, projectId }),
   success: ProjectBotsSnapshot,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
@@ -53,7 +54,7 @@ const BotListTool = Tool.make("t3_bot_list", {
 
 const BotCreateTool = Tool.make("t3_bot_create", {
   description:
-    "Create a project bot. Owner-only: needs a live full-access/default thread or a full-access MCP client, not a linked environment or a bot's own run.",
+    "Create a project bot. Owner-only: live full-access/default thread or MCP client, not a linked environment or bot run.",
   parameters: Schema.Struct({ projectId, ...botSettings }),
   success: ProjectBotResult,
   failure: OrchestratorMcpFailure,
@@ -67,7 +68,7 @@ const BotCreateTool = Tool.make("t3_bot_create", {
 
 const BotUpdateTool = Tool.make("t3_bot_update", {
   description:
-    "Update a project bot's settings, and optionally its notes when notesVersion matches. Owner-only: needs a live full-access/default thread or a full-access MCP client, not a linked environment or a bot's own run.",
+    "Update a project bot's settings, and optionally its notes when notesVersion matches. Owner-only: live full-access/default thread or MCP client, not a linked environment or bot run.",
   parameters: Schema.Struct({
     projectId,
     botId: ProjectBotUpdateInput.fields.botId,
@@ -87,7 +88,7 @@ const BotUpdateTool = Tool.make("t3_bot_update", {
 
 const BotSetStatusTool = Tool.make("t3_bot_set_status", {
   description:
-    "Set a project bot's status to active, paused or archived. Owner-only: needs a live full-access/default thread or a full-access MCP client, not a linked environment or a bot's own run.",
+    "Set a project bot's status to active, paused or archived. Owner-only: live full-access/default thread or MCP client, not a linked environment or bot run.",
   parameters: Schema.Struct({
     projectId,
     botId: ProjectBotSetStatusInput.fields.botId,

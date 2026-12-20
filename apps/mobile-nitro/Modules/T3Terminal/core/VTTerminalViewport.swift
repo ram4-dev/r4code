@@ -1,1 +1,1 @@
-../../../../mobile/modules/t3-terminal/ios/VTTerminalViewport.swift
+../../../../../packages/mobile-native/modules/t3-terminal/ios/VTTerminalViewport.swift

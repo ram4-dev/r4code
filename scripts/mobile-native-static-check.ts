@@ -107,17 +107,21 @@ const excludedDirectories = new Set([
 const generatedNativeProjectDirectories = new Set(["android", "ios"]);
 
 const mobileAppRootUrl = new URL("../apps/mobile", import.meta.url);
-const appRoot = Effect.service(Path.Path).pipe(
-  Effect.flatMap((path) => path.fromFileUrl(mobileAppRootUrl)),
-  Effect.mapError(
-    (cause) =>
-      new NativeStaticCheckSourceDiscoveryError({
-        operation: "resolve-root",
-        path: mobileAppRootUrl.pathname,
-        cause,
-      }),
-  ),
-);
+const sharedMobileRootUrl = new URL("../packages/mobile-native", import.meta.url);
+const rootFromUrl = (url: URL) =>
+  Effect.service(Path.Path).pipe(
+    Effect.flatMap((path) => path.fromFileUrl(url)),
+    Effect.mapError(
+      (cause) =>
+        new NativeStaticCheckSourceDiscoveryError({
+          operation: "resolve-root",
+          path: url.pathname,
+          cause,
+        }),
+    ),
+  );
+const appRoot = rootFromUrl(mobileAppRootUrl);
+const sharedMobileRoot = rootFromUrl(sharedMobileRootUrl);
 
 const commandOutputOptions = {
   stdout: "inherit",
@@ -254,7 +258,11 @@ export const collectSources = Effect.fn("mobile-native-static-check.collectSourc
 const runNativeStaticChecks = Effect.fn("runNativeStaticChecks")(function* () {
   const path = yield* Path.Path;
   const root = yield* appRoot;
-  const sources = yield* collectSources(root, root);
+  const sharedRoot = yield* sharedMobileRoot;
+  const sources = [
+    ...(yield* collectSources(root, root)),
+    ...(yield* collectSources(sharedRoot, sharedRoot)),
+  ];
   const swiftSources = sources.filter((source) => path.extname(source) === ".swift");
   const kotlinSources = sources.filter((source) => {
     const extension = path.extname(source);

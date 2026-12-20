@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # Extracts the enriched-markdown fork's iOS and C++ sources into vendor/enrm for Package.swift, then
 # fetches the tree-sitter runtime and grammars its syntax highlighting compiles, pinned by the fork's
-# grammar-versions.json, and copies apps/mobile's link and file icons and the shared context-chip
+# grammar-versions.json, and copies the shared link and file icons and the shared context-chip
 # icons into vendor/icons for the link pills. The package is not a pnpm dependency here: it peers
 # on react-native, which this app does not have.
 set -euo pipefail
 module="$(cd "$(dirname "$0")/.." && pwd)"
 repo="$(cd "$module/../../../.." && pwd)"
-tarball="$repo/apps/mobile/deps/react-native-enriched-markdown-1.2.0-t3.20-f770272a.tgz"
+tarball="$repo/packages/mobile-native/deps/react-native-enriched-markdown-1.2.0-t3.20-f770272a.tgz"
 destination="$module/vendor/enrm"
 stamp="$destination/.tarball"
-linkIcons="$repo/apps/mobile/assets/link-icons"
-fileIcons="$repo/apps/mobile/assets/file-icons"
+linkIcons="$repo/packages/mobile-native/assets/link-icons"
+fileIcons="$repo/packages/mobile-native/assets/file-icons"
 sharedIcons="$repo/packages/client-runtime/assets/context-chip-icons"
 fingerprint="$(basename "$tarball") highlight math icons chips"
 if [[ -f "$stamp" && -d "$module/vendor/icons/link-icons" && -d "$module/vendor/icons/file-icons" && -d "$module/vendor/icons/context-chip-icons" && "$(cat "$stamp")" == "$fingerprint" ]]; then

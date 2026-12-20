@@ -141,7 +141,12 @@
         "@t3tools/mobile-terminal-native",
       ],
     },
-    "apps/mobile/modules/t3-highlights": {
+    "packages/mobile-native": {
+      // GT detects React Native from the manifest declarations, and app-icons resolves Tabler
+      // icons by component name through the shared package.
+      "ignoreDependencies": ["@tabler/icons-react-native", "gt", "gt-react-native"],
+    },
+    "packages/mobile-native/modules/t3-highlights": {
       // Nitrogen discovers HybridObject specifications by filename.
       "entry": ["src/*.nitro.ts!"],
     },

@@ -1,0 +1,19 @@
+{
+  "defaultLocale": "en",
+  "locales": ["es", "zh", "pt-BR", "fr", "de", "ja", "ko", "pl", "ru", "sv"],
+  "src": [
+    "../../apps/mobile/src/**/*.{ts,tsx}",
+    "../../apps/mobile-nitro/src/**/*.{ts,tsx}",
+    "../client-runtime/src/**/*.{ts,tsx}",
+    "../shared/src/**/*.{ts,tsx}",
+    "!../../apps/mobile/src/**/*.test.{ts,tsx}",
+    "!../../apps/mobile-nitro/src/**/*.test.{ts,tsx}",
+    "!../client-runtime/src/**/*.test.{ts,tsx}",
+    "!../shared/src/**/*.test.{ts,tsx}"
+  ],
+  "files": {
+    "gt": {
+      "output": "../client-runtime/src/i18n/translations/[locale].json"
+    }
+  }
+}

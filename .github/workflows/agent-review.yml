@@ -90,7 +90,7 @@ jobs:
           git remote add origin "https://github.com/$GITHUB_REPOSITORY"
           git -c protocol.version=2 fetch -q --no-tags --filter=blob:none origin "$BASE_SHA" "$HEAD_SHA"
           # .repos/ holds vendored read-only references the review does not need.
-          git sparse-checkout set --no-cone '/*' '!/.repos/' '!/apps/mobile/modules/t3-terminal/Vendor/**/*.a'
+          git sparse-checkout set --no-cone '/*' '!/.repos/' '!/packages/mobile-native/modules/t3-terminal/Vendor/**/*.a'
           git checkout -q --force --detach "$HEAD_SHA"
           git clean -qffdx
       - name: Prepare the review

@@ -29,7 +29,7 @@ jobs:
           sparse-checkout: |
             /*
             !/.repos/
-            !/apps/mobile/modules/t3-terminal/Vendor/**/*.a
+            !/packages/mobile-native/modules/t3-terminal/Vendor/**/*.a
           sparse-checkout-cone-mode: false
 
       # Fails before installing dependencies or calling the paid provider.

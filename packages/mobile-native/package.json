@@ -1,0 +1,48 @@
+{
+  "name": "@t3tools/mobile-native",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./android-symbols": {
+      "types": "./src/androidSymbols.ts",
+      "default": "./src/androidSymbols.ts"
+    },
+    "./markdown-file-icons": {
+      "types": "./src/markdownFileIcons.generated.ts",
+      "default": "./src/markdownFileIcons.generated.ts"
+    },
+    "./markdown-link-icons": {
+      "types": "./src/markdownLinkIcons.generated.ts",
+      "default": "./src/markdownLinkIcons.generated.ts"
+    },
+    "./pierre-file-icons": {
+      "types": "./src/pierreFileIconData.ts",
+      "default": "./src/pierreFileIconData.ts"
+    },
+    "./pierre-icons": {
+      "types": "./src/pierreIcons.ts",
+      "default": "./src/pierreIcons.ts"
+    }
+  },
+  "scripts": {
+    "i18n:generate": "gt generate",
+    "i18n:translate": "gt translate",
+    "sync:link-icons": "node scripts/sync-link-icons.ts",
+    "sync:pierre-icons": "node scripts/sync-pierre-file-icons.mjs",
+    "typecheck": "effect-tsgo tsrs --noEmit"
+  },
+  "dependencies": {
+    "@t3tools/client-runtime": "workspace:*"
+  },
+  "devDependencies": {
+    "@pierre/trees": "catalog:",
+    "@tabler/icons-react-native": "^3.44.0",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "gt": "3.0.0-samsara.16",
+    "gt-react-native": "12.0.0-samsara.15",
+    "react": "catalog:",
+    "react-native": "0.88.1"
+  }
+}

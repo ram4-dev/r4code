@@ -10,14 +10,14 @@ import * as NodeURL from "node:url";
 
 const APPS = [
   { dir: "apps/web", config: undefined },
-  { dir: "apps/mobile", config: "../../scripts/gt.config.json" },
+  { dir: "packages/mobile-native", config: undefined },
   { dir: "apps/desktop", config: undefined },
 ];
 const root = NodePath.resolve(import.meta.dirname, "..");
 let failed = false;
 
 const gtConfig = JSON.parse(
-  NodeFS.readFileSync(NodePath.join(root, "scripts/gt.config.json"), "utf8"),
+  NodeFS.readFileSync(NodePath.join(root, "packages/mobile-native/gt.config.json"), "utf8"),
 ) as { readonly defaultLocale?: unknown; readonly locales?: unknown };
 const gtConfigLocales =
   typeof gtConfig.defaultLocale === "string" && Array.isArray(gtConfig.locales)
@@ -33,7 +33,7 @@ if (
 ) {
   failed = true;
   console.error(
-    `scripts/gt.config.json locales (${gtConfigLocales?.join(", ") ?? "invalid"}) do not match packages/client-runtime SUPPORTED_LOCALES (${SUPPORTED_LOCALES.join(", ")}).`,
+    `packages/mobile-native/gt.config.json locales (${gtConfigLocales?.join(", ") ?? "invalid"}) do not match packages/client-runtime SUPPORTED_LOCALES (${SUPPORTED_LOCALES.join(", ")}).`,
   );
 }
 

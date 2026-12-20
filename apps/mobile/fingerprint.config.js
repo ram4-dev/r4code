@@ -22,5 +22,20 @@ module.exports = {
       filePath: "../../native/apple-speech/AppleSpeechEngine.swift",
       reasons: ["appleSpeech"],
     },
+    {
+      type: "dir",
+      filePath: "../../packages/mobile-native/modules/t3-highlights",
+      reasons: ["sharedMobileNative"],
+    },
+    {
+      type: "dir",
+      filePath: "../../packages/mobile-native/modules/t3-terminal",
+      reasons: ["sharedMobileNative"],
+    },
+    {
+      type: "file",
+      filePath: "../../packages/mobile-native/modules/t3-preview-tunnel/ios/T3SocksListener.swift",
+      reasons: ["sharedMobileNative"],
+    },
   ],
 };

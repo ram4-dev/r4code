@@ -2,7 +2,7 @@
 // Writes the custom glyphs src/ui/Icon.tsx draws in place of SF Symbols as bundled SVGs (React
 // Nitro has no runtime SVG), from the same artwork apps/mobile uses: the Tabler icons its iOS
 // AppSymbol swaps in, its BrowserAppIcon, and the Pierre file icons of its file tree and file
-// links (apps/mobile/scripts/sync-pierre-file-icons.mjs, here as vectors). Run after one changes:
+// links (packages/mobile-native/scripts/sync-pierre-file-icons.mjs, here as vectors). Run after one changes:
 //   vp run app-icons
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -10,13 +10,26 @@ import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-const pierreTrees = NodePath.join(
-  import.meta.dirname,
-  "../../mobile/node_modules/@pierre/trees/dist/index.js",
-);
-const requireFromMobile = NodeModule.createRequire(pierreTrees);
+import { ANDROID_SF_SYMBOL_ICON_NAMES } from "@t3tools/mobile-native/android-symbols";
+import {
+  PIERRE_FILE_ICON_COLORS as colors,
+  PIERRE_FILE_ICON_CUSTOM as customIcons,
+} from "@t3tools/mobile-native/pierre-file-icons";
+import { T3_FILE_ICON_SPRITE as customSprite } from "@t3tools/mobile-native/pierre-icons";
 
-// apps/mobile/src/components/ui/AppSymbol.tsx's CUSTOM_ICONS, plus the glyph names this app
+const sharedPackageDirectory = NodePath.resolve(
+  import.meta.dirname,
+  "../../../packages/mobile-native",
+);
+const pierreTrees = NodePath.join(
+  sharedPackageDirectory,
+  "node_modules/@pierre/trees/dist/index.js",
+);
+const requireFromShared = NodeModule.createRequire(
+  NodePath.join(sharedPackageDirectory, "package.json"),
+);
+
+// The CUSTOM_ICONS of the shared AppSymbol mapping, plus the glyph names this app
 // already used for them.
 const TABLER_GLYPHS: Record<string, string> = {
   "file.diff": "IconFileDiff",
@@ -38,7 +51,7 @@ function tablerIcon(component: string): {
   readonly nodes: ReadonlyArray<SvgNode>;
 } {
   const source = NodeFS.readFileSync(
-    requireFromMobile.resolve(`@tabler/icons-react-native/${component}`),
+    requireFromShared.resolve(`@tabler/icons-react-native/${component}`),
     "utf8",
   );
   const match = source.match(
@@ -81,13 +94,6 @@ const BROWSER_APP: ReadonlyArray<SvgNode> = [
   ["path", { d: "m12.4 11.4 7.5 2.6-3.4 1.6-1.5 3.6z", fill: "#000000", stroke: "none" }],
 ];
 
-/** An object literal from apps/mobile's Pierre icon script, so its colors stay the one source. */
-function scriptObject(source: string, name: string): Record<string, string> {
-  const literal = source.match(new RegExp(`const ${name} = (\\{[\\s\\S]*?\\n\\});`))?.[1];
-  if (literal === undefined) throw new Error(`Could not read ${name} from sync-pierre-file-icons`);
-  return new Function(`return ${literal};`)();
-}
-
 function spriteSymbol(sprite: string, id: string) {
   const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const match = sprite.match(new RegExp(`<symbol id="${escaped}"([^>]*)>([\\s\\S]*?)<\\/symbol>`));
@@ -108,18 +114,6 @@ function fileSvg(symbol: { body: string; viewBox: string }, color: string): stri
   );
 }
 
-const pierreScript = NodeFS.readFileSync(
-  NodePath.join(import.meta.dirname, "../../mobile/scripts/sync-pierre-file-icons.mjs"),
-  "utf8",
-);
-const colors = scriptObject(pierreScript, "colors");
-const customIcons = scriptObject(pierreScript, "customIcons");
-const webIcons = NodeFS.readFileSync(
-  NodePath.join(import.meta.dirname, "../../web/src/pierre-icons.ts"),
-  "utf8",
-);
-const customSprite = webIcons.match(/const T3_FILE_ICON_SPRITE = `([\s\S]*?)`;/)?.[1];
-if (customSprite === undefined) throw new Error("Could not read T3_FILE_ICON_SPRITE");
 const trees: { getBuiltInSpriteSheet: (set: string) => string } = await import(
   NodeURL.pathToFileURL(pierreTrees).href
 );
@@ -176,20 +170,11 @@ const ANDROID_EXTRA_SYMBOLS: ReadonlyArray<readonly [string, string]> = [
   ["xmark.circle", "IconCircleX"],
 ];
 
-// Android SF Symbol fallbacks from apps/mobile/src/components/ui/AppSymbol.android.tsx.
-const androidSymbolSource = NodeFS.readFileSync(
-  NodePath.join(import.meta.dirname, "../../mobile/src/components/ui/AppSymbol.android.tsx"),
-  "utf8",
-);
-const androidSymbolBlock =
-  androidSymbolSource.match(/const ANDROID_ICON_BY_SF_SYMBOL = \{([\s\S]*?)\n\} satisfies/)?.[1] ??
-  "";
-const androidSymbolMap = new Map<string, string>(ANDROID_EXTRA_SYMBOLS);
-for (const match of androidSymbolBlock.matchAll(
-  /^\s*(?:"([^"]+)"|([a-zA-Z0-9._-]+))\s*:\s*(Icon\w+)\s*,/gm,
-)) {
-  androidSymbolMap.set((match[1] ?? match[2])!, match[3]!);
-}
+// Android SF Symbol fallbacks shared with apps/mobile.
+const androidSymbolMap = new Map<string, string>([
+  ...ANDROID_EXTRA_SYMBOLS,
+  ...Object.entries(ANDROID_SF_SYMBOL_ICON_NAMES),
+]);
 const androidSymbolPairs = [...androidSymbolMap.entries()];
 NodeFS.mkdirSync(NodePath.join(directory, "android"), { recursive: true });
 const androidImports: string[] = [];

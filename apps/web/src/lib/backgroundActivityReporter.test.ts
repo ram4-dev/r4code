@@ -49,6 +49,7 @@ describe("layer", () => {
     const listeners = {
       addEventListener: target.addEventListener.bind(target),
       removeEventListener: target.removeEventListener.bind(target),
+      dispatchEvent: target.dispatchEvent.bind(target),
     };
     vi.stubGlobal("window", {
       ...listeners,
@@ -128,6 +129,49 @@ describe("layer", () => {
       );
       yield* TestClock.adjust("1 millis");
       expect(reports).toHaveLength(1);
+    }),
+  );
+
+  it.effect("does not let an offline remote delay the next report to the primary", () =>
+    Effect.gen(function* () {
+      const primaryId = EnvironmentId.make("environment-primary-offline-remote-test");
+      const remoteId = EnvironmentId.make("environment-remote-offline-test");
+      const entries = yield* SubscriptionRef.make(
+        new Map([
+          [primaryId, { target: { _tag: "PrimaryConnectionTarget" as const } }],
+          [remoteId, { target: { _tag: "BearerConnectionTarget" as const } }],
+        ]),
+      );
+      const primaryReports: Array<unknown> = [];
+      const primarySession = yield* SubscriptionRef.make<Option.Option<unknown>>(
+        Option.some({
+          client: {
+            [WS_METHODS.serverReportClientActivity]: (input: unknown) =>
+              Effect.sync(() => {
+                primaryReports.push(input);
+              }),
+          },
+        }),
+      );
+      const offlineSession = yield* SubscriptionRef.make<Option.Option<unknown>>(Option.none());
+      const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+        entries,
+        run: <A, E, R>(environmentId: EnvironmentId, effect: Effect.Effect<A, E, R>) =>
+          Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, {
+            target: { environmentId, label: "test" },
+            session: environmentId === primaryId ? primarySession : offlineSession,
+          } as unknown as EnvironmentSupervisor.EnvironmentSupervisor["Service"]),
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+      yield* Layer.build(
+        layer.pipe(Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry))),
+      );
+      yield* TestClock.adjust("1 second");
+      expect(primaryReports).toHaveLength(1);
+
+      (window as unknown as EventTarget).dispatchEvent(new Event("focus"));
+      yield* TestClock.adjust("1 second");
+      expect(primaryReports).toHaveLength(2);
     }),
   );
 

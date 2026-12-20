@@ -18,6 +18,7 @@ import {
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -265,8 +266,15 @@ export const layer = Layer.effectDiscard(
 
     const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
     const clock = yield* Clock.Clock;
-    const reportRequests = yield* Queue.sliding<void>(1);
-    const requestReport = () => Queue.offerUnsafe(reportRequests, undefined);
+    const reporters = new Map<
+      EnvironmentId,
+      { readonly queue: Queue.Queue<void>; readonly fiber: Fiber.Fiber<void> }
+    >();
+    const requestReport = () => {
+      for (const reporter of reporters.values()) {
+        Queue.offerUnsafe(reporter.queue, undefined);
+      }
+    };
     yield* Effect.acquireRelease(
       Effect.sync(() => {
         notchDisplayChanged = requestReport;
@@ -289,38 +297,60 @@ export const layer = Layer.effectDiscard(
     };
     const passiveListenerOptions = { passive: true } as const;
 
-    const report = Effect.gen(function* () {
+    const reportFor = (environmentId: EnvironmentId) =>
+      registry
+        .run(
+          environmentId,
+          Effect.gen(function* () {
+            yield* awaitRpcSession;
+            const entries = yield* SubscriptionRef.get(registry.entries);
+            const primaryEnvironmentId = [...entries].find(
+              ([, entry]) => entry.target._tag === "PrimaryConnectionTarget",
+            )?.[0];
+            const observedAtMs = yield* Clock.currentTimeMillis;
+            return yield* request(
+              WS_METHODS.serverReportClientActivity,
+              createActivityReport(
+                environmentId,
+                primaryEnvironmentId,
+                lastInteractionAtMs,
+                observedAtMs,
+              ),
+            );
+          }),
+        )
+        // Not `ignore`: tearing down an environment mid-request interrupts its report,
+        // and an interrupt leaking out here would end its reporting loop for good.
+        // The timeout covers a live connection that never answers, which would stall it.
+        .pipe(
+          Effect.timeout(`${REPORT_TIMEOUT_MS} millis`),
+          Effect.ignoreCause,
+          Effect.withSpan("web.backgroundActivity.report"),
+        );
+
+    // One reporting fiber per environment, so an offline remote waiting for its
+    // session cannot hold up reports to the primary environment.
+    const syncReporters = Effect.gen(function* () {
       const entries = yield* SubscriptionRef.get(registry.entries);
-      const primaryEnvironmentId = [...entries].find(
-        ([, entry]) => entry.target._tag === "PrimaryConnectionTarget",
-      )?.[0];
-      yield* Effect.forEach(
-        entries.keys(),
-        (environmentId) =>
-          registry
-            .run(
-              environmentId,
-              Effect.gen(function* () {
-                yield* awaitRpcSession;
-                const observedAtMs = yield* Clock.currentTimeMillis;
-                return yield* request(
-                  WS_METHODS.serverReportClientActivity,
-                  createActivityReport(
-                    environmentId,
-                    primaryEnvironmentId,
-                    lastInteractionAtMs,
-                    observedAtMs,
-                  ),
-                );
-              }),
-            )
-            // Not `ignore`: tearing down an environment mid-request interrupts its report,
-            // and an interrupt leaking out here would end the reporting loop for good.
-            // The timeout covers a live connection that never answers, which would stall it.
-            .pipe(Effect.timeout(`${REPORT_TIMEOUT_MS} millis`), Effect.ignoreCause),
-        { concurrency: "unbounded", discard: true },
-      );
-    }).pipe(Effect.withSpan("web.backgroundActivity.report"));
+      for (const environmentId of entries.keys()) {
+        if (reporters.has(environmentId)) continue;
+        const queue = yield* Queue.sliding<void>(1);
+        const fiber = yield* Stream.fromQueue(queue).pipe(
+          Stream.debounce("250 millis"),
+          Stream.runForEach(() => reportFor(environmentId)),
+          Effect.forkScoped,
+        );
+        reporters.set(environmentId, { queue, fiber });
+        Queue.offerUnsafe(queue, undefined);
+      }
+      for (const [environmentId, reporter] of reporters) {
+        if (entries.has(environmentId)) continue;
+        reporters.delete(environmentId);
+        yield* Fiber.interrupt(reporter.fiber);
+      }
+    });
+
+    yield* syncReporters;
 
     yield* Effect.acquireRelease(
       Effect.sync(() => {
@@ -349,12 +379,7 @@ export const layer = Layer.effectDiscard(
     );
 
     yield* SubscriptionRef.changes(registry.entries).pipe(
-      Stream.runForEach(() => Effect.sync(requestReport)),
-      Effect.forkScoped,
-    );
-    yield* Stream.fromQueue(reportRequests).pipe(
-      Stream.debounce("250 millis"),
-      Stream.runForEach(() => report),
+      Stream.runForEach(() => syncReporters.pipe(Effect.tap(() => Effect.sync(requestReport)))),
       Effect.forkScoped,
     );
     yield* Effect.sync(requestReport).pipe(

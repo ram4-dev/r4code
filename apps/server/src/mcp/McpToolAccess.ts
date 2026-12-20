@@ -525,10 +525,13 @@ export const writesOwnerOnly = <P, A, E, R>(
       Effect.gen(function* () {
         if (caller.scope.thread !== undefined) {
           const bots = yield* Effect.serviceOption(ProjectBotRegistry.ProjectBotRegistry);
-          if (
-            Option.isSome(bots) &&
-            (yield* bots.value.isBotThread(caller.scope.thread.threadId))
-          ) {
+          if (Option.isNone(bots)) {
+            return yield* new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message: `Cannot tell whether this thread is a project bot's run, so it cannot ${what}.`,
+            });
+          }
+          if (yield* bots.value.isBotThread(caller.scope.thread.threadId)) {
             return yield* new OrchestratorMcpFailure({
               code: "capability_denied",
               message: `This thread is a project bot's run, so it cannot ${what}.`,

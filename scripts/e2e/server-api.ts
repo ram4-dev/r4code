@@ -247,10 +247,47 @@ export async function updateServerSettings(
   await Effect.runPromise(program.pipe(Effect.provide(NodeServices.layer)));
 }
 
+export interface E2eProjectMember {
+  readonly memberId: string;
+  readonly name: string;
+  readonly grants: ReadonlyArray<{
+    readonly projectId: string;
+    readonly role: "editor" | "viewer";
+  }>;
+}
+
+export async function listProjectMembers(
+  home: string,
+  origin: string,
+): Promise<ReadonlyArray<E2eProjectMember>> {
+  const ticket = await mintWebSocketTicket(home, origin);
+  const protocolLayer = makeProtocolLayer(origin, ticket);
+
+  const program = Effect.gen(function* () {
+    const protocol = yield* Layer.build(protocolLayer);
+    const client = yield* RpcClient.make(WsRpcGroup).pipe(Effect.provideContext(protocol));
+    const result: unknown = yield* client[WS_METHODS.projectMembersList]({});
+    const members = isRecord(result) && Array.isArray(result.members) ? result.members : [];
+    return members.filter(isRecord).map((member): E2eProjectMember => ({
+      memberId: typeof member.memberId === "string" ? member.memberId : "",
+      name: typeof member.name === "string" ? member.name : "",
+      grants: Array.isArray(member.grants)
+        ? member.grants.filter(isRecord).map((grant) => ({
+            projectId: typeof grant.projectId === "string" ? grant.projectId : "",
+            role: grant.role === "editor" ? ("editor" as const) : ("viewer" as const),
+          }))
+        : [],
+    }));
+  }).pipe(Effect.scoped, Effect.orDie);
+
+  return Effect.runPromise(program.pipe(Effect.provide(NodeServices.layer)));
+}
+
 export async function upsertProjectMember(
   home: string,
   origin: string,
   input: {
+    readonly memberId?: string;
     readonly name: string;
     readonly grants: ReadonlyArray<{
       readonly projectId: string;
@@ -265,6 +302,7 @@ export async function upsertProjectMember(
     const protocol = yield* Layer.build(protocolLayer);
     const client = yield* RpcClient.make(WsRpcGroup).pipe(Effect.provideContext(protocol));
     const result: unknown = yield* client[WS_METHODS.projectMembersUpsert]({
+      ...(input.memberId === undefined ? {} : { memberId: ProjectMemberId.make(input.memberId) }),
       name: input.name,
       grants: input.grants.map((grant) => ({
         projectId: ProjectId.make(grant.projectId),

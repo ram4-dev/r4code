@@ -57,6 +57,7 @@ ael.Component("desktop") {
         ael.Use(ref.component("shared")) { purpose = "platform-neutral helpers" }
         ael.Use(ref.component("remote_access")) { purpose = "reaches a server through ssh or tailscale" }
         ael.Use(ref.component("tooling")) { purpose = "reuses the compile-cache tooling" }
+        ael.Use(ref.component("native")) { purpose = "reads macOS display notch geometry from the independent mac-notch helper" }
     ]
     forbids = [
         ael.Forbid(ref.component("web")) { reason = "Surfaces share code through packages/client-runtime, never by importing another surface." }
@@ -221,9 +222,9 @@ ael.Component("remote_access") {
 
 ael.Component("native") {
     title = "Native modules"
-    statement = "Rust crates used by the mobile apps and the desktop shell: speech, snapshots, terminal VT, browser secrets, and resource monitoring."
+    statement = "Native helper binaries and Rust crates used by the mobile apps and the desktop shell: speech, macOS notch geometry, snapshots, terminal VT, browser secrets, and resource monitoring."
     forbids = [
-        ael.Forbid(ref.component("server")) { reason = "Native crates are consumed by the apps through bindings; depending on the TypeScript server would invert the build order." }
+        ael.Forbid(ref.component("server")) { reason = "Native helpers and crates are consumed by the apps through bindings or private stdio; depending on the TypeScript server would invert the build order." }
     ]
 }
 
@@ -492,7 +493,7 @@ ael.Interface("t3_wire_protocol") {
     mechanism = "wire"
     compatibility = "Additive inside the monorepo: new fields are optional when an older server omits them, and existing clients keep decoding payloads they already know."
     delivery = "Reconnectable per-thread and per-project streams with cursors; an acknowledgement means the command's events committed, not that its effects finished."
-    description = "Payload schemas live in packages/contracts and both sides import them. Every RPC declares its required scope in clientRpcPermissions and then passes project-member rules on member sessions; subscriptions deliver only the state a client needs (r4code#24, #33, #34, #35, #40, #41, #45). The owner-only workflows.hooks and workflows.rotateHook RPCs list and rotate workflow hook bearer paths under access:write, are refused to member sessions by the member RPC default-deny rule, and return paths only to the owner; WorkflowHook keeps its workflow, name, and path fields (r4code#73)."
+    description = "Payload schemas live in packages/contracts and both sides import them. Every RPC declares its required scope in clientRpcPermissions and then passes project-member rules on member sessions; subscriptions deliver only the state a client needs. server.reportClientActivity also carries an optional notchAccessibility report (schema in packages/contracts/src/notchAccessibility.ts, imported by ClientActivityReportInput) that the server keeps in memory only and never persists. The owner-only workflows.hooks and workflows.rotateHook RPCs list and rotate workflow hook bearer paths under access:write, are refused to member sessions by the member RPC default-deny rule, and return paths only to the owner; WorkflowHook keeps its workflow, name, and path fields (r4code#24, #33, #34, #35, #40, #41, #45, #73, #81). server.reportClientActivity also carries an optional notchDisplay preference and the last applied subscribeNotchDisplay revision token (<boot id>:<counter>) so an owner or member can read the in-memory display state and change only devices reported by its own identity while the desktop applies the update live; subscribeNotchDisplay is an orchestration read-scoped subscription with the member environment rule and filters updates to the session's own attribution for owner and member sessions (r4code#81 v7, v8)."
 }
 
 ael.Interface("mcp_tool_surface") {
@@ -501,7 +502,7 @@ ael.Interface("mcp_tool_surface") {
     mechanism = "api"
     compatibility = "Every tool declares its access level statically and tools added without a declaration are refused; a tool whose declaration writes a thread, the board, or project bots also declares that it writes there, and one declared without that stamping requirement is refused just as a tool without an access declaration is. Every such call is stamped at the MCP dispatch edge with the calling run's member provenance or the unattributable marker, so a tool added later cannot bypass provenance by omitting a stamp. Every MCP tool that writes project bots, present or future, is owner-only and refuses member, unattributable, linked (including a call forwarded from a peer), and bot-run callers. Outside clients reach only the runtime-mode ceiling their approval allows."
     delivery = "MCP over HTTP at /mcp for OAuth clients and in-process session credentials for agent threads; arguments and results are schema-checked before dispatch."
-    description = "McpToolAccess checks each declaration and thread scope, outside clients get only the runtime-mode tools their approval allows, and shared projects and bot runs confine calls to their project and credentials. Every MCP write into a thread, the board, or project bots is stamped at the dispatch edge with the calling run's member stamp (owner absence for a run the owner started, and the owner for a threadless owner-approved client), or with the reserved unattributable marker when a thread call's run cannot be read; a write tool without the stamping declaration is refused at construction (r4code#13, #24, #34, #40, #49, #83). The project-bot tools list bots and runs for project readers and create, edit, or change a bot's status only for an owner-attributed full-access caller, matching the owner-only UI RPCs. The t3_workflow actions hooks and rotate_hook use the shared workflowCaller predicate as workflow resume and signal (r4code#72), accepting only kind owner (an unlinked, sender-thread-free threadless client) under the tool's full-access/default declaration (a full-access client or a full-access/default calling thread); member, unattributable, absent, linked (including peer-forwarded and sender-thread), bot-run, and agent-thread callers are refused before reading a path or changing a token, and owner is never derived from McpWriteProvenance or the write stamp alone (r4code#73). The read-only t3_environment_read result includes a required rehearsal boolean, true only when the server booted with serve --rehearsal, under the same environment-scoped read permission as its other fields; no MCP tool or RPC activates or leaves rehearsal, and no UI action exists for it (r4code#65)."
+    description = "McpToolAccess checks each declaration and thread scope, outside clients get only the runtime-mode tools their approval allows, and shared projects and bot runs confine calls to their project and credentials. Every MCP write into a thread, the board, or project bots is stamped at the dispatch edge with the calling run's member stamp (owner absence for a run the owner started, and the owner for a threadless owner-approved client), or with the reserved unattributable marker when a thread call's run cannot be read; a write tool without the stamping declaration is refused at construction (r4code#13, #24, #34, #40, #49, #83). The project-bot tools list bots and runs for project readers and create, edit, or change a bot's status only for an owner-attributed full-access caller, matching the owner-only UI RPCs. The t3_workflow actions hooks and rotate_hook use the shared workflowCaller predicate as workflow resume and signal (r4code#72), accepting only kind owner (an unlinked, sender-thread-free threadless client) under the tool's full-access/default declaration (a full-access client or a full-access/default calling thread); member, unattributable, absent, linked (including peer-forwarded and sender-thread), bot-run, and agent-thread callers are refused before reading a path or changing a token, and owner is never derived from McpWriteProvenance or the write stamp alone (r4code#73). The read-only t3_environment_read result includes a required rehearsal boolean, true only when the server booted with serve --rehearsal, under the same environment-scoped read permission as its other fields; no MCP tool or RPC activates or leaves rehearsal, and no UI action exists for it (r4code#65). The notch display tools expose the same per-device setting and values as Settings: t3_notch_display_read follows the owner/member scope of t3_notch_accessibility_read, while t3_notch_display_set is an identity-scoped write through McpToolAccess.writes that lets the owner change only owner-reported devices and an existing member change only their own, refusing read-only, cross-user, ambiguous clientId, linked, peer-forwarded, unattributable, bot-run, invalid, missing, and unknown-client calls and pushing the update live to the desktop (r4code#81 v7, v8)."
 }
 
 ael.Interface("sqlite_persisted_schema") {
@@ -924,6 +925,28 @@ ael.State(ref.component("server"), "thread_calls") {
     preserves = [ref.invariant("thread_call_ends_once"), ref.invariant("voice_quoted_result_blocks_tasks")]
 }
 
+ael.State(ref.component("server"), "notch_accessibility") {
+    title = "Desktop notch Accessibility states"
+    statement = "Holds connected desktop clients' reported macOS notch Accessibility states in memory, attributed to the owner or member session that reported each device."
+    form = "model"
+    persistence = "memory"
+    access = "owner_only"
+    concurrency = "single_owner"
+    description = "Introduced by r4code#81. The server keeps one entry per authenticated RPC connection and reported clientId while that connection is open; each entry holds granted, not-granted, not-requested, or unknown, the observed time, and the owner or member attribution derived from the session subject. A later report replaces the entry, closing the connection removes its entries, and a restart starts empty; nothing is written to SQLite, settings, or disk. The copy is informational only: no operation gate, lock rule, decision check, or background policy reads it, and a missing or unknown entry never blocks the notch or an answer (r4code#81)."
+    preserves = [ref.invariant("notch_accessibility_state_is_owner_or_member_readable")]
+}
+
+ael.State(ref.component("server"), "notch_display") {
+    title = "Desktop notch display preferences"
+    statement = "Holds connected desktop clients' reported and server-requested macOS notch display preference in memory for MCP reads, identity-scoped owner or member self-device writes, and live subscription updates."
+    form = "model"
+    persistence = "memory"
+    access = "owner_only"
+    concurrency = "single_owner"
+    description = "Introduced by r4code#81 v7 and hardened by v8. The server keeps one entry per authenticated RPC connection and reported clientId while that connection is open; each entry holds the reported display (main or automatic), an optional pending desired display with its server-issued revision token, the observed time, and the owner or member attribution derived from the session subject. The per-device Notch client setting remains the persisted source of truth on the device; the server copy is ephemeral and never written to SQLite, settings, or disk. A revision token is <server boot id>:<counter>, where the boot id is unique per server process and the counter increases monotonically within that boot, so a token from an earlier boot never acknowledges a pending update after a restart. A later report replaces the reported value, preserves a pending desired value unless the client reports a revision token equal to the pending token or reports the desired value, and closing the connection removes its entries; a restart starts empty. Reads return desired when pending, otherwise reported, and no lock rule or answer gate reads the copy (r4code#81 v7, v8)."
+    preserves = [ref.invariant("notch_display_is_owner_controlled")]
+}
+
 # ---------------------------------------------------------------------------
 # Operations: server boundary entry points for boards, bots, Q1, and V3 voice.
 # ---------------------------------------------------------------------------
@@ -1053,6 +1076,49 @@ ael.Operation(ref.component("server"), "run_voice_task") {
     preserves = [ref.invariant("voice_quoted_result_blocks_tasks")]
 }
 
+ael.Operation(ref.component("server"), "record_notch_accessibility") {
+    title = "Record notch Accessibility state"
+    statement = "Stores a desktop client's reported macOS notch Accessibility state in memory under its authenticated session attribution and clears it when that RPC connection closes."
+    description = "The existing server.reportClientActivity RPC over t3_wire_protocol carries an optional notchAccessibility field on ClientActivityReportInput, defined in packages/contracts/src/notchAccessibility.ts and accepted under the existing orchestration read scope and member environment rule. The handler records clientId, state, observedAt, and attribution derived from the session subject (owner or member:<id>) in the server's in-memory notch_accessibility state; a new report replaces the entry, the WebSocket finalizer removes the connection's entries, and nothing is persisted. The operation is informational and no gate reads it (r4code#81)."
+    writes = [ref.component("server").state("notch_accessibility")]
+    preserves = [ref.invariant("notch_accessibility_state_is_owner_or_member_readable")]
+}
+
+ael.Operation(ref.component("server"), "read_notch_accessibility") {
+    title = "Read notch Accessibility states"
+    statement = "Returns the in-memory desktop notch Accessibility states visible to the caller through the read-only t3_notch_accessibility_read MCP tool."
+    description = "The EnvironmentToolkit's t3_notch_accessibility_read MCP tool takes an optional clientId and returns devices with clientId, state, observedAt, and attribution. Because a read has no write dispatch stamp, the handler derives provenance explicitly and never takes missing or unreadable provenance as the owner: a linked client, a peer-forwarded senderThread, or a thread whose shell carries linkOrigin is refused with capability_denied even at full access; a missing shell, active run, run row, or unreadable projection and a threadless scope without a client are also refused. A readable owner run with no member stamp or a threadless owner-approved client is the owner and sees every connected desktop entry; an existing member in ProjectMemberGrants sees only entries reported by that member's sessions; an unattributable marker, removed member, or absent attribution is refused with capability_denied. The tool is read-only, never triggers the macOS Accessibility prompt, never writes state, and no operation or UI gate reads this state (r4code#81)."
+    reads = [ref.component("server").state("notch_accessibility")]
+    preserves = [ref.invariant("notch_accessibility_state_is_owner_or_member_readable")]
+}
+
+ael.Operation(ref.component("server"), "record_notch_display") {
+    title = "Record notch display preference"
+    statement = "Stores a desktop client's reported macOS notch display preference and revision acknowledgment in memory under its authenticated session attribution and clears it when that RPC connection closes."
+    description = "The existing server.reportClientActivity RPC over t3_wire_protocol carries optional notchDisplay (main or automatic) and notchDisplayRevision fields on ClientActivityReportInput, accepted under the existing orchestration read scope and member environment rule; no new report RPC is added. The handler records clientId, the reported display, the acknowledged server update revision token when present, observedAt, and attribution derived from the session subject in the server notch_display state. A newer report replaces the reported value, keeps a pending desired display unless the client acknowledges the exact pending boot-scoped revision token or reports the desired value, and the WebSocket finalizer removes the connection's entries; nothing is persisted and an old token from another server boot never clears a new pending update after a restart. No lock rule or answer gate reads this state (r4code#81 v7, v8)."
+    writes = [ref.component("server").state("notch_display")]
+    preserves = [ref.invariant("notch_display_is_owner_controlled")]
+}
+
+ael.Operation(ref.component("server"), "read_notch_display") {
+    title = "Read and subscribe to notch display preferences"
+    statement = "Returns the in-memory desktop notch display preferences visible to the caller through the read-only t3_notch_display_read MCP tool and streams pending or requested display updates over subscribeNotchDisplay."
+    description = "The EnvironmentToolkit's t3_notch_display_read MCP tool takes an optional clientId and returns devices with clientId, display (main or automatic), observedAt, and attribution, reporting a pending desired display while one awaits acknowledgment. It shares the explicit owner/member provenance of t3_notch_accessibility_read: linked clients, peer-forwarded senderThread calls, linked-environment threads, missing or unreadable shells, active runs, or run rows, threadless scopes without a client, removed members, unattributable markers, and absent attribution are refused with capability_denied; an owner run with no member stamp or a threadless owner-approved client sees every device while an existing member in ProjectMemberGrants sees only entries attributed to that member. The subscribeNotchDisplay WebSocket subscription requires the orchestration read scope and member environment rule, accepts a clientId, emits any pending desired display first and then live updates with a boot-scoped revision token, and filters updates so each subscribed session receives only updates attributed to its own identity (owner for an owner session, that member for a member session). The tools and subscription never trigger the Accessibility prompt and no lock rule or answer gate reads the display copy (r4code#81 v7, v8)."
+    reads = [ref.component("server").state("notch_display")]
+    preserves = [ref.invariant("notch_display_is_owner_controlled")]
+}
+
+ael.Operation(ref.component("server"), "set_notch_display") {
+    title = "Set notch display preference"
+    statement = "Changes one of the caller's own connected desktop clients' macOS notch display preference through the identity-scoped t3_notch_display_set MCP tool, validates the same main and automatic values as the UI, and pushes the update live over subscribeNotchDisplay."
+    description = "The EnvironmentToolkit's t3_notch_display_set MCP tool takes an optional clientId and a required display validated by the NotchDisplayPreference contract to exactly main or automatic, matching the Settings options and the desktop contract; invalid values fail schema validation before the handler. It is declared with McpToolAccess.writes and resolves the caller with resolveNotchDeviceView, so read-only MCP clients, linked or peer-forwarded callers, linked-environment threads, bot runs refused by sharedProjectConfinement, unattributable or unreadable callers, and removed members fail with capability_denied or the read-only refusal. NotchDisplayRegistry.set scopes entries by the caller's owner or member identity, not by clientId alone: the owner changes only devices attributed to the owner and an existing member changes only devices attributed to that member. A device reported by another user, a clientId reported by more than one user (ambiguous), an unknown clientId, a caller with no own connected device, or multiple own devices without clientId fail closed with capability_denied or invalid_request without changing state. A successful call sets the pending desired display on matching caller-attributed entries, advances a server-boot-scoped revision token (<boot id>:<counter>), publishes only a caller-attributed update over subscribeNotchDisplay, and returns the resulting device; a report acknowledging the exact pending token or already matching the desired value clears the pending update, while a stale report or a token from an earlier server boot cannot overwrite it (r4code#81 v7, v8)."
+    reads = [ref.component("server").state("notch_display")]
+    writes = [ref.component("server").state("notch_display")]
+    pre = ["The caller resolves as the owner or an existing member, is not a read-only client, linked caller, peer-forwarded caller, or bot run, and names (or has exactly one of) its own connected desktop clients.", "The display value is main or automatic."]
+    post = ["Only caller-attributed desktop entries hold the requested pending desired display with a newer boot-scoped revision token and the matching subscribers receive it live; other-user, ambiguous-clientId, read-only, linked, unattributable, invalid, missing, and unknown-client calls leave the stored state unchanged, and an old-boot revision token cannot clear a pending update."]
+    preserves = [ref.invariant("notch_display_is_owner_controlled")]
+}
+
 # ---------------------------------------------------------------------------
 # Anchors and verifiers for the server, persistence, and MCP contracts.
 # Guide: anchor a narrow named function or class, never a const whose initializer is a whole
@@ -1068,6 +1134,8 @@ impl.Bind(ref.interface("t3_wire_protocol")) {
         impl.file("packages/contracts/src/projectBots.ts", purpose = "Defines bot, run, notes, and tool-override payloads.")
         impl.file("packages/contracts/src/workflow.ts", purpose = "Defines workflow questions and answers with askedAt.")
         impl.file("packages/contracts/src/threadCall.ts", purpose = "Defines thread call start, hangup, and event payloads.")
+        impl.file("packages/contracts/src/background.ts", purpose = "Defines ClientActivityReportInput, which carries the optional notchAccessibility state report and notchDisplay preference and revision acknowledgment.")
+        impl.file("packages/contracts/src/notchDisplay.ts", purpose = "Defines the main and automatic notch display preference, device, and revisioned update payloads.")
     ]
 }
 
@@ -1281,6 +1349,54 @@ impl.Bind(ref.component("server").operation("run_voice_task")) {
     ]
 }
 
+impl.Bind(ref.component("server").operation("record_notch_accessibility")) {
+    code = [
+        impl.file("apps/server/src/ws.ts", purpose = "Records the optional notchAccessibility activity report and clears it with the RPC connection.")
+        impl.file("packages/contracts/src/background.ts", purpose = "Carries the optional notchAccessibility field on ClientActivityReportInput.")
+    ]
+}
+
+impl.Bind(ref.component("server").operation("read_notch_accessibility")) {
+    code = [
+        impl.file("apps/server/src/mcp/toolkits/environment/tools.ts", purpose = "Declares the read-only t3_notch_accessibility_read MCP tool in EnvironmentToolkit.")
+        impl.file("apps/server/src/mcp/toolkits/environment/handlers.ts", purpose = "Enforces owner/member/unattributable scope for t3_notch_accessibility_read and returns the in-memory device states.")
+    ]
+}
+
+impl.Bind(ref.component("server").state("notch_display")) {
+    code = [
+        impl.symbol("NotchDisplayRegistry", file = "apps/server/src/notch/NotchDisplayRegistry.ts", purpose = "Keeps reported and desired notch display preferences in memory per connection with identity-scoped writes, boot-scoped revision tokens, and identity-filtered live updates.")
+    ]
+}
+
+impl.Bind(ref.component("server").operation("record_notch_display")) {
+    code = [
+        impl.file("apps/server/src/ws.ts", purpose = "Records the optional notchDisplay preference and revision acknowledgment and clears it with the RPC connection.")
+        impl.file("packages/contracts/src/background.ts", purpose = "Carries the optional notchDisplay and notchDisplayRevision fields on ClientActivityReportInput.")
+        impl.file("apps/server/src/notch/NotchDisplayRegistry.ts", purpose = "Keeps the reported display and pending desired update with exact boot-scoped revision token acknowledgment.")
+    ]
+}
+
+impl.Bind(ref.component("server").operation("read_notch_display")) {
+    code = [
+        impl.file("apps/server/src/mcp/toolkits/environment/tools.ts", purpose = "Declares the read-only t3_notch_display_read MCP tool in EnvironmentToolkit.")
+        impl.file("apps/server/src/mcp/toolkits/environment/handlers.ts", purpose = "Enforces owner/member/unattributable scope for t3_notch_display_read and returns the in-memory display preferences.")
+        impl.file("apps/server/src/ws.ts", purpose = "Serves the subscribeNotchDisplay stream filtered by owner or member attribution.")
+        impl.file("packages/contracts/src/rpc.ts", purpose = "Declares the subscribeNotchDisplay RPC payload and revisioned update event.")
+    ]
+}
+
+impl.Bind(ref.component("server").operation("set_notch_display")) {
+    code = [
+        impl.file("apps/server/src/mcp/toolkits/environment/tools.ts", purpose = "Declares the identity-scoped t3_notch_display_set MCP tool with main or automatic validation.")
+        impl.file("apps/server/src/mcp/toolkits/environment/handlers.ts", purpose = "Resolves owner or member attribution and writes only the caller's own devices through NotchDisplayRegistry.")
+        impl.file("apps/server/src/notch/NotchDisplayRegistry.ts", purpose = "Scopes writes to the caller identity, refuses cross-user and ambiguous clientIds, records the desired display with a boot-scoped revision token, and publishes caller-attributed live updates.")
+        impl.file("apps/server/src/ws.ts", purpose = "Delivers notch display updates filtered to the subscribed session's own identity over subscribeNotchDisplay.")
+        impl.file("apps/server/src/mcp/sharedProjectConfinement.ts", purpose = "Refuses t3_notch_display_set to bot runs.")
+        impl.file("apps/server/src/mcp/McpToolAccess.ts", purpose = "Lets the write declaration carry its linked-caller refusal message and stamps caller provenance.")
+    ]
+}
+
 # ---------------------------------------------------------------------------
 # Interfaces: desktop bridge and the main-window to notch-panel channel.
 # ---------------------------------------------------------------------------
@@ -1290,7 +1406,7 @@ ael.Interface("desktop_bridge_ipc") {
     statement = "Exposes privileged desktop operations to the main renderer and pushes screen-lock changes to every renderer."
     mechanism = "api"
     compatibility = "Preload bridge methods typed in packages/contracts/src/ipc.ts; privileged invocations accept only the main window's webContents, while lock broadcasts reach every renderer."
-    description = "DesktopIpc rejects invocations from any sender other than the main window; the notch panel is not a trusted sender and only observes the pushed lock event (r4code#10, #45)."
+    description = "DesktopIpc rejects invocations from any sender other than the main window; the notch panel is not a trusted sender and only observes pushed lock events. It also carries the main window's notch layout, native surface state including the per-device display preference, and notch Accessibility permission queries and requests (r4code#10, #45, #81, v6)."
 }
 
 ael.Interface("notch_view_channel") {
@@ -1298,8 +1414,9 @@ ael.Interface("notch_view_channel") {
     statement = "Shares a per-app-run token channel where the main window publishes notch views and the panel posts interactions."
     mechanism = "wire"
     compatibility = "The host passes a random per-app-run token in the notch window's #/notch?channel= query; a renderer without the token cannot join the channel."
-    delivery = "The main window posts the latest view and panel height updates; the panel posts interactions and a ready message, and listens for pushed lock changes without calling privileged IPC."
-    description = "The main window's NotchDecisionCoordinator decides views, answers, thread opening, and notifications while the panel only draws and reports back (r4code#10/PR #45)."
+    delivery = "The main window posts the latest view, notch layout, and panel height updates; the panel posts interactions and a ready message, and listens for pushed lock changes without calling privileged IPC."
+    description = "The main window's NotchDecisionCoordinator decides views, answers, thread opening, and notifications while the native-hosted panel only draws the notch-anchored surface and reports back (r4code#10/PR #45, r4code#81)."
+    rationale = "The view channel is internal to one app run: only the main window and the panel it spawned share the random token, so adding the notch layout to delivered views is an intentional internal delivery change with no external callers."
 }
 
 # ---------------------------------------------------------------------------
@@ -1309,7 +1426,7 @@ ael.Interface("notch_view_channel") {
 ael.Decision("notch_panel_is_untrusted_view") {
     title = "Notch panel is an untrusted view"
     statement = "The notch panel draws views over a per-run token channel and follows pushed lock changes without privileged IPC."
-    description = "Introduced by r4code#10 and implemented in PR #45 on top of r4code#8. The desktop host loads the web app's #/notch route in a transparent auxiliary window with a per-app-run channel token; the main window's NotchDecisionCoordinator owns decisions, answers, thread opening, and notifications. The panel never calls privileged desktop IPC because the bridge rejects any sender but the main window; it posts interactions and its measured height over the BroadcastChannel and only listens to pushed lock changes. Notch settings are per-device, opt-in, and cover notch, notifications, or both with silence and expiry; notifications announce and open a thread but never answer because free text cannot pick an option."
+    description = "Introduced by r4code#10 and implemented in PR #45 on top of r4code#8. The desktop host loads the web app's #/notch route in a transparent auxiliary window with a per-app-run channel token; the main window's NotchDecisionCoordinator owns decisions, answers, thread opening, and notifications. The panel never calls privileged desktop IPC because the bridge rejects any sender but the main window; it posts interactions and its measured height over the BroadcastChannel and only listens to pushed lock changes. Notch settings are per-device, opt-in, and cover notch, notifications, or both with silence and expiry; notifications announce and open a thread but never answer because free text cannot pick an option. r4code#81 keeps this trust boundary when the same view is hosted in a native macOS panel anchored to the notch."
     rationale = "The panel loads the web app but is not the trusted main renderer; keeping state, permission checks, and answering in the main window while a per-run token gates the view channel prevents another renderer of the same origin from posting answers or reading decision text through the panel."
     rejected_alternatives = {
         notification_reply = "Electron notification reply is free text and cannot select one of a question's options, so notifications only announce and open the thread."
@@ -1319,12 +1436,119 @@ ael.Decision("notch_panel_is_untrusted_view") {
     governs = [ref.component("desktop"), ref.component("web"), ref.component("contracts")]
 }
 
+ael.Decision("notch_surface_is_native_panel") {
+    title = "Notch surface is a native macOS panel"
+    statement = "The macOS notch decision surface is a non-activating native panel anchored to the hardware notch cutout or a simulated notch at the top center of the selected display, rendered by the existing untrusted web view."
+    description = "Introduced by r4code#81, extended by its v6 simulated-notch design. The desktop host opens the notch renderer in a frameless transparent BrowserWindow created as a macOS panel (non-activating panel style, joined to all Spaces and floating over full-screen apps) at the status-bar level instead of the screen-saver level. The macOS helper implements its behavior against public AppKit APIs, reading each display's safe-area top, auxiliary top areas, menu bar height, frame, and primary flag. R4Code is GPL-3.0-only since 57285cf (r4code#87); vorssaint-utils is GPL-3.0-or-later, so v6 may reuse its code for the helper or simulated notch only if every derived file keeps its original copyright and SPDX-License-Identifier: GPL-3.0-or-later header and adds the adaptation line required by docs/r4code/licencia.md; vorssaint brands and assets are not copied. The helper is spawned from the app bundle by absolute path, never resolved through PATH; if it is missing, exits non-zero, times out, or returns malformed or incomplete output, every display is treated as having no hardware cutout and the host uses the simulated notch on the selected display or the conservative layout. The host selects one display at a time: the macOS main display by default, or a hardware-notch display first under the automatic display setting, and uses a simulated notch on any selected display without a hardware cutout, including external monitors. It centers the panel on the hardware cutout or on the simulated notch at the display's top center, and repositions or re-selects when displays change, including the built-in display disappearing when the lid closes. Collapsed and expanded bounds follow the renderer's measured surface, undrawn areas stay click-through so menu bar items stay clickable, and transitions animate from the notch. The panel still loads the web app at #/notch over the per-app-run channel and remains an untrusted view with no privileged desktop IPC. The implementation PR compares the new code against vorssaint and records that no clone remains."
+    rationale = "A regular always-on-top overlay window centered on the primary display looks like a floating rectangle, covers the menu bar and status items, does not know the hardware cutout, activates like a normal window, and breaks on full-screen Spaces or outer displays; a native panel anchored with AppKit notch geometry gives the Dynamic Island behavior while reusing the tested renderer, channel, lock redaction, and Playwright coverage instead of duplicating the decision UI in SwiftUI or WKWebView. On displays without a physical cutout, the same native panel and the same renderer draw a simulated notch at the top center so external monitors behave like the built-in notched display instead of losing the decision surface."
+    rejected_alternatives = {
+        screen_saver_overlay = "The N1 window sits at screen-saver level as a generic window, so it floats above the menu bar instead of belonging to the notch band, activates like a normal window, ignores the physical cutout, and does not track displays or Spaces natively."
+        native_swiftui_panel = "A separate Swift NSPanel with SwiftUI or WKWebView content would duplicate the decision UI, translations and accessibility or need a new bridge, would not be drivable by Playwright over Electron, and a helper process would hold its own Accessibility identity."
+        copied_gpl_source = "Before r4code#115, r4code was MIT and copying vorssaint-utils GPL-3.0 code would have changed the repository license; r4code is now GPL-3.0-only and vorssaint-utils is GPL-3.0-or-later, so reused code is allowed only when every derived file keeps its original copyright and SPDX header and adds the adaptation line from docs/r4code/licencia.md, and vorssaint brands or assets are not copied."
+        electron_window_only = "Changing only Electron window flags still cannot read safeAreaInsets or auxiliary top areas, so it would keep guessing the notch from the menu bar height and stay blind to the hardware cutout and external displays."
+        resolve_helper_on_path = "Resolving the helper through PATH could execute an unrelated binary or a test double; the host launches only the bundled helper by absolute path and falls back to the simulated or conservative layout when it fails."
+    }
+    governs = [ref.component("desktop"), ref.component("native"), ref.component("web"), ref.component("contracts")]
+}
+
+ael.Decision("notch_display_selection") {
+    title = "The notch picks one display and simulates the cutout there"
+    statement = "On macOS the notch surface targets one display: the main display by default, with its hardware cutout when present and a simulated notch otherwise, or a hardware-notch display first when the automatic display setting is selected; the same per-device setting is readable and self-device writable through MCP and reaches the desktop live."
+    description = "Introduced by r4code#81 v6 as a design change over v5 and extended by v7 to an agent-first MCP read/write path with live sync. On a display without a hardware notch (an external monitor, a Mac without a camera housing, or the fallback when the helper is unavailable) DesktopNotch anchors the same native panel at the top center of that display with a simulated notch zone 180 points wide and the menu bar tall, exposing the same layout band, panel bounds, click-through hit testing, lock redaction, Spaces behavior, and Accessibility state as the hardware cutout. The simulator applies to any display Electron reports and the helper lists without a hardware cutout, not only the primary display. Display choice is a per-device client setting named notchDisplay with two values: main (default) always uses the macOS main/menu-bar display (the primary display Electron reports, matched to the helper by display id), using its hardware cutout if it has one and a simulated notch if it does not; automatic prefers a connected display with a hardware notch (the main one among notched displays when several exist), otherwise it uses the main display. Only one panel and one decision surface exist at a time. Focus or pointer following and panels on every display are rejected so a live question never jumps between monitors or duplicates across them. With the Mac lid open, the built-in notched display is just another display reported by the helper: under main the notch follows whichever display is the macOS main display (so an external main display gets the simulated notch and the built-in hardware notch is not drawn at the same time), while under automatic the connected built-in hardware notch takes priority and the external display is used only when no notched display exists. With the lid closed, the built-in display disappears from the display list and selection falls back to the main external display with the simulated notch under both settings. When displays are added, removed, or change metrics, the host re-resolves the selected display and moves the panel or uses the fallback; when the helper is missing, fails, times out, or returns malformed output, every display is treated as not notched and selection uses the configured main/primary display with the simulated notch. The setting lives with the existing per-device Notch settings in the web client, is forwarded to the desktop host in the existing notch panel state, and keeps the public DesktopNotch service interface unchanged. v7 adds MCP read/write parity without persisting a server copy and v8 scopes writes to the caller's identity and makes revisions survive restarts: the web client sends the current display and the last applied server update revision token as optional fields of server.reportClientActivity, and the server keeps an in-memory notch_display state for connected clients. t3_notch_display_read returns the devices the caller may see under the same owner/member provenance as t3_notch_accessibility_read; t3_notch_display_set accepts exactly main or automatic with the same validation as the Settings select, lets the owner change only owner-reported devices and an existing member change only their own devices, refuses read-only, cross-user, ambiguous clientId, linked, unattributable, invalid, missing, and unknown-client calls, and writes a pending desired display with a <boot id>:<counter> revision token so an older boot's acknowledgment never clears a new pending update. A new subscribeNotchDisplay WebSocket subscription requires the orchestration read scope and member environment rule, emits a client's pending desired display and then live updates, and filters updates by session identity. NotchDecisionCoordinator subscribes by clientId, applies each new revision to this device's client settings, acknowledges the revision in its next report so an older pending update cannot override a newer local choice, and forwards the preference in NotchPanelState so DesktopNotch re-resolves and repositions the selected display live. The server copy is memory-only with no SQLite schema and no lock or answer gate. The display-choice model follows vorssaint-utils (automatic, main, pointer, and all display preferences); R4Code is GPL-3.0-only since 57285cf (r4code#87) and may reuse vorssaint-utils GPL-3.0-or-later code in v6 only when every derived file keeps its original copyright and SPDX header and adds the adaptation line from docs/r4code/licencia.md, without copying brands or assets."
+    rationale = "R4Code's notch surfaces a workflow decision that a person must read and answer, so it needs one predictable place rather than a moving target or duplicated panels. Following the main display by default matches the menu bar and makes an external monitor the primary surface whenever macOS considers it main, which is also what happens when a MacBook runs with the lid closed. Offering automatic as an explicit setting preserves hardware-notch priority for people who open the lid and want the built-in cutout, while the default main makes the simulated external notch visible without changing a system setting. R4Code is agent-first, so the same per-device setting must be readable and writable by agents through MCP with the UI's exact values and permissions; keeping the device setting as the persisted source of truth and the server copy as an ephemeral relay preserves per-device behavior while letting each owner or member agent change only its own devices live and letting members read only their own devices. The display-choice behavior follows vorssaint-utils; because R4Code is now GPL-3.0-only and vorssaint-utils is GPL-3.0-or-later, derived files carry their upstream copyright and SPDX headers while unchanged files remain original."
+    rejected_alternatives = {
+        pointer_or_focus_following = "Moving the notch to whichever display has the pointer or focus would relocate a live question while the person reaches for it, needs continuous global focus or pointer tracking, and risks losing a decision when focus changes; the main display is stable and can be chosen in macOS display settings."
+        simulated_on_every_display = "Drawing a panel on every display duplicates the decision surface, multiplies native windows and GPU work, and requires per-display channel, pointer, and answer coordination; vorssaint uses closed mirrors for its always-on island, while R4Code keeps one interactive decision surface on one selected display."
+        hardware_notch_only = "Anchoring only to hardware cutouts leaves external monitors and Macs without a camera housing with no decision surface; the simulated notch uses the already tested fallback geometry at the selected display's top center."
+        persist_display_on_server = "Persisting the display preference on the server or in SQLite would make a per-device display choice global; the web client keeps it with the existing per-device Notch settings and the server holds only an ephemeral in-memory copy for MCP reads, identity-scoped self-device writes, and live delivery until the desktop acknowledges the exact boot-scoped revision token."
+        ui_only_display_setting = "Leaving display selection only in the Settings UI would violate the agent-first rule and make an agent unable to inspect or change the same setting with the UI's values; v7 adds t3_notch_display_read and t3_notch_display_set and v8 makes the write identity-scoped so an owner or member can change only their own device under the scoped read and self-device write permissions."
+        no_display_setting = "Hard-coding the main display would remove the user's ability to keep a built-in hardware notch active when an external monitor is main, while hard-coding hardware priority would hide the simulated external notch whenever the lid is open."
+    }
+    governs = [ref.component("desktop"), ref.component("web"), ref.component("server"), ref.component("contracts")]
+}
+
+ael.Decision("notch_accessibility_is_optional") {
+    title = "Notch Accessibility is optional"
+    statement = "Accessibility lets the notch surface read menu bar geometry to keep menu bar items clear; missing, not-granted, not-requested, or unknown permission uses the conservative notch-width layout and each state is shown clearly in settings."
+    description = "Introduced by r4code#81. The native panel, notch geometry, Space and full-screen behavior, lock redaction, and answering work without Accessibility. When the desktop host is trusted for Accessibility, it reads the menu bar and status item bounds through xa11y ShellSurface to compute free side room around the notch and keep the expanded surface from covering menu bar items; when permission is not granted or unknown, the surface keeps its top band within the notch cutout, uses conservative bounds, and never blocks an answer. The permission state is granted, not-granted, not-requested, or unknown: the host persists whether it has ever requested Accessibility on this device, so trusted is granted, untrusted after a request is not-granted, untrusted without a request is not-requested, and an unreadable host state is unknown (fail closed to the conservative layout). Settings reports the state clearly, requests access with systemPreferences.isTrustedAccessibilityClient(true) and the existing macOS permission helper, and opens the Accessibility pane in System Settings. Requesting access stays a human-only desktop action per notch_accessibility_prompt_is_human_only."
+    rationale = "Accessibility is not needed for AppKit notch detection, panel level, Spaces, full screen, lock state, or clicks in the panel; gating decisions on it would make an optional menu-bar clearance feature block the user. Reading menu bar item frames is the only part that uses AX, and a conservative fallback keeps the surface safe and useful when the user does not grant it."
+    rejected_alternatives = {
+        require_accessibility = "Requiring Accessibility to show or answer decisions would block the core flow for a permission only used to measure menu bar items."
+        hide_notch_without_accessibility = "Hiding the decision surface until Accessibility is granted breaks the feature for a permission that native panel rendering and answering do not require."
+        separate_accessibility_helper = "A separate executable asking for AX would show its own privacy identity instead of R4Code; the existing main-process xa11y dependency reads ShellSurface under R4Code's own grant."
+        call_untrusted_denied = "Calling untrusted Accessibility denied claims a refusal the person may never have given; the host records whether a request was made and reports not-granted after one and not-requested before one, neither asserting denial."
+    }
+    governs = [ref.component("desktop"), ref.component("web"), ref.component("contracts")]
+}
+
+ael.Decision("notch_accessibility_prompt_is_human_only") {
+    title = "Notch Accessibility prompt is human-only"
+    statement = "Requesting macOS Accessibility for the notch stays a human-only desktop action; MCP exposes only the permission state so agents can report what is missing."
+    description = "Introduced by r4code#81 as the Captain-approved exception to the agent-first rule: macOS Accessibility consent is a local system prompt that only a person can accept or deny, so the request stays in the desktop settings UI and no MCP tool triggers the prompt, grants trust, or writes the permission state. The desktop host reports the state (granted, not-granted, not-requested, or unknown) to the server in memory over the existing client activity report, and the read-only MCP tool t3_notch_accessibility_read exposes it under the owner/member scope defined by notch_accessibility_state_is_informational so an agent can say which permission is missing instead of claiming it is available. Answering the workflow decisions surfaced in the notch already has its MCP path through the workflow question tools, so no exception is needed there. No tool may mark the permission granted or answered."
+    rationale = "Every UI action should be reachable by agents with the same permissions, but an operating-system trust prompt is not an action an agent can perform or consent to; keeping the prompt human-only while exposing the read-only state preserves the agent-first contract without letting an agent fake or bypass the person's permission decision."
+    rejected_alternatives = {
+        mcp_triggers_accessibility_prompt = "Calling the system Accessibility prompt from an MCP tool would let an agent trigger a privileged OS consent dialog without a person present, and macOS does not let the agent approve it."
+        mcp_hides_permission_state = "Hiding the permission state would leave an agent unable to explain why the notch is in fallback mode; read-only MCP state lets it tell the person which permission is missing."
+        mcp_writes_permission_state = "No tool may mark the permission granted or answered; only macOS trust and a person's action decide the state."
+        mcp_blocks_decision_answers = "Treating the prompt exception as covering decision answers would remove the existing workflow question MCP path that already answers decisions with the same permissions."
+    }
+    governs = [ref.component("desktop"), ref.component("server"), ref.component("web"), ref.component("contracts")]
+}
+
+ael.Decision("notch_accessibility_state_is_informational") {
+    title = "Notch Accessibility state is informational"
+    statement = "The desktop reports macOS notch Accessibility state to server memory over t3_wire_protocol and only a scoped read-only MCP tool exposes it; no gate reads it."
+    description = "Introduced by r4code#81. The state is granted, not-granted, not-requested, or unknown; untrusted after a request stays not-granted and never asserts the person refused. The desktop renderer sends it as the optional notchAccessibility field of ClientActivityReportInput through the existing server.reportClientActivity RPC on t3_wire_protocol, using the contract in packages/contracts/src/notchAccessibility.ts imported by packages/contracts/src/background.ts; no new RPC method, scope, or member rule is added. The server keeps each report in memory per authenticated RPC connection and clientId with the observed time and owner or member attribution derived from the session subject, replaces it on a later report, removes it when the connection closes, and never writes SQLite, settings, or disk. The read-only MCP tool t3_notch_accessibility_read takes an optional clientId and returns devices with clientId, state, observedAt, and attribution. Because t3_notch_accessibility_read is a read, it gets no write dispatch stamp, so its handler derives provenance explicitly and never takes missing or unreadable provenance as the owner: a linked client, a peer-forwarded senderThread, or a thread whose shell carries linkOrigin is refused with capability_denied even at full access; a missing shell, active run, run row, or unreadable projection and a threadless scope without a client are refused too. Only a readable owner run with no member stamp or a threadless owner-approved client is the owner and sees every device. A caller attributed to an existing member in ProjectMemberGrants sees only devices reported by that member's sessions; an unattributable marker, removed member, or absent attribution is refused with capability_denied. The state is informational only: no operation gate, lock rule, decision availability, permission fallback, background policy, or UI rendering reads the server copy, and missing or unknown state never blocks the notch or an answer. No MCP tool triggers the Accessibility prompt or writes state."
+    rationale = "A remote server can have several connected desktops belonging to the owner or different members, so one ephemeral state per client/device with session attribution lets the right owner or member explain a missing permission without persisting permission claims or leaking one person's device state to another. Keeping the copy informational and reading it through the existing client activity report avoids a new wire method, scope, or state gate, while the read-only MCP tool satisfies agent-first visibility without letting an agent trigger or fake an operating-system consent prompt."
+    rejected_alternatives = {
+        persist_accessibility_state = "Writing the state to SQLite or settings would outlive the connection and imply a durable permission grant; the state only describes a live desktop session and disappears on disconnect or restart."
+        single_global_state = "One server-wide value cannot represent several connected desktops or different owner and member devices; entries are kept per authenticated client and device."
+        members_read_all_devices = "Showing one member another member's or the owner's device state leaks usage across people; a member reads only devices reported by their own sessions, while the owner reads all."
+        unattributable_reads_state = "Treating an unattributable marker, unreadable run, or absent attribution as the owner would let an orphaned or relay caller read device state; attribution fails closed."
+        mcp_prompt_or_state_write = "MCP tools trigger neither the macOS prompt nor state writes; a person decides system trust and the server only stores what the desktop reports."
+        gate_on_accessibility_state = "Reading the server copy to allow decisions, panel rendering, or background work would turn an informational cache into a gate and could block on stale or missing data; Accessibility stays optional."
+    }
+    governs = [ref.component("server"), ref.component("desktop"), ref.component("web"), ref.component("contracts")]
+}
+
 ael.Invariant("notch_hides_locked_decisions") {
     title = "Notch hides locked decisions"
     statement = "While the screen is locked or its lock state is unknown, the notch and its notifications hide decision text and refuse answers."
     category = "security"
     scope = [ref.component("desktop"), ref.component("web")]
-    description = "The coordinator rechecks the host lock immediately before sending an answer or opening a thread, treats an unknown lock as locked, and derives a view with null title and no available actions; the desktop host broadcasts lock changes to every renderer and reports unknown as locked (r4code#10/PR #45)."
+    description = "The coordinator rechecks the host lock immediately before sending an answer or opening a thread, treats an unknown lock as locked, and derives a view with null title and no available actions; the desktop host broadcasts lock changes to every renderer, reports unknown as locked, and hides or redacts the native notch panel when the lock engages (r4code#10/PR #45, r4code#81)."
+}
+
+ael.Invariant("notch_surface_clears_menu_bar") {
+    title = "Notch surface clears the menu bar"
+    statement = "The notch surface draws its top band within the hardware notch cutout or the simulated notch zone unless Accessibility confirms free menu bar space on a hardware cutout, keeps undrawn areas click-through, and never requires Accessibility to show or answer a decision."
+    category = "consistency"
+    scope = [ref.component("desktop"), ref.component("web")]
+    description = "The desktop host anchors the native panel to the selected display's hardware notch cutout or, when that display has no hardware cutout, to a simulated notch zone 180 points wide centered at the top of that display with the menu bar's height. It limits the top band to the hardware cutout or simulated notch zone when Accessibility is not granted, expands a hardware cutout only with measured free side room when Accessibility is granted, keeps the simulated top band conservative, and toggles mouse pass-through for areas outside the drawn surface so menu bar items stay clickable. Missing, not-granted, not-requested, or unknown permission degrades to the conservative layout and keeps the permission state visible in settings (r4code#81 v6)."
+}
+
+ael.Invariant("notch_surface_targets_selected_display") {
+    title = "Notch surface targets the selected display"
+    statement = "On macOS the native notch panel uses one display at a time: the main display by default, or a hardware-notch display first under the automatic display setting, and uses a simulated notch on any selected display without a hardware cutout."
+    category = "consistency"
+    scope = [ref.component("desktop"), ref.component("web"), ref.component("contracts")]
+    description = "Introduced by r4code#81 v6. DesktopNotch resolves one display from the desktop bridge's display preference and Electron's current displays plus the bundled helper's per-display cutout report: main uses the macOS main/menu-bar display (the primary display matched by display id) with its hardware cutout when present and a simulated notch otherwise; automatic prefers a display with a hardware notch (the main one among notched displays) and otherwise uses the main display. A selected display without a hardware cutout, including an external monitor, receives the simulated notch at its top center with a 180-point top band and the menu bar's height; coordinates stay relative to that display's frame and account for displays left of or above the primary display. Closing the lid removes the built-in display from the display list and selection falls back to the main external display with the simulated notch, while opening the lid can return selection to the built-in hardware notch under automatic or to whichever display is main under main; at most one panel exists so the hardware cutout and a simulated notch are never drawn at the same time. Display-added, display-removed, and display-metrics-changed events re-resolve the selection and move or update the panel. When the helper is missing, exits non-zero, times out, or returns malformed output, every display is treated as not having a hardware cutout and the configured display gets the simulated notch. Lock hiding and Accessibility behavior are unchanged; the owner or member can read this per-device preference through t3_notch_display_read, an owner can change it through t3_notch_display_set, and the change reaches DesktopNotch live under the permissions and acknowledgement rules of notch_display_is_owner_controlled."
+}
+
+ael.Invariant("notch_accessibility_state_is_owner_or_member_readable") {
+    title = "Notch Accessibility state is scoped"
+    statement = "The server keeps reported notch Accessibility states only in memory and exposes each device state only to the owner or the member who reported it, refusing unattributable callers."
+    category = "security"
+    scope = [ref.component("server"), ref.component("contracts")]
+    description = "Introduced by r4code#81. The desktop renderer reports the state as the optional notchAccessibility field of ClientActivityReportInput over t3_wire_protocol (server.reportClientActivity), with the contract in packages/contracts/src/notchAccessibility.ts; the server derives attribution from the authenticated RPC session's owner or member subject, keeps the entry in memory keyed by that connection and clientId, removes it when the connection closes, and never persists it. The read-only MCP tool t3_notch_accessibility_read returns every device to an owner-attributed caller and only entries attributed to the caller to a member-attributed caller; an existing member in ProjectMemberGrants is required. Because a read has no write dispatch stamp, the handler derives provenance explicitly and never treats missing or unreadable provenance as the owner: linked or peer-forwarded callers, linked-environment threads, missing shell, active run, or run row, unreadable projections, and threadless scopes without a client are refused with capability_denied, as are the unattributable marker, removed member, and absent attribution. The state is informational only and no gate reads it (r4code#81)."
+}
+
+ael.Invariant("notch_display_is_owner_controlled") {
+    title = "Notch display preference is identity-scoped, restarted safely, and live"
+    statement = "The server keeps desktop notch display preferences only in memory, lets the owner or the reporting member read each device and change only devices attributed to its own identity through MCP with the UI's main and automatic values, uses boot-scoped revision tokens so an older boot's acknowledgment cannot clear a new pending update after a restart, and delivers changes live to the desktop without letting a stale report override a newer local choice."
+    category = "security"
+    scope = [ref.component("server"), ref.component("web"), ref.component("desktop"), ref.component("contracts")]
+    description = "Introduced by r4code#81 v7 and hardened by v8. The desktop renderer reports its per-device notchDisplay (main or automatic) and optional applied update revision token through the existing server.reportClientActivity RPC over t3_wire_protocol; the server keeps entries in memory keyed by authenticated RPC connection and clientId with owner or member attribution derived from the session subject, removes them when the connection closes, and never persists them. t3_notch_display_read shares the explicit owner/member provenance of t3_notch_accessibility_read and returns every device to an owner-attributed caller or only that member's devices to an existing member, refusing linked, peer-forwarded, linked-thread, unattributable, unreadable, and removed-member callers with capability_denied. t3_notch_display_set is an identity-scoped write through McpToolAccess.writes and the resolved owner/member view, accepts exactly main or automatic with the same schema validation as the Settings select, lets the owner change only owner-attributed devices and an existing member only member-attributed devices of their own memberId, and refuses read-only clients, another user's device, an ambiguous clientId reported by more than one user, unknown clients, linked or peer-forwarded callers, linked-environment threads, bot runs, unattributable callers, invalid values, missing own clients, and multiple own devices without clientId without changing state. A valid write stores a pending desired display with a revision token of per-boot id plus monotonic counter and publishes only a caller-attributed update; acknowledge requires the exact pending token, so a stale token or one from an earlier server boot never clears a new pending update. subscribeNotchDisplay requires the orchestration read scope and member environment rule, emits a client's pending desired display first and then live updates, and filters updates to the subscribed session's own attribution for both owner and member sessions. NotchDecisionCoordinator subscribes for its clientId, applies the display on each new revision to this device's client settings, acknowledges the token in its next activity report so an older pending update cannot override a newer local UI choice, and forwards the preference to DesktopNotch, which re-resolves the selected display and emits the new layout live. The server copy is ephemeral and no lock rule or answer gate reads it (r4code#81 v7, v8)."
 }
 
 ael.State(ref.component("web"), "notch_decisions") {
@@ -1338,27 +1562,52 @@ ael.State(ref.component("web"), "notch_decisions") {
     preserves = [ref.invariant("notch_hides_locked_decisions")]
 }
 
+ael.State(ref.component("desktop"), "notch_surface") {
+    title = "Native notch surface"
+    statement = "Holds the selected display's notch geometry (hardware cutout or simulated notch), panel bounds, visibility, display preference, and Accessibility permission state for the macOS notch surface."
+    form = "model"
+    persistence = "memory"
+    access = "owner_only"
+    concurrency = "single_owner"
+    description = "DesktopNotch selects one display using the per-device display preference carried in the existing panel state: main uses the macOS main/menu-bar display with its hardware cutout when present and a simulated notch otherwise, and automatic prefers a display with a hardware notch before the main display. The independent mac-notch helper launched from the app bundle by absolute path reports each display's cutout and menu bar geometry; when it is missing, fails, times out, or returns invalid output every display is treated as not notched and the selected display gets the simulated notch. External displays without a cutout and the main display after the lid closes both get the simulated notch at their top center; display changes re-resolve the selection, at most one panel exists, and panel bounds, expanded or collapsed state, Accessibility permission (granted, not-granted, not-requested, or unknown), and the untrusted per-run channel follow the v5 guarantees. A new notchDisplay value arriving in the existing panel state updates the held display preference live, re-resolves the selected display, updates bounds, and broadcasts the new layout to every window (r4code#81, v6, v7)."
+    preserves = [ref.invariant("notch_hides_locked_decisions"), ref.invariant("notch_surface_clears_menu_bar"), ref.invariant("notch_surface_targets_selected_display"), ref.invariant("notch_display_is_owner_controlled")]
+}
+
 ael.Operation(ref.component("desktop"), "show_notch_panel") {
     title = "Show notch panel"
-    statement = "Shows or hides the transparent notch window and returns the per-app-run channel token to the main window."
-    description = "DesktopNotch creates a frameless, always-on-top auxiliary window over the primary display's menu bar area, loads the web app at #/notch?channel=<random token>, sizes it from the renderer's measured height, shows it without taking focus, hides the reused panel when the main window closes, and reports layout and lock state; off macOS the panel and layout calls are no-ops (r4code#10/PR #45)."
-    preserves = [ref.invariant("notch_hides_locked_decisions")]
+    statement = "Shows or hides the native macOS notch panel on the selected display and returns the per-app-run channel token to the main window."
+    description = "On macOS DesktopNotch creates a frameless transparent non-activating panel joined to every Space and floating over full-screen apps at the status-bar level, anchored to the selected display's hardware notch cutout or, when that display has no hardware cutout, to a simulated notch at its top center (the bundled NSScreen helper is launched by absolute path; if it is missing, fails, times out, or returns invalid output the selected display gets the simulated notch). Selection uses the per-device display preference carried in the existing panel state: main targets the macOS main/menu-bar display and automatic prefers a display with a hardware notch, falling back to main. When a later panel state carries a new notchDisplay value, DesktopNotch updates its display preference live, re-resolves the selected display, adjusts bounds even while collapsing or hiding, and broadcasts the new layout to every window. It sizes and animates the panel from the renderer's measured surface while keeping undrawn areas click-through, moves or re-selects when displays are added, removed, or change metrics (including the lid closing), and hides or redacts it when the screen locks or the main window closes. It loads the web app at #/notch?channel=<random token>, keeps privileged bridge calls restricted to the main window, tracks Accessibility permission, and is a no-op off macOS (r4code#10/PR #45, r4code#81, v6, v7)."
+    preserves = [ref.invariant("notch_hides_locked_decisions"), ref.invariant("notch_surface_clears_menu_bar"), ref.invariant("notch_surface_targets_selected_display"), ref.invariant("notch_display_is_owner_controlled")]
 }
 
 ael.Operation(ref.component("desktop"), "track_screen_lock") {
     title = "Track screen lock"
     statement = "Tracks the OS screen lock on desktop platforms and broadcasts changes to every renderer."
-    description = "DesktopNotch seeds lock state from powerMonitor idle state at startup, treats any answer that is not a clear locked or unlocked result as unknown and locked, updates every window on lock-screen and unlock-screen events, and keeps privileged bridge calls restricted to the main window while the panel only observes pushed lock events (r4code#10/PR #45)."
+    description = "DesktopNotch seeds lock state from powerMonitor idle state at startup, treats any answer that is not a clear locked or unlocked result as unknown and locked, updates every window on lock-screen and unlock-screen events, hides or redacts the native notch panel while locked, and keeps privileged bridge calls restricted to the main window while the panel only observes pushed lock events (r4code#10/PR #45, r4code#81)."
     preserves = [ref.invariant("notch_hides_locked_decisions")]
+}
+
+ael.Operation(ref.component("desktop"), "notch_accessibility") {
+    title = "Manage notch Accessibility permission"
+    statement = "Reports the notch Accessibility permission state and requests it from the desktop UI, falling back to the conservative notch layout when trust is not granted."
+    description = "DesktopNotch reads Electron's Accessibility trust on macOS and remembers whether a request was made to report granted, not-granted, not-requested, or unknown; requesting access is a human-only desktop action that prompts the system and opens the Accessibility pane with the existing Mac permission helper when still not granted, and no MCP tool triggers or writes it. The read-only state travels to the server in memory through the optional notchAccessibility field of server.reportClientActivity and is read by t3_notch_accessibility_read under the owner/member scope and informational limit of notch_accessibility_state_is_informational. The permission only gates reading menu bar item geometry for clearance; the native surface, answers, and lock hiding work without it (r4code#81)."
+    preserves = [ref.invariant("notch_surface_clears_menu_bar")]
 }
 
 ael.Operation(ref.component("web"), "coordinate_notch_decisions") {
     title = "Coordinate notch decisions"
     statement = "Derives open decisions for the notch, answers after rechecking lock and permission, and reports panel height."
-    description = "NotchDecisionCoordinator reads Q1 workflow questions and waiting thread rows across connected environments, filters by opt-in, expiry, and answered keys, owns the panel's view over the per-run channel, refuses answers while locked, closed, expired, unpermitted, or disabled, rechecks the host lock immediately before answering, sends askedAt, and announces decisions through the configured notification surface; NotchPanel only draws views and posts interactions (r4code#10/PR #45)."
+    description = "NotchDecisionCoordinator reads Q1 workflow questions and waiting thread rows across connected environments, filters by opt-in, expiry, and answered keys, owns the panel's view over the per-run channel, refuses answers while locked, closed, expired, unpermitted, or disabled, rechecks the host lock immediately before answering, sends askedAt, forwards the host notch layout, display preference, and Accessibility state to the panel, reports the notch display preference and applied server revision, subscribes to subscribeNotchDisplay for this device and applies each new server revision to client settings, and announces decisions through the configured notification surface; NotchPanel only draws the notch-anchored surface and posts interactions (r4code#10/PR #45, r4code#81, v6, v7)."
     reads = [ref.component("web").state("notch_decisions")]
     writes = [ref.component("web").state("notch_decisions")]
-    preserves = [ref.invariant("notch_hides_locked_decisions")]
+    preserves = [ref.invariant("notch_hides_locked_decisions"), ref.invariant("notch_display_is_owner_controlled")]
+}
+
+ael.Operation(ref.component("web"), "configure_notch_display") {
+    title = "Configure and sync notch display"
+    statement = "Lets the person choose main or automatic in Notch settings and applies a server-driven display change live to this device's client settings and desktop panel."
+    description = "NotchDecisionSettings renders the Notch display row under Notch settings with the same main (Main display) and automatic (Automatic) values and labels used by the MCP contract; choosing a value persists it as the per-device ClientSettings notchDisplay patch. The desktop renderer reports the preference and its last applied server revision in the existing server.reportClientActivity activity report for this device's clientId. NotchDecisionCoordinator subscribes to subscribeNotchDisplay for this clientId over the t3 protocol, applies each new update revision to ClientSettings notchDisplay, acknowledges the revision in its next report so an older pending update cannot override a newer local choice, and forwards the preference in NotchPanelState so DesktopNotch updates the selected display and panel bounds live. Errors are ignored so display state never blocks the notch or decisions, and no server-persisted setting or lock gate is added (r4code#81 v7, v8)."
+    preserves = [ref.invariant("notch_display_is_owner_controlled")]
 }
 
 ael.Operation(ref.component("web"), "manage_bots_in_sidebar") {
@@ -1488,22 +1737,49 @@ impl.Bind(ref.component("web").state("notch_decisions")) {
     ]
 }
 
+impl.Bind(ref.component("desktop").state("notch_surface")) {
+    code = [
+        impl.symbol("DesktopNotch", file = "apps/desktop/src/notch/DesktopNotch.ts", purpose = "Holds display selection, simulated notch geometry, panel bounds, layout, and Accessibility state for the notch surface.")
+        impl.file("apps/desktop/src/notch/DesktopNotch.ts", purpose = "Selects the main or hardware-notch display, simulates the notch on displays without a cutout, holds native panel geometry and Accessibility state, and keeps the hosted view untrusted.")
+    ]
+}
+
+impl.Bind(ref.component("desktop").operation("notch_accessibility")) {
+    code = [
+        impl.symbol("DesktopNotch", file = "apps/desktop/src/notch/DesktopNotch.ts", purpose = "Exposes the current Accessibility state through the notch layout while its module helpers request and report it.")
+        impl.file("apps/desktop/src/notch/DesktopNotch.ts", purpose = "Reports and requests the macOS Accessibility permission state for notch menu-bar clearance.")
+        impl.file("apps/desktop/src/permissions/MacPermissions.ts", purpose = "Shows the existing macOS permission helper when Accessibility is still not granted.")
+    ]
+}
+
 impl.Bind(ref.component("desktop").operation("show_notch_panel")) {
     code = [
-        impl.symbol("DesktopNotch", file = "apps/desktop/src/notch/DesktopNotch.ts", purpose = "Creates, shows, and hides the notch auxiliary window and mints its channel token.")
+        impl.symbol("DesktopNotch", file = "apps/desktop/src/notch/DesktopNotch.ts", purpose = "Creates, positions on the selected or simulated notch, shows, animates, hides, and redacts the native macOS notch panel and mints its channel token.")
     ]
 }
 
 impl.Bind(ref.component("desktop").operation("track_screen_lock")) {
     code = [
-        impl.symbol("DesktopNotch", file = "apps/desktop/src/notch/DesktopNotch.ts", purpose = "Seeds and broadcasts screen-lock state to every renderer.")
+        impl.symbol("DesktopNotch", file = "apps/desktop/src/notch/DesktopNotch.ts", purpose = "Seeds and broadcasts screen-lock state to every renderer and hides or redacts the notch panel while locked.")
     ]
 }
 
 impl.Bind(ref.component("web").operation("coordinate_notch_decisions")) {
     code = [
-        impl.symbol("NotchDecisionCoordinator", file = "apps/web/src/components/notch/NotchDecisionCoordinator.tsx", purpose = "Owns notch views, answer rechecks, thread opening, and notifications in the main window.")
+        impl.symbol("NotchDecisionCoordinator", file = "apps/web/src/components/notch/NotchDecisionCoordinator.tsx", purpose = "Owns notch views, answer rechecks, thread opening, notifications, and live notch display synchronization in the main window.")
         impl.symbol("NotchPanel", file = "apps/web/src/components/notch/NotchPanel.tsx", purpose = "Draws the pushed view and posts interactions without privileged IPC.")
+    ]
+}
+
+impl.Bind(ref.component("web").operation("configure_notch_display")) {
+    code = [
+        impl.file("apps/web/src/components/settings/NotchDecisionSettings.tsx", purpose = "Renders the Notch display setting with the same main and automatic values as MCP.")
+        impl.file("apps/web/src/components/settings/settingsSearch.ts", purpose = "Makes the Notch display setting searchable.")
+        impl.file("apps/web/src/components/notch/NotchDecisionCoordinator.tsx", purpose = "Subscribes to server notch display updates, applies and acknowledges each revision, and forwards the preference to the desktop panel.")
+        impl.file("apps/web/src/lib/backgroundActivityReporter.ts", purpose = "Reports the notch display preference and applied revision with client activity.")
+        impl.file("apps/web/src/state/notchDisplay.ts", purpose = "Declares the per-environment subscribeNotchDisplay subscription atom.")
+        impl.file("packages/contracts/src/settings.ts", purpose = "Adds the per-device notchDisplay client setting and patch field.")
+        impl.file("packages/contracts/src/ipc.ts", purpose = "Carries notchDisplay in the existing notch panel state.")
     ]
 }
 
@@ -1513,5 +1789,31 @@ impl.Bind(ref.invariant("notch_hides_locked_decisions")) {
         impl.file("apps/web/src/components/notch/notchLock.logic.test.ts", purpose = "Covers locked views hiding title, choices, thread link, and next action, redaction, lock precedence in answer blocking, hidden titles, and neutral notifications.")
         impl.file("apps/web/src/components/notch/NotchPanelLock.browser.test.tsx", purpose = "Covers the panel hiding actions while locked and following pushed lock changes without host IPC.")
         impl.file("apps/web/src/components/notch/NotchDecisionCoordinatorLock.browser.test.tsx", purpose = "Covers the coordinator drawing a locked view with no decision text or actions until the lock is confirmed off and refusing answers when the lock recheck is locked, unknown, or unreadable.")
+    ]
+}
+
+impl.Bind(ref.invariant("notch_surface_clears_menu_bar")) {
+    verified_by = [
+        impl.file("apps/desktop/src/notch/notchSurfaceClearance.test.ts", purpose = "Covers cutout-confined and simulated-notch top bands without Accessibility, click-through outside the drawn surface, free-space expansion only when granted, and helper fallback states.")
+    ]
+}
+
+impl.Bind(ref.invariant("notch_surface_targets_selected_display")) {
+    verified_by = [
+        impl.file("apps/desktop/src/notch/notchDisplaySelection.test.ts", purpose = "Covers main display selection with a simulated notch on external monitors, automatic hardware-notch priority, lid-closed fallback, missing-helper fallback, and simulated notch geometry on displays away from the primary origin.")
+    ]
+}
+
+impl.Bind(ref.invariant("notch_accessibility_state_is_owner_or_member_readable")) {
+    verified_by = [
+        impl.file("apps/server/src/notch/NotchAccessibilityRegistry.test.ts", purpose = "Covers t3_notch_accessibility_read through the MCP server for owner, approved owner client, member-own, unattributable, unreadable provenance, removed member, linked, and peer-forwarded callers, plus in-memory reporting, disconnect cleanup, explicit provenance, and rejection of the denied state name.")
+    ]
+}
+
+impl.Bind(ref.invariant("notch_display_is_owner_controlled")) {
+    verified_by = [
+        impl.file("apps/server/src/notch/NotchDisplayRegistry.test.ts", purpose = "Covers in-memory display reporting and scoping, identity-scoped owner/member self-device writes with cross-user/ambiguous/unknown refusals, stale and older revision acknowledgment, the exact restart repro where a previous boot's token cannot clear a pending update, live updates, ambiguous own devices, invalid values, and owner/member/unattributable/linked/read-only refusals through the real MCP toolkit.")
+        impl.file("apps/server/src/ws.test.ts", purpose = "Covers subscribeNotchDisplay delivering each owner and member session only updates attributed to its own identity so removing the stream filter fails the test.")
+        impl.file("scripts/e2e/notch-mcp.spec.ts", purpose = "Covers a real MCP display change reaching the built app and desktop bridge, the Settings select change reflected back through t3_notch_display_read, a read-only MCP client being refused a display write, and the owner being refused a member's device.")
     ]
 }

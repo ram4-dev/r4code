@@ -338,6 +338,32 @@ export async function removeProjectMember(
   await Effect.runPromise(program.pipe(Effect.provide(NodeServices.layer)));
 }
 
+export function startE2eWorkflow(
+  home: string,
+  workflow: string,
+  input: Record<string, unknown>,
+  key: string,
+): { readonly runId: string } {
+  const output = runServerCli(home, [
+    "workflow",
+    "start",
+    workflow,
+    "--base-dir",
+    home,
+    "--input",
+    JSON.stringify(input),
+    "--key",
+    key,
+    "--json",
+  ]);
+  const parsed = extractJsonObject(output);
+  const run = parsed.run;
+  if (isRecord(run) && typeof run.runId === "string") {
+    return { runId: run.runId };
+  }
+  throw new Error(`Workflow start did not return a run id:\n${truncateTail(output)}`);
+}
+
 export async function mintMemberPairingUrl(
   home: string,
   origin: string,

@@ -671,6 +671,30 @@ it.effect.each([
   ),
 );
 
+const OwnerOnlyToolkit = Toolkit.make(Tool.make("owner_only", probe));
+const ownerOnlyServerWithoutBotRegistry = McpHttpServer.toolkitRegistration(
+  OwnerOnlyToolkit,
+  McpToolAccess.toLayer(OwnerOnlyToolkit, {
+    owner_only: McpToolAccess.writesOwnerOnly("do owner work", () => ran),
+  }),
+).pipe(
+  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provideMerge(
+    Layer.mock(ThreadManagement.ThreadManagementService)({
+      getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
+      getProjectThreadRecords: () =>
+        Effect.succeed({ runs: [{ id: RunId.make("run:mcp-test") }] } as never),
+    }),
+  ),
+);
+
+it.effect("refuses owner-only writes when ProjectBotRegistry is unavailable", () =>
+  call("owner_only", fullAccess).pipe(
+    Effect.map((outcome) => expect(outcome).toBe("capability_denied")),
+    Effect.provide(ownerOnlyServerWithoutBotRegistry),
+  ),
+);
+
 const box = EnvironmentId.make("environment-box");
 const here = EnvironmentId.make("environment");
 const linkedProbe = {

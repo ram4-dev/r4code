@@ -1,3 +1,5 @@
+import type { NotchAccessibilityState } from "@t3tools/contracts";
+
 /** The channel only this app run's main window and its notch panel share. */
 export const notchChannelName = (token: string): string => `t3code-notch-${token}`;
 
@@ -38,6 +40,14 @@ export interface NotchView {
   readonly problem: string | null;
   /** The menu bar's height, for the panel to draw below it; null before the host answers. */
   readonly menuBarHeight: number | null;
+  /** Panel-local top band when the desktop host reports notch geometry. */
+  readonly topBand?: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  };
+  readonly accessibility?: NotchAccessibilityState;
 }
 
 export type NotchInteraction =
@@ -56,5 +66,9 @@ export type NotchChannelMessage =
   | { readonly type: "view"; readonly view: NotchView }
   | { readonly type: "interaction"; readonly interaction: NotchInteraction }
   | { readonly type: "height"; readonly height: number }
+  | {
+      readonly type: "pointer";
+      readonly pointer: { readonly x: number; readonly y: number };
+    }
   /** The panel opened its channel: the main window posts the view it already decided on. */
   | { readonly type: "ready" };

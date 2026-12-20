@@ -118,6 +118,7 @@ import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as ProjectMembers from "./auth/ProjectMembers.ts";
 import * as ProjectMemberRpc from "./auth/ProjectMemberRpc.ts";
+import * as NotchDisplayRegistry from "./notch/NotchDisplayRegistry.ts";
 import * as ProjectBoard from "./board/ProjectBoard.ts";
 import * as ProjectBots from "./bots/ProjectBots.ts";
 import * as ProjectBotRegistry from "./bots/ProjectBotRegistry.ts";
@@ -2810,6 +2811,17 @@ const workflowRun: WorkflowRun = {
   updatedAt: "2026-11-01T00:01:00.000Z",
   endedAt: null,
 };
+const notchDisplayTags = [WS_METHODS.subscribeNotchDisplay] as const;
+const notchDisplayRpcs = WsRpcGroup.omit(
+  ...[...WsRpcGroup.requests.keys()].filter(
+    (
+      tag,
+    ): tag is Exclude<
+      keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+      (typeof notchDisplayTags)[number]
+    > => !(notchDisplayTags as ReadonlyArray<string>).includes(tag),
+  ),
+);
 const workflowStep: WorkflowStep = {
   name: "build",
   kind: "step",
@@ -3349,3 +3361,95 @@ it.effect("a queued rewrite carries the owner's marker or the member's stamp", (
     assert.deepEqual(anaOptions, [undefined]);
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped);
 });
+
+it.effect(
+  "subscribeNotchDisplay delivers each caller only updates attributed to its own identity",
+  () =>
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const clientId = "shared-mac";
+      const ownerUpdate = {
+        clientId,
+        display: "automatic" as const,
+        revision: "owner-boot:1",
+        attribution: { kind: "owner" as const },
+      };
+      const memberUpdate = {
+        clientId,
+        display: "main" as const,
+        revision: "ana-boot:1",
+        attribution: { kind: "member" as const, memberId: "ana" },
+      };
+      const updatesFor = Effect.fnUntraced(function* (subject: string) {
+        const started = yield* Deferred.make<void>();
+        const trigger = yield* Deferred.make<void>();
+        const fakeRegistry = NotchDisplayRegistry.NotchDisplayRegistry.of({
+          report: () => Effect.void,
+          removeRpcClient: () => Effect.void,
+          read: () => Effect.succeed([]),
+          set: () => Effect.die("unused"),
+          subscribe: (requestedClientId) =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                assert.equal(requestedClientId, clientId);
+                yield* Deferred.succeed(started, undefined);
+                yield* Deferred.await(trigger);
+                return Stream.make(ownerUpdate, memberUpdate);
+              }),
+            ),
+        });
+        const services = Layer.mergeAll(
+          layerUnusedConfigRpcServices,
+          Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+          Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+          Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+          Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+          Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+          Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+          Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+          Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+          Layer.succeed(NotchDisplayRegistry.NotchDisplayRegistry, fakeRegistry),
+        );
+        const client = yield* RpcTest.makeClient(notchDisplayRpcs).pipe(
+          Effect.provide(
+            layerWsRpc(
+              {
+                sessionId: AuthSessionId.make(`notch-display-${subject}`),
+                subject,
+                method: "browser-session-cookie",
+                scopes: [AuthOrchestrationReadScope],
+              },
+              {},
+              browser,
+              () => Effect.void,
+              { secretReferences: true },
+            ).pipe(
+              Layer.provide(services),
+              Layer.merge(RpcAuthorization.layer([AuthOrchestrationReadScope])),
+            ),
+          ),
+        );
+        const updates = yield* Queue.unbounded<{
+          readonly clientId: string;
+          readonly display: string;
+          readonly revision: string;
+        }>();
+        const consumer = yield* Stream.runForEach(
+          client[WS_METHODS.subscribeNotchDisplay]({ clientId }),
+          (update) => Queue.offer(updates, update),
+        ).pipe(Effect.forkChild);
+        yield* Deferred.await(started);
+        yield* Deferred.succeed(trigger, undefined);
+        yield* Fiber.join(consumer);
+        return [...(yield* Queue.takeAll(updates))];
+      });
+
+      assert.deepEqual(yield* updatesFor("member:ana"), [
+        { clientId, display: "main", revision: "ana-boot:1" },
+      ]);
+      assert.deepEqual(yield* updatesFor("owner-session"), [
+        { clientId, display: "automatic", revision: "owner-boot:1" },
+      ]);
+    }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);

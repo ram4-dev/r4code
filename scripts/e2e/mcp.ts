@@ -2,7 +2,8 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { cliEnv } from "./server-api.ts";
+import * as NodeCrypto from "node:crypto";
+import { cliEnv, mintOwnerPairingUrl } from "./server-api.ts";
 import { REPO_ROOT } from "./state.ts";
 
 export interface McpToolContentPart {
@@ -263,4 +264,217 @@ export async function callMcpTool(input: {
   } finally {
     NodeFS.rmSync(scratchDir, { recursive: true, force: true });
   }
+}
+
+export interface E2eMcpToolResult {
+  readonly isError: boolean;
+  readonly structuredContent: unknown;
+  readonly text: string;
+}
+
+export interface E2eMcpClient {
+  readonly callTool: (name: string, args?: Record<string, unknown>) => Promise<E2eMcpToolResult>;
+}
+
+const jsonHeaders = { "content-type": "application/json", accept: "application/json" };
+
+function base64Url(bytes: Uint8Array): string {
+  return Buffer.from(bytes).toString("base64url");
+}
+
+function extractJsonObject(text: string): Record<string, unknown> {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start === -1 || end < start) {
+    throw new Error(`Expected a JSON object, got:\n${text.slice(-2000)}`);
+  }
+  const parsed: unknown = JSON.parse(text.slice(start, end + 1));
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`Expected a JSON object, got:\n${text.slice(-2000)}`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+async function readRpcBody(response: Response): Promise<Record<string, unknown>> {
+  const text = await response.text();
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} from ${response.url}: ${text.slice(-2000)}`);
+  }
+  if (contentType.includes("text/event-stream")) {
+    const data = text
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice("data:".length).trim())
+      .filter((line) => line.length > 0)
+      .at(-1);
+    if (data === undefined) {
+      throw new Error(`SSE response had no data payload:\n${text.slice(-2000)}`);
+    }
+    return extractJsonObject(data);
+  }
+  return extractJsonObject(text);
+}
+
+function pairingApprovalCode(pairingUrl: string): string {
+  const parsed = new URL(pairingUrl);
+  const hash = new URLSearchParams(
+    parsed.hash.startsWith("#") ? parsed.hash.slice(1) : parsed.hash,
+  );
+  const token = hash.get("token") ?? new URLSearchParams(parsed.search).get("token");
+  if (token === null || token === "") {
+    throw new Error("Pairing URL did not include a token");
+  }
+  return token;
+}
+
+export interface ConnectE2eMcpClientOptions {
+  readonly access?: "full-access" | "read-only";
+  readonly clientName?: string;
+}
+
+/** Signs in as an outside MCP client through the real OAuth + PKCE flow and returns a tool caller. */
+export async function connectE2eMcpClient(
+  home: string,
+  origin: string,
+  options: ConnectE2eMcpClientOptions = {},
+): Promise<E2eMcpClient> {
+  const redirectUri = "http://127.0.0.1/callback";
+  const verifier = base64Url(NodeCrypto.randomBytes(32));
+  const challenge = base64Url(NodeCrypto.createHash("sha256").update(verifier).digest());
+  const resource = `${origin}/mcp`;
+
+  const registrationResponse = await fetch(`${origin}/oauth/mcp/register`, {
+    method: "POST",
+    headers: jsonHeaders,
+    body: JSON.stringify({
+      client_name: options.clientName ?? "E2E notch client",
+      redirect_uris: [redirectUri],
+    }),
+  });
+  const registration = await readRpcBody(registrationResponse);
+  const clientId = registration.client_id;
+  if (typeof clientId !== "string" || clientId === "") {
+    throw new Error("MCP client registration did not return a client_id");
+  }
+
+  const authorization = {
+    response_type: "code",
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    state: "e2e-state",
+    resource,
+  };
+  const approvalCode = pairingApprovalCode(await mintOwnerPairingUrl(home, origin));
+  const decisionResponse = await fetch(`${origin}/oauth/mcp/decision`, {
+    method: "POST",
+    headers: jsonHeaders,
+    body: JSON.stringify({
+      authorization,
+      decision: {
+        _tag: "pairing-code",
+        access: options.access ?? "full-access",
+        code: approvalCode,
+      },
+    }),
+  });
+  const decision = await readRpcBody(decisionResponse);
+  const redirectTo = decision.redirectTo;
+  if (typeof redirectTo !== "string") {
+    throw new Error("MCP approval did not return a redirect");
+  }
+  const code = new URL(redirectTo).searchParams.get("code");
+  if (code === null || code === "") {
+    throw new Error(`MCP approval redirect had no code: ${redirectTo}`);
+  }
+
+  const tokenResponse = await fetch(`${origin}/oauth/mcp/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: redirectUri,
+      client_id: clientId,
+      code_verifier: verifier,
+      resource,
+    }),
+  });
+  const token = await readRpcBody(tokenResponse);
+  const accessToken = token.access_token;
+  if (typeof accessToken !== "string" || accessToken === "") {
+    throw new Error("MCP token response did not include an access_token");
+  }
+
+  const rpcHeaders = {
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+    authorization: `Bearer ${accessToken}`,
+  };
+  const initializeResponse = await fetch(`${origin}/mcp`, {
+    method: "POST",
+    headers: rpcHeaders,
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "e2e-notch-client", version: "1.0.0" },
+      },
+    }),
+  });
+  const sessionId = initializeResponse.headers.get("mcp-session-id");
+  await readRpcBody(initializeResponse);
+  if (sessionId === null || sessionId === "") {
+    throw new Error("MCP initialize did not return an mcp-session-id");
+  }
+  const callHeaders = {
+    ...rpcHeaders,
+    "mcp-session-id": sessionId,
+    "mcp-protocol-version": "2025-06-18",
+  };
+  let nextId = 2;
+
+  return {
+    callTool: async (name, args = {}) => {
+      const response = await fetch(`${origin}/mcp`, {
+        method: "POST",
+        headers: callHeaders,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: nextId++,
+          method: "tools/call",
+          params: { name, arguments: args },
+        }),
+      });
+      const rpc = await readRpcBody(response);
+      if (rpc.error !== undefined) {
+        throw new Error(`MCP ${name} failed: ${JSON.stringify(rpc.error)}`);
+      }
+      const result = rpc.result as
+        | {
+            readonly isError?: boolean;
+            readonly structuredContent?: unknown;
+            readonly content?: ReadonlyArray<{ readonly type?: string; readonly text?: string }>;
+          }
+        | undefined;
+      if (result === undefined) {
+        throw new Error(`MCP ${name} had no result: ${JSON.stringify(rpc)}`);
+      }
+      const text =
+        result.content
+          ?.filter((entry) => entry.type === "text" && typeof entry.text === "string")
+          .map((entry) => entry.text)
+          .join("\n") ?? "";
+      return {
+        isError: result.isError === true,
+        structuredContent: result.structuredContent ?? null,
+        text,
+      };
+    },
+  };
 }

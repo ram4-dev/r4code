@@ -76,7 +76,7 @@ import file_yml from "./files/yml.svg";
 import file_zig from "./files/zig.svg";
 import file_zip from "./files/zip.svg";
 
-/** Monochrome glyphs by the SF Symbol-style names apps/mobile gives them; drawn as a tinted mask. */
+/** Monochrome glyphs by the SF Symbol-style names the mobile app gives them; drawn as a tinted mask. */
 export const glyphIcons: Record<string, ImageLoader> = {
   "arrow.branch": glyph_tabler_git_branch,
   "arrow.triangle.branch": glyph_tabler_git_branch,

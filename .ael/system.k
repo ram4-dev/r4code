@@ -73,7 +73,7 @@ ael.Component("mobile") {
     uses = [
         ael.Use(ref.component("contracts")) { purpose = "types its own protocol messages" }
         ael.Use(ref.component("client_runtime")) { purpose = "connection, state, and protocol glue shared with the other surfaces" }
-        ael.Use(ref.component("mobile_native")) { purpose = "shared native modules, icon artwork, build data, and i18n tooling" }
+        ael.Use(ref.component("mobile_native")) { purpose = "shared native modules, icon artwork, and build data" }
         ael.Use(ref.component("shared")) { purpose = "platform-neutral helpers" }
         ael.Use(ref.component("source_control")) { purpose = "shows change-request state for each host" }
         ael.Use(ref.component("tooling")) { purpose = "reuses the compile-cache tooling" }
@@ -93,7 +93,7 @@ ael.Component("mobile_nitro") {
     uses = [
         ael.Use(ref.component("contracts")) { purpose = "types its own protocol messages" }
         ael.Use(ref.component("client_runtime")) { purpose = "connection, state, and protocol glue shared with the other surfaces" }
-        ael.Use(ref.component("mobile_native")) { purpose = "shared native modules, icon artwork, build data, and i18n tooling" }
+        ael.Use(ref.component("mobile_native")) { purpose = "shared native modules, icon artwork, and build data" }
         ael.Use(ref.component("shared")) { purpose = "platform-neutral helpers" }
         ael.Use(ref.component("source_control")) { purpose = "shows change-request state for each host" }
     ]
@@ -107,7 +107,7 @@ ael.Component("mobile_nitro") {
 
 ael.Component("mobile_native") {
     title = "Shared mobile native inputs"
-    statement = "Shared native modules, build data, icon artwork, and i18n tooling used by both mobile clients from packages/mobile-native."
+    statement = "Shared native modules, build data, and icon artwork used by both mobile clients from packages/mobile-native."
     description = "Owned by neither mobile app: it is a leaf shared with mobile and mobile_nitro, and it never depends on an app, the server, or a desktop surface."
     uses = [
         ael.Use(ref.component("client_runtime")) { purpose = "renders source-control link icons from the shared source-control definitions" }

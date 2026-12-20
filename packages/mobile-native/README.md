@@ -1,6 +1,6 @@
 # Shared mobile native inputs
 
-Native modules, build data, icon artwork, and i18n tooling shared by `apps/mobile` and `apps/mobile-nitro`.
+Native modules, build data, and icon artwork shared by `apps/mobile` and `apps/mobile-nitro`.
 Neither app owns these inputs; both consume them from this workspace package.
 
 - `deps/react-native-enriched-markdown-1.2.0-t3.20-f770272a.tgz`: the enriched-markdown fork used by
@@ -11,7 +11,8 @@ Neither app owns these inputs; both consume them from this workspace package.
   native sources compiled or linked by both apps.
 - `src/`: Pierre file-icon data and sprite, Android SF Symbol fallbacks, and the generated icon maps
   imported by `apps/mobile` and the Nitro icon generator.
-- `gt.config.json`: the shared i18n tooling config scanning both mobile apps and writing
+- The `i18n:generate` and `i18n:translate` wrappers run GT from this directory with the tooling config
+  in `scripts/gt.config.json`, which scans both mobile apps and writes
   `packages/client-runtime/src/i18n/translations`.
 
 Run the generators from this package with `vp run --filter @t3tools/mobile-native sync:link-icons`,

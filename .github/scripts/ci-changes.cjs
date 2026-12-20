@@ -30,6 +30,11 @@ const EXTRA_OWNERS = [
   [/^native\/libghostty-vt\//, ["@t3tools/web", "@t3tools/mobile-nitro"]],
   // apps/server/src/cloud/ConnectReachability.test.ts checks the guide's headings.
   [/^docs\/user\/t3-connect-troubleshooting\.md$/, ["t3"]],
+  // The shared mobile i18n config is run from packages/mobile-native and covers both mobile apps.
+  [
+    /^scripts\/gt\.config\.json$/,
+    ["@t3tools/mobile", "@t3tools/mobile-nitro", "@t3tools/mobile-native"],
+  ],
 ];
 const RUST = /^native\/(resource-monitor|kde-snap-shot|hyprland-snap-shot)\//;
 

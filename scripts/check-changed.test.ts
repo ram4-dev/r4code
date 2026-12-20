@@ -107,6 +107,14 @@ describe("check:changed", () => {
     // A script-only change still builds the app it opens.
     assert.isTrue(decide(["scripts/smoke-desktop-app.ts"], packages, false).outputs.build);
   });
+
+  it("routes shared mobile i18n config changes to all mobile packages", () => {
+    const packages = readWorkspace();
+    const { affected } = decide(["scripts/gt.config.json"], packages, false);
+    for (const name of ["@t3tools/mobile", "@t3tools/mobile-nitro", "@t3tools/mobile-native"]) {
+      assert.isTrue(affected.includes(name), name);
+    }
+  });
 });
 
 // Hooks export GIT_DIR and GIT_INDEX_FILE, and user config or the default

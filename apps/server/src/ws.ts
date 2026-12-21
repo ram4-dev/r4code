@@ -4008,6 +4008,7 @@ export const layerWsRpc = (
                   clientId: update.clientId,
                   settings: update.settings,
                   revision: update.revision,
+                  changed: update.changed,
                 })),
               );
             },

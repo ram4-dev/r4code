@@ -9,7 +9,6 @@ import {
   type ClientActivityReportInput,
   type DesktopBridge,
   type EnvironmentId,
-  DEFAULT_NOTCH_DECISION_SETTINGS,
   type NotchAccessibilityState,
   type NotchDecisionSettings,
   type NotchDisplayPreference,
@@ -62,7 +61,7 @@ let notchReportable = false;
 let notchDisplayPreference: NotchDisplayPreference = "main";
 let notchDisplayRevision: NotchDisplayRevision | undefined;
 let notchDisplayChanged: (() => void) | null = null;
-let notchSettingsState: NotchDecisionSettings = DEFAULT_NOTCH_DECISION_SETTINGS;
+let notchSettingsState: NotchDecisionSettings | null = null;
 let notchSettingsRevision: NotchSettingsRevision | undefined;
 let notchSettingsChanged: (() => void) | null = null;
 
@@ -85,7 +84,7 @@ export function acknowledgeNotchDisplayRevision(revision: NotchDisplayRevision):
 }
 
 export function setNotchDecisionSettings(settings: NotchDecisionSettings): void {
-  if (sameNotchSettings(notchSettingsState, settings)) return;
+  if (notchSettingsState !== null && sameNotchSettings(notchSettingsState, settings)) return;
   notchSettingsState = settings;
   notchSettingsChanged?.();
 }
@@ -215,8 +214,12 @@ function createActivityReport(
       ? {
           notchDisplay: notchDisplayPreference,
           ...(notchDisplayRevision === undefined ? {} : { notchDisplayRevision }),
-          notchSettings: notchSettingsState,
-          ...(notchSettingsRevision === undefined ? {} : { notchSettingsRevision }),
+          ...(notchSettingsState === null
+            ? {}
+            : {
+                notchSettings: notchSettingsState,
+                ...(notchSettingsRevision === undefined ? {} : { notchSettingsRevision }),
+              }),
         }
       : {}),
   };

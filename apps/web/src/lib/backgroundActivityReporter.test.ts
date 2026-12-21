@@ -240,7 +240,6 @@ describe("layer", () => {
           onNotchAccessibilityChange: () => () => {},
         },
       });
-      setNotchDecisionSettings({ enabled: true, surface: "both", silent: true, expiryMinutes: 15 });
       const primaryId = EnvironmentId.make("environment-primary-notch-settings-test");
       const remoteId = EnvironmentId.make("environment-remote-notch-settings-test");
       const entries = yield* SubscriptionRef.make(
@@ -274,17 +273,28 @@ describe("layer", () => {
       );
       yield* TestClock.adjust("1 second");
 
-      const primaryReport = reports.find((report) => report.environmentId === primaryId);
-      const remoteReport = reports.find((report) => report.environmentId === remoteId);
+      const initialPrimaryReport = reports.find((report) => report.environmentId === primaryId);
+      const initialRemoteReport = reports.find((report) => report.environmentId === remoteId);
+      expect(initialPrimaryReport).toBeDefined();
+      expect(initialPrimaryReport?.notchSettings).toBeUndefined();
+      expect("notchSettings" in initialPrimaryReport!).toBe(false);
+      expect(initialRemoteReport).toBeDefined();
+      expect("notchSettings" in initialRemoteReport!).toBe(false);
+
+      setNotchDecisionSettings({ enabled: true, surface: "both", silent: true, expiryMinutes: 15 });
+      yield* TestClock.adjust("25 seconds");
+
+      const primaryReports = reports.filter((report) => report.environmentId === primaryId);
+      const remoteReports = reports.filter((report) => report.environmentId === remoteId);
+      const primaryReport = primaryReports.at(-1);
+      expect(primaryReports.length).toBeGreaterThan(1);
       expect(primaryReport?.notchSettings).toEqual({
         enabled: true,
         surface: "both",
         silent: true,
         expiryMinutes: 15,
       });
-      expect(remoteReport).toBeDefined();
-      expect(remoteReport?.notchSettings).toBeUndefined();
-      expect("notchSettings" in remoteReport!).toBe(false);
+      expect(remoteReports.every((report) => !("notchSettings" in report))).toBe(true);
       setNotchDecisionSettings(DEFAULT_NOTCH_DECISION_SETTINGS);
     }),
   );

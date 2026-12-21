@@ -41,6 +41,14 @@ export type NotchSettingsClientId = typeof NotchSettingsClientId.Type;
 export const NotchSettingsRevision = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
 export type NotchSettingsRevision = typeof NotchSettingsRevision.Type;
 
+export const NotchSettingsField = Schema.Literals([
+  "enabled",
+  "surface",
+  "silent",
+  "expiryMinutes",
+]);
+export type NotchSettingsField = typeof NotchSettingsField.Type;
+
 export const NotchSettingsDevice = Schema.Struct({
   clientId: NotchSettingsClientId,
   settings: NotchDecisionSettings,
@@ -53,5 +61,7 @@ export const NotchSettingsUpdate = Schema.Struct({
   clientId: NotchSettingsClientId,
   settings: NotchDecisionSettings,
   revision: NotchSettingsRevision,
+  /** Fields this revision changes; omitted by older servers, in which case all differing fields apply. */
+  changed: Schema.optionalKey(Schema.Array(NotchSettingsField)),
 });
 export type NotchSettingsUpdate = typeof NotchSettingsUpdate.Type;

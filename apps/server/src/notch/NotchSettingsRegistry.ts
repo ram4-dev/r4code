@@ -6,6 +6,7 @@ import {
   type NotchDecisionSurface,
   type NotchSettingsClientId,
   type NotchSettingsDevice,
+  type NotchSettingsField,
   type NotchSettingsRevision,
   OrchestratorMcpFailure,
   projectMemberIdFromSubject,
@@ -50,6 +51,7 @@ export interface NotchSettingsUpdateInternal {
   readonly clientId: NotchSettingsClientId;
   readonly settings: NotchDecisionSettings;
   readonly revision: NotchSettingsRevision;
+  readonly changed: ReadonlyArray<NotchSettingsField>;
   readonly attribution: NotchAccessibilityAttribution;
 }
 
@@ -96,6 +98,16 @@ const mergeSettings = (
   silent: patch.silent ?? current.silent,
   expiryMinutes: patch.expiryMinutes ?? current.expiryMinutes,
 });
+
+const changedSettings = (
+  previous: NotchDecisionSettings,
+  next: NotchDecisionSettings,
+): ReadonlyArray<NotchSettingsField> => [
+  ...(previous.enabled === next.enabled ? [] : (["enabled"] as const)),
+  ...(previous.surface === next.surface ? [] : (["surface"] as const)),
+  ...(previous.silent === next.silent ? [] : (["silent"] as const)),
+  ...(previous.expiryMinutes === next.expiryMinutes ? [] : (["expiryMinutes"] as const)),
+];
 
 const isEmptyPatch = (patch: NotchSettingsPatch) =>
   patch.enabled === undefined &&
@@ -297,7 +309,9 @@ const make = Effect.gen(function* () {
       }
     }
     const first = matching[0]!;
-    const next = mergeSettings(first.desired ?? first.reported, input.patch);
+    const base = first.desired ?? first.reported;
+    const next = mergeSettings(base, input.patch);
+    const changed = changedSettings(base, next);
     const shouldPublish = matching.some(
       (entry) => entry.desired !== null || !sameSettings(entry.reported, next),
     );
@@ -322,6 +336,7 @@ const make = Effect.gen(function* () {
         clientId,
         settings: next,
         revision,
+        changed,
         attribution: attributionForView(checked),
       });
     }
@@ -359,6 +374,7 @@ const make = Effect.gen(function* () {
           ) {
             return [];
           }
+          const changed = changedSettings(entry.reported, entry.desired);
           const key = `${JSON.stringify(entry.desired)}:${entry.desiredRevision}:${attributionKey(entry.attribution)}`;
           if (published.has(key)) return [];
           published.add(key);
@@ -367,6 +383,7 @@ const make = Effect.gen(function* () {
               clientId,
               settings: entry.desired,
               revision: entry.desiredRevision,
+              changed,
               attribution: entry.attribution,
             } satisfies NotchSettingsUpdateInternal,
           ];

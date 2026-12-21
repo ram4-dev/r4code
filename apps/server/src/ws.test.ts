@@ -3481,12 +3481,14 @@ it.effect(
         clientId,
         settings: ownerSettings,
         revision: "owner-boot:1",
+        changed: ["surface", "silent", "expiryMinutes"] as const,
         attribution: { kind: "owner" as const },
       };
       const memberUpdate = {
         clientId,
         settings: memberSettings,
         revision: "ana-boot:1",
+        changed: ["surface", "expiryMinutes"] as const,
         attribution: { kind: "member" as const, memberId: "ana" },
       };
       const otherMemberSettings = {
@@ -3499,6 +3501,7 @@ it.effect(
         clientId,
         settings: otherMemberSettings,
         revision: "beto-boot:1",
+        changed: ["enabled", "surface", "silent", "expiryMinutes"] as const,
         attribution: { kind: "member" as const, memberId: "beto" },
       };
       const updatesFor = Effect.fnUntraced(function* (subject: string) {
@@ -3555,6 +3558,7 @@ it.effect(
           readonly clientId: string;
           readonly settings: NotchDecisionSettings;
           readonly revision: string;
+          readonly changed?: ReadonlyArray<string>;
         }>();
         const consumer = yield* Stream.runForEach(
           client[WS_METHODS.subscribeNotchSettings]({ clientId }),
@@ -3567,13 +3571,28 @@ it.effect(
       });
 
       assert.deepEqual(yield* updatesFor("member:ana"), [
-        { clientId, settings: memberSettings, revision: "ana-boot:1" },
+        {
+          clientId,
+          settings: memberSettings,
+          revision: "ana-boot:1",
+          changed: ["surface", "expiryMinutes"],
+        },
       ]);
       assert.deepEqual(yield* updatesFor("member:beto"), [
-        { clientId, settings: otherMemberSettings, revision: "beto-boot:1" },
+        {
+          clientId,
+          settings: otherMemberSettings,
+          revision: "beto-boot:1",
+          changed: ["enabled", "surface", "silent", "expiryMinutes"],
+        },
       ]);
       assert.deepEqual(yield* updatesFor("owner-session"), [
-        { clientId, settings: ownerSettings, revision: "owner-boot:1" },
+        {
+          clientId,
+          settings: ownerSettings,
+          revision: "owner-boot:1",
+          changed: ["surface", "silent", "expiryMinutes"],
+        },
       ]);
     }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );

@@ -4,6 +4,7 @@ import type {
   NotchDisplayPreference,
   NotchDisplayRevision,
   NotchLayout,
+  NotchSettingsField,
   NotchSettingsRevision,
 } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -38,6 +39,7 @@ import {
   type NotchDecision,
   type NotchDecisionChoice,
 } from "./notchDecisions.logic";
+import { applyNotchSettingsUpdate } from "./notchSettingsUpdate.logic";
 import { notchExpansionAfterDecisions, notchExpansionAfterSettings } from "./notchExpansion.logic";
 import { nextNotchKey, notchInteractionTarget, notchView } from "./notchView.logic";
 import { useNotchDecisions } from "./useNotchDecisions";
@@ -100,6 +102,7 @@ export function NotchDecisionCoordinator() {
   );
   const serverNotchSettings = notchSettingsQuery.data?.settings;
   const serverNotchSettingsRevision = notchSettingsQuery.data?.revision;
+  const serverNotchSettingsChanged = notchSettingsQuery.data?.changed;
 
   const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
   const [picked, setPicked] = useState<string | null>(null);
@@ -358,16 +361,22 @@ export function NotchDecisionCoordinator() {
   }, [notchSupported, settings.enabled, settings.surface, settings.silent, settings.expiryMinutes]);
 
   const applyServerNotchSettings = useEffectEvent(
-    (next: NotchDecisionSettings, revision: NotchSettingsRevision) => {
-      setNotchDecisionSettings(next);
-      const patch = {
-        ...(next.enabled === settings.enabled ? {} : { notchDecisionsEnabled: next.enabled }),
-        ...(next.surface === settings.surface ? {} : { notchDecisionSurface: next.surface }),
-        ...(next.silent === settings.silent ? {} : { notchDecisionSilent: next.silent }),
-        ...(next.expiryMinutes === settings.expiryMinutes
-          ? {}
-          : { notchDecisionExpiryMinutes: next.expiryMinutes }),
-      };
+    (
+      next: NotchDecisionSettings,
+      revision: NotchSettingsRevision,
+      changed: ReadonlyArray<NotchSettingsField> | undefined,
+    ) => {
+      const { settings: merged, patch } = applyNotchSettingsUpdate(
+        {
+          enabled: settings.enabled,
+          surface: settings.surface,
+          silent: settings.silent,
+          expiryMinutes: settings.expiryMinutes,
+        },
+        next,
+        changed,
+      );
+      setNotchDecisionSettings(merged);
       if (Object.keys(patch).length > 0) {
         void updateClientSettings(patch);
       }
@@ -384,8 +393,17 @@ export function NotchDecisionCoordinator() {
     ) {
       return;
     }
-    applyServerNotchSettings(serverNotchSettings, serverNotchSettingsRevision);
-  }, [notchSupported, serverNotchSettings, serverNotchSettingsRevision]);
+    applyServerNotchSettings(
+      serverNotchSettings,
+      serverNotchSettingsRevision,
+      serverNotchSettingsChanged,
+    );
+  }, [
+    notchSupported,
+    serverNotchSettings,
+    serverNotchSettingsRevision,
+    serverNotchSettingsChanged,
+  ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the notch window is another renderer of this app, reachable only through the channel the host names
   useEffect(() => {

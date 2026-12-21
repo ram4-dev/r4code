@@ -301,6 +301,7 @@ it.effect(
         silent: true,
         expiryMinutes: 30,
       });
+      expect(pending.changed).toEqual(["surface", "silent"]);
       const revision = pending.revision;
 
       yield* report(registry, "member:ana", "ana-mac", defaults, 1);
@@ -414,9 +415,44 @@ it.effect("live subscriptions deliver a newer own settings change to the connect
     expect(Option.getOrThrow(yield* Fiber.join(next))).toMatchObject({
       clientId: "ana-mac",
       settings: { ...defaults, surface: "notifications", silent: true },
+      changed: ["surface", "silent"],
       attribution: { kind: "member", memberId: "ana" },
     });
   }).pipe(Effect.provide(registryLayer())),
+);
+
+it.effect(
+  "live subscriptions report only the fields each set changes on top of pending settings",
+  () =>
+    Effect.gen(function* () {
+      const registry = yield* NotchSettingsRegistry.NotchSettingsRegistry;
+      yield* report(registry, "member:ana", "ana-mac", defaults, 1);
+      const updates = yield* registry
+        .subscribe("ana-mac")
+        .pipe(Stream.take(2), Stream.runCollect, Effect.forkChild({ startImmediately: true }));
+      yield* Effect.yieldNow;
+      yield* registry.set(
+        { kind: "member", memberId: "ana" },
+        { clientId: "ana-mac", patch: { surface: "notifications", silent: true } },
+      );
+      yield* registry.set(
+        { kind: "member", memberId: "ana" },
+        { clientId: "ana-mac", patch: { expiryMinutes: 15 } },
+      );
+      const delivered = yield* Fiber.join(updates);
+      expect([...delivered]).toMatchObject([
+        {
+          settings: { ...defaults, surface: "notifications", silent: true },
+          changed: ["surface", "silent"],
+        },
+        {
+          settings: { ...defaults, surface: "notifications", silent: true, expiryMinutes: 15 },
+          changed: ["expiryMinutes"],
+        },
+      ]);
+      const pending = Option.getOrThrow(yield* Stream.runHead(registry.subscribe("ana-mac")));
+      expect(pending.changed).toEqual(["surface", "silent", "expiryMinutes"]);
+    }).pipe(Effect.provide(registryLayer())),
 );
 
 it.effect("serializes concurrent settings writes into monotonic published revisions", () =>

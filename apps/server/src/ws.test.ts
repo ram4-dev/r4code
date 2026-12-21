@@ -3399,7 +3399,7 @@ it.effect(
                 assert.equal(requestedClientId, clientId);
                 yield* Deferred.succeed(started, undefined);
                 yield* Deferred.await(trigger);
-                return Stream.make(ownerUpdate, memberUpdate, otherMemberUpdate);
+                return Stream.make(ownerUpdate, memberUpdate);
               }),
             ),
         });

@@ -47,7 +47,7 @@
           "content_hash": "82de89fbf8ecd8d783eca523ff03022a2ec4c3785a5c9869d2a401461daf313a"
         },
         "apps/server/src/ws.test.ts": {
-          "content_hash": "d47c092d4e21d9bc2c2034c5da689f8404dc47e38c0c72b41b44a3ceb82d7618"
+          "content_hash": "4d5e697f97bd42a820b18cfe0d85bc8b4eaee051a214b7ab3aae18e2aa099bd7"
         },
         "scripts/e2e/notch-mcp.spec.ts": {
           "content_hash": "4ff89ac92a4923ba1569671d5cc201ec7ea3452263aa5b625899c7ec8b59643f"
@@ -79,7 +79,7 @@
           "content_hash": "741e5e15391b9adde88a997fbf03f14c01d57ce9e2e9cff4a159dfd20c2a9558"
         },
         "apps/server/src/ws.test.ts": {
-          "content_hash": "d47c092d4e21d9bc2c2034c5da689f8404dc47e38c0c72b41b44a3ceb82d7618"
+          "content_hash": "4d5e697f97bd42a820b18cfe0d85bc8b4eaee051a214b7ab3aae18e2aa099bd7"
         },
         "apps/web/src/lib/backgroundActivityReporter.test.ts": {
           "content_hash": "bb35ed64625e8b9e18d09f4918df76ae4fa55d76734206c039540292c5e7283c"

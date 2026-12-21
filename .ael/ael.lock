@@ -13,7 +13,7 @@
           "content_hash": "9b76914eb3af25e095e54f08c61ed209d1b4f9c45b101bf34542cf836a307615"
         },
         "apps/server/src/mcp/toolkits/thread/BotAnswerRequiresHuman.test.ts": {
-          "content_hash": "29fdd5643c2020cd710ae29109f8a4ae54afa3851194c180e8bca4d89917ae95"
+          "content_hash": "8ec856c5ce5cab7716c4ae858aeb774dc376dc2c140e5622f783f30130c6789e"
         },
         "apps/server/src/orchestration-v2/BotAnswerRequiresHuman.test.ts": {
           "content_hash": "c559873a4e8357f1c0601640c14012a350ba89f4dab8526adf5af325abe94a48"
@@ -23,7 +23,7 @@
     "invariant.bot_management_requires_owner_attribution": {
       "verifier_files": {
         "apps/server/src/bots/BotManagementAccess.test.ts": {
-          "content_hash": "7d232d1ca3549d9e312a827f6727bb097946c61841af905a50849052f0c7a9fd"
+          "content_hash": "ab79247daa885b3fda6c9c7e478cd84e1aebe27d3ea99eca7a05d8ab2b6fc669"
         }
       }
     },
@@ -37,14 +37,14 @@
     "invariant.notch_accessibility_state_is_owner_or_member_readable": {
       "verifier_files": {
         "apps/server/src/notch/NotchAccessibilityRegistry.test.ts": {
-          "content_hash": "5822183075219b64608c94af5cd52b05b6ee0fcbce49b4260e4a5cb0b37725b3"
+          "content_hash": "47c9507dda94ef61fdb4827c0e09eada0a0b9133dd72a3854c7ca5443a8f472e"
         }
       }
     },
     "invariant.notch_display_is_owner_controlled": {
       "verifier_files": {
         "apps/server/src/notch/NotchDisplayRegistry.test.ts": {
-          "content_hash": "7926a8315ae08f202046825b2e2f98b97b36f38cedffc180ad3c1f5a91153b50"
+          "content_hash": "82de89fbf8ecd8d783eca523ff03022a2ec4c3785a5c9869d2a401461daf313a"
         },
         "apps/server/src/ws.test.ts": {
           "content_hash": "96b89137f043390c164981041a0c2973d231ee15e16f960d8456d270560ec00c"
@@ -96,7 +96,7 @@
           "content_hash": "662b210341bf646e9c884f826447a281b4c58daa458c6c08e339f893f211753f"
         },
         "apps/server/src/rehearsal/RehearsalMcpStatus.test.ts": {
-          "content_hash": "1a269451ef1ba83dc8b496320119a018e2b10d1ae81560a9e8bcbe34a1251e9f"
+          "content_hash": "fa83cd578893070065031719c862b93e95cdbcf2d1de9c31f434d8502e32ca7f"
         },
         "apps/server/src/rehearsal/RehearsalPolicy.test.ts": {
           "content_hash": "465ddd2f82038120556f32b6bd95e668e8fa56bbbffaf130bf66e2b2703664e7"
@@ -113,6 +113,13 @@
       "verifier_files": {
         "apps/server/src/orchestration-v2/RuntimeAnswerDeliveryTracking.test.ts": {
           "content_hash": "90894fb368c12bde8f1835fd834001edf0862f9a8e9873bcdbf068c9ad7116aa"
+        }
+      }
+    },
+    "invariant.shared_project_agent_is_confined": {
+      "verifier_files": {
+        "apps/server/src/mcp/sharedProjectConfinement.test.ts": {
+          "content_hash": "e68c30ac333236535e1e05fafbfe206e463856d2868ba456df0d127c7752d39c"
         }
       }
     },
@@ -133,7 +140,7 @@
     "invariant.workflow_action_provenance_is_rechecked": {
       "verifier_files": {
         "apps/server/src/mcp/toolkits/workflow/provenance.test.ts": {
-          "content_hash": "ec1ff8fa4a6fb65ed9ee3fe0f3bd6bcdbcdb6246e79788e7f6644c3962adc844"
+          "content_hash": "a6106c5c5076e4ca51e2855a8abedd52f206b2e9da3481f818195ba8ddff2d6c"
         },
         "apps/server/src/orchestration-v2/DelegatedTaskQuestionReactor.provenance.test.ts": {
           "content_hash": "70a19f2059a7001ca248d2ad60263ed8217b50c66b09fc817b0619738dd90ddb"

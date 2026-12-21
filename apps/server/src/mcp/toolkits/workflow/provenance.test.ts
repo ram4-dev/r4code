@@ -77,6 +77,7 @@ const directLayer = (
         NodeCrypto.layer,
         threads ?? McpToolAccessTestkit.liveThreadsLayer,
         McpToolAccessTestkit.noBotThreadsLayer,
+        McpToolAccessTestkit.noSharedProjectsLayer,
         Layer.succeed(McpInvocationContext.McpInvocationContext, { ...baseScope, ...scope }),
         Layer.mock(Workflows.Workflows)(workflows),
       ),

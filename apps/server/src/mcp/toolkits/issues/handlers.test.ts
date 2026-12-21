@@ -185,6 +185,7 @@ const makeHarness = Effect.fn("makeIssuesToolkitHarness")(function* (
     }),
     McpToolAccessTestkit.liveThreadsLayer,
     McpToolAccessTestkit.noBotThreadsLayer,
+    McpToolAccessTestkit.noSharedProjectsLayer,
   );
   const toolkit = yield* IssuesToolkit.pipe(
     Effect.provide(

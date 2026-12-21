@@ -28,6 +28,7 @@ import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationCo
 import {
   liveThreadShell,
   noBotThreadsLayer,
+  noSharedProjectsLayer,
 } from "../../apps/server/src/mcp/McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "../../apps/server/src/mcp/OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../apps/server/src/mcp/ThreadMetadataMcpService.ts";
@@ -107,6 +108,7 @@ export const makeBackgroundWait = Effect.fn("evaluateMcpToolUse.makeBackgroundWa
       Layer.provide(Layer.mock(ThreadMetadataMcpService.ThreadMetadataMcpService)({})),
       Layer.provide(threads),
       Layer.provide(noBotThreadsLayer),
+      Layer.provide(noSharedProjectsLayer),
       Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
       Layer.provide(
         Layer.merge(

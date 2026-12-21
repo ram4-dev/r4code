@@ -116,7 +116,12 @@ const confine = Effect.fn("mcp.confineSharedProjectAgent")(function* (
   const grants = yield* Effect.serviceOption(ProjectMemberGrants.ProjectMemberGrants);
   const threads = yield* Effect.serviceOption(ThreadManagement.ThreadManagementService);
   const bots = yield* Effect.serviceOption(ProjectBotRegistry);
-  if (Option.isNone(threads)) return undefined;
+  if (Option.isNone(threads)) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "Cannot tell which project this thread belongs to, so its tools are refused.",
+    });
+  }
   if (Option.isNone(bots)) {
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
@@ -143,26 +148,35 @@ const confine = Effect.fn("mcp.confineSharedProjectAgent")(function* (
     });
   }
   if (!botThread) {
-    if (Option.isNone(grants)) return undefined;
+    if (Option.isNone(grants)) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: "Cannot tell whether this thread's project is shared, so its tools are refused.",
+      });
+    }
     const members = yield* grants.value.members();
     if (members.size === 0) return undefined;
   }
   const outside = (what: string) => outsideProject(what, botThread ? BOT_REASON : SHARED_REASON);
-  const caller = yield* threads.value
-    .getThreadLinkMetadata([scope.thread.threadId])
-    .pipe(
-      Effect.orElseSucceed(
-        () => ({}) as Record<ThreadId, { readonly projectId: ProjectId | null }>,
-      ),
-    );
+  const caller = yield* threads.value.getThreadLinkMetadata([scope.thread.threadId]).pipe(
+    Effect.mapError(
+      () =>
+        new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "Could not check which project this thread belongs to, so its tools are refused.",
+        }),
+    ),
+  );
   const ownProject = caller[scope.thread.threadId]?.projectId ?? null;
   if (botThread) {
     if (ownProject === null) return yield* outside("Every project");
-  } else if (
-    ownProject === null ||
-    Option.isNone(grants) ||
-    !(yield* grants.value.isSharedProject(ownProject))
-  ) {
+  } else if (ownProject === null) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "This thread has no project to confine its tools to, so they are refused.",
+    });
+  } else if (Option.isNone(grants) || !(yield* grants.value.isSharedProject(ownProject))) {
     return undefined;
   }
   const targets = namedTargets(params);

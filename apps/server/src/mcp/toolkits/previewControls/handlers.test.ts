@@ -69,6 +69,7 @@ it.effect.each([
       Layer.succeed(McpInvocationContext.McpInvocationContext, scope),
       McpToolAccessTestkit.liveThreadsLayer,
       McpToolAccessTestkit.noBotThreadsLayer,
+      McpToolAccessTestkit.noSharedProjectsLayer,
       Layer.mock(ServerSettings.ServerSettingsService)({
         getSettings: Effect.succeed(settings),
       }),

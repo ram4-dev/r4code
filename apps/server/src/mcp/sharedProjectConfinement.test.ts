@@ -19,6 +19,7 @@ const ownerOnly = ProjectId.make("project:owner-only");
 const sharedThread = ThreadId.make("thread:shared");
 const ownerThread = ThreadId.make("thread:owner-only");
 const botThread = ThreadId.make("thread:bot-run");
+const botNoProjectThread = ThreadId.make("thread:bot-no-project");
 const projects = new Map([
   [sharedThread, shared],
   [ownerThread, ownerOnly],
@@ -49,56 +50,88 @@ const members = new Map([
   ],
 ]);
 
-const baseLayers = Layer.mergeAll(
-  Layer.mock(ProjectMemberGrants.ProjectMemberGrants)({
-    members: () => Effect.succeed(members),
-    member: (memberId) => Effect.succeed(Option.fromNullishOr(members.get(memberId))),
-    isSharedProject: (projectId) => Effect.succeed(projectId === shared),
-  }),
-  Layer.mock(ScheduledTasks.ScheduledTaskService)({
-    list: () =>
-      Effect.succeed({
-        tasks: [
-          { id: "task:shared", projectId: shared },
-          { id: "task:owner-only", projectId: ownerOnly },
-        ] as never,
-      }),
-  }),
+const grantsLayer = Layer.mock(ProjectMemberGrants.ProjectMemberGrants)({
+  members: () => Effect.succeed(members),
+  member: (memberId) => Effect.succeed(Option.fromNullishOr(members.get(memberId))),
+  isSharedProject: (projectId) => Effect.succeed(projectId === shared),
+});
+
+const schedulerLayer = Layer.mock(ScheduledTasks.ScheduledTaskService)({
+  list: () =>
+    Effect.succeed({
+      tasks: [
+        { id: "task:shared", projectId: shared },
+        { id: "task:owner-only", projectId: ownerOnly },
+      ] as never,
+    }),
+});
+
+const botsLayer = Layer.mock(ProjectBotRegistry)({
+  isBotThread: (threadId) =>
+    Effect.succeed(threadId === botThread || threadId === botNoProjectThread),
+});
+
+const threadsLayer = (metadata: "ok" | "unreadable") =>
   Layer.mock(ThreadManagement.ThreadManagementService)({
     getThreadLinkMetadata: (threadIds) =>
-      Effect.succeed(
-        Object.fromEntries(
-          threadIds.map((threadId) => [threadId, { projectId: projects.get(threadId) ?? null }]),
-        ) as never,
-      ),
-  }),
-);
+      metadata === "unreadable"
+        ? Effect.fail(new Error("metadata unavailable") as never)
+        : Effect.succeed(
+            Object.fromEntries(
+              threadIds.map((threadId) => [
+                threadId,
+                { projectId: projects.get(threadId) ?? null },
+              ]),
+            ) as never,
+          ),
+  });
+
+interface CallOptions {
+  readonly bots?: boolean;
+  readonly grants?: boolean;
+  readonly threads?: boolean;
+  readonly callerMetadata?: "ok" | "unreadable";
+}
 
 const call = (
   caller: ThreadId,
   toolName: string,
   params: unknown,
   remote = false,
-  withBotRegistry = true,
-) =>
-  confineSharedProjectAgent(toolName, params, remote).pipe(
+  options: CallOptions = {},
+) => {
+  const { bots = true, grants = true, threads = true, callerMetadata = "ok" } = options;
+  return confineSharedProjectAgent(toolName, params, remote).pipe(
     Effect.provideService(McpInvocationContext.McpInvocationContext, agentIn(caller)),
     Effect.provide(
-      withBotRegistry
-        ? Layer.mergeAll(
-            baseLayers,
-            Layer.mock(ProjectBotRegistry)({
-              isBotThread: (threadId) => Effect.succeed(threadId === botThread),
-            }),
-          )
-        : baseLayers,
+      Layer.mergeAll(
+        grants ? grantsLayer : Layer.empty,
+        schedulerLayer,
+        threads ? threadsLayer(callerMetadata) : Layer.empty,
+        bots ? botsLayer : Layer.empty,
+      ),
     ),
   );
+};
 
 it.effect.each([
   { name: "another project", params: { projectId: ownerOnly } },
   { name: "every project", params: { allProjects: true } },
+  { name: "every project nested in options", params: { options: { allProjects: true } } },
+  {
+    name: "an array of projects that includes another project",
+    params: { projectIds: [shared, ownerOnly] },
+  },
+  {
+    name: "a nested project filter that names another project",
+    params: { filter: { projectId: ownerOnly } },
+  },
   { name: "a thread of another project", params: { threadId: ownerThread } },
+  {
+    name: "a list of threads that includes another project's thread",
+    params: { threadIds: [sharedThread, ownerThread] },
+  },
+  { name: "a thread with no project", params: { threadId: ThreadId.make("thread:no-project") } },
   { name: "a linked environment", params: {}, remote: true },
 ])("keeps an agent in a shared project away from $name", ({ params, remote }) =>
   Effect.gen(function* () {
@@ -113,6 +146,10 @@ it.effect("runs a scheduled task now only from the task's own shared project", (
       taskId: "task:owner-only",
     }).pipe(Effect.flip);
     expect(failure.code).toBe("capability_denied");
+    const missing = yield* call(sharedThread, "run_scheduled_task_now", {
+      taskId: "task:missing",
+    }).pipe(Effect.flip);
+    expect(missing.code).toBe("capability_denied");
     yield* call(sharedThread, "run_scheduled_task_now", { taskId: "task:shared" });
     yield* call(ownerThread, "run_scheduled_task_now", { taskId: "task:shared" });
   }),
@@ -120,6 +157,10 @@ it.effect("runs a scheduled task now only from the task's own shared project", (
 
 it.effect("lets the agent work in its own project and lists only that project", () =>
   Effect.gen(function* () {
+    const ownProject = yield* call(sharedThread, "t3_thread_read", { projectId: shared });
+    expect(ownProject?.({ ok: true })).toEqual({ ok: true });
+    const ownThread = yield* call(sharedThread, "t3_thread_read", { threadId: sharedThread });
+    expect(ownThread?.({ ok: true })).toEqual({ ok: true });
     const narrow = yield* call(sharedThread, "t3_project_list", { threadId: sharedThread });
     expect(narrow?.({ projects: [{ id: shared }, { id: ownerOnly }] })).toEqual({
       projects: [{ id: shared }],
@@ -135,15 +176,61 @@ it.effect("leaves an agent in the owner's own project unconfined", () =>
 
 it.effect("refuses agent threads when the project bot registry is unavailable", () =>
   Effect.gen(function* () {
-    const failure = yield* call(
-      ownerThread,
-      "t3_thread_read",
-      { threadId: sharedThread },
-      false,
-      false,
-    ).pipe(Effect.flip);
+    const failure = yield* call(ownerThread, "t3_thread_read", { threadId: sharedThread }, false, {
+      bots: false,
+    }).pipe(Effect.flip);
     expect(failure.code).toBe("capability_denied");
     expect(failure.message).toContain("project bot");
+  }),
+);
+
+it.effect("refuses agent threads when the thread service is unavailable", () =>
+  Effect.gen(function* () {
+    const failure = yield* call(ownerThread, "t3_thread_read", {}, false, {
+      threads: false,
+    }).pipe(Effect.flip);
+    expect(failure.code).toBe("capability_denied");
+    expect(failure.message).toContain("Cannot tell which project");
+  }),
+);
+
+it.effect("refuses agent threads when project member grants are unavailable", () =>
+  Effect.gen(function* () {
+    const failure = yield* call(ownerThread, "t3_thread_read", {}, false, {
+      grants: false,
+    }).pipe(Effect.flip);
+    expect(failure.code).toBe("capability_denied");
+    expect(failure.message).toContain("shared");
+  }),
+);
+
+it.effect("refuses agent threads when the caller thread's project cannot be read", () =>
+  Effect.gen(function* () {
+    const failure = yield* call(sharedThread, "t3_thread_read", {}, false, {
+      callerMetadata: "unreadable",
+    }).pipe(Effect.flip);
+    expect(failure.code).toBe("capability_denied");
+    expect(failure.message).toContain("Could not check");
+  }),
+);
+
+it.effect("refuses a shared-project agent whose thread has no project", () =>
+  Effect.gen(function* () {
+    const failure = yield* call(
+      ThreadId.make("thread:no-project-caller"),
+      "t3_thread_read",
+      {},
+    ).pipe(Effect.flip);
+    expect(failure.code).toBe("capability_denied");
+    expect(failure.message).toContain("no project");
+  }),
+);
+
+it.effect("keeps a bot's run out of every project when its thread has no project", () =>
+  Effect.gen(function* () {
+    const failure = yield* call(botNoProjectThread, "t3_board_read", {}).pipe(Effect.flip);
+    expect(failure.code).toBe("capability_denied");
+    expect(failure.message).toContain("Every project");
   }),
 );
 

@@ -90,70 +90,230 @@ function stripComments(file: string, text: string) {
   }
   if (!CODE_EXTENSIONS.test(file)) return text;
   const jsLike = JS_EXTENSIONS.test(file);
+  const kotlin = /\.kts?$/.test(file);
   let stripped = "";
   let index = 0;
+
+  function skipLineComment() {
+    while (index < text.length && text.charAt(index) !== "\n") index++;
+  }
+
+  function skipBlockComment() {
+    index += 2;
+    while (index < text.length && !(text.charAt(index) === "*" && text.charAt(index + 1) === "/")) {
+      index++;
+    }
+    if (index < text.length) index += 2;
+    stripped += " ";
+  }
+
+  function copyRegex() {
+    let end = index + 1;
+    let escaped = false;
+    let inClass = false;
+    let closed = false;
+    while (end < text.length) {
+      const current = text.charAt(end);
+      if (current === "\n" || current === "\r") break;
+      if (escaped) {
+        escaped = false;
+        end++;
+        continue;
+      }
+      if (current === "\\") {
+        escaped = true;
+        end++;
+        continue;
+      }
+      if (current === "[") {
+        inClass = true;
+        end++;
+        continue;
+      }
+      if (current === "]") {
+        inClass = false;
+        end++;
+        continue;
+      }
+      if (current === "/" && !inClass) {
+        end++;
+        closed = true;
+        break;
+      }
+      end++;
+    }
+    if (!closed) return false;
+    while (end < text.length && /[a-z]/i.test(text.charAt(end))) end++;
+    stripped += text.slice(index, end);
+    index = end;
+    return true;
+  }
+
+  function regexAllowedAfter(char: string) {
+    return char === ">" && text.charAt(index - 2) === "=" ? true : !")]}<>".includes(char);
+  }
+
+  function scanQuoted(delimiter: string, kotlinTemplates: boolean) {
+    const multiline = delimiter === '"""' || delimiter === "`";
+    stripped += delimiter;
+    index += delimiter.length;
+    while (index < text.length) {
+      if (text.charAt(index) === "\\" && index + 1 < text.length) {
+        stripped += text.slice(index, index + 2);
+        index += 2;
+        continue;
+      }
+      if (kotlinTemplates && text.charAt(index) === "$" && text.charAt(index + 1) === "{") {
+        stripped += "${";
+        index += 2;
+        scanKotlinExpression();
+        continue;
+      }
+      if (text.startsWith(delimiter, index)) {
+        stripped += delimiter;
+        index += delimiter.length;
+        break;
+      }
+      const current = text.charAt(index);
+      stripped += current;
+      index++;
+      if (!multiline && current === "\n") break;
+    }
+  }
+
+  function scanKotlinExpression() {
+    let depth = 1;
+    while (index < text.length && depth > 0) {
+      const char = text.charAt(index);
+      const next = text.charAt(index + 1);
+      if (char === "/" && next === "/" && text.charAt(index - 1) !== ":") {
+        skipLineComment();
+        continue;
+      }
+      if (char === "/" && next === "*") {
+        skipBlockComment();
+        continue;
+      }
+      if (char === '"') {
+        scanQuoted(text.startsWith('"""', index) ? '"""' : '"', true);
+        continue;
+      }
+      if (char === "'") {
+        scanQuoted("'", false);
+        continue;
+      }
+      stripped += char;
+      index++;
+      if (char === "{") depth++;
+      else if (char === "}") depth--;
+    }
+  }
+
+  function scanTemplate() {
+    stripped += "`";
+    index++;
+    while (index < text.length) {
+      const char = text.charAt(index);
+      if (char === "\\" && index + 1 < text.length) {
+        stripped += text.slice(index, index + 2);
+        index += 2;
+        continue;
+      }
+      if (char === "`") {
+        stripped += "`";
+        index++;
+        return;
+      }
+      if (char === "$" && text.charAt(index + 1) === "{") {
+        stripped += "${";
+        index += 2;
+        scanTemplateExpression();
+        continue;
+      }
+      stripped += char;
+      index++;
+    }
+  }
+
+  function scanTemplateExpression() {
+    let depth = 1;
+    let expressionRegexAllowed = true;
+    while (index < text.length && depth > 0) {
+      const char = text.charAt(index);
+      const next = text.charAt(index + 1);
+      if (char === "/" && next === "/" && text.charAt(index - 1) !== ":") {
+        skipLineComment();
+        continue;
+      }
+      if (char === "/" && next === "*") {
+        skipBlockComment();
+        continue;
+      }
+      if (char === "/" && expressionRegexAllowed && copyRegex()) {
+        expressionRegexAllowed = false;
+        continue;
+      }
+      if (WORD_START.test(char)) {
+        let end = index + 1;
+        while (end < text.length && WORD_CHAR.test(text.charAt(end))) end++;
+        const word = text.slice(index, end);
+        stripped += word;
+        index = end;
+        expressionRegexAllowed = REGEX_PREFIX_KEYWORDS.has(word);
+        continue;
+      }
+      if (char >= "0" && char <= "9") {
+        stripped += char;
+        index++;
+        expressionRegexAllowed = false;
+        continue;
+      }
+      if (char === '"' || char === "'") {
+        scanQuoted(char, false);
+        expressionRegexAllowed = false;
+        continue;
+      }
+      if (char === "`") {
+        scanTemplate();
+        expressionRegexAllowed = false;
+        continue;
+      }
+      if (char === "{") {
+        stripped += char;
+        index++;
+        depth++;
+        expressionRegexAllowed = true;
+        continue;
+      }
+      if (char === "}") {
+        stripped += char;
+        index++;
+        depth--;
+        expressionRegexAllowed = false;
+        continue;
+      }
+      stripped += char;
+      index++;
+      if (char === " " || char === "\t" || char === "\n" || char === "\r") continue;
+      expressionRegexAllowed = regexAllowedAfter(char);
+    }
+  }
+
   let regexAllowed = true;
   while (index < text.length) {
     const char = text.charAt(index);
     const next = text.charAt(index + 1);
     if (char === "/" && next === "/" && text.charAt(index - 1) !== ":") {
-      while (index < text.length && text.charAt(index) !== "\n") index++;
+      skipLineComment();
       continue;
     }
     if (char === "/" && next === "*") {
-      index += 2;
-      while (
-        index < text.length &&
-        !(text.charAt(index) === "*" && text.charAt(index + 1) === "/")
-      ) {
-        index++;
-      }
-      if (index < text.length) index += 2;
-      stripped += " ";
+      skipBlockComment();
       continue;
     }
-    if (jsLike && char === "/" && regexAllowed) {
-      let end = index + 1;
-      let escaped = false;
-      let inClass = false;
-      let closed = false;
-      while (end < text.length) {
-        const current = text.charAt(end);
-        if (current === "\n" || current === "\r") break;
-        if (escaped) {
-          escaped = false;
-          end++;
-          continue;
-        }
-        if (current === "\\") {
-          escaped = true;
-          end++;
-          continue;
-        }
-        if (current === "[") {
-          inClass = true;
-          end++;
-          continue;
-        }
-        if (current === "]") {
-          inClass = false;
-          end++;
-          continue;
-        }
-        if (current === "/" && !inClass) {
-          end++;
-          closed = true;
-          break;
-        }
-        end++;
-      }
-      if (closed) {
-        while (end < text.length && /[a-z]/i.test(text.charAt(end))) end++;
-        stripped += text.slice(index, end);
-        index = end;
-        regexAllowed = false;
-        continue;
-      }
+    if (jsLike && char === "/" && regexAllowed && copyRegex()) {
+      regexAllowed = false;
+      continue;
     }
     if (WORD_START.test(char)) {
       let end = index + 1;
@@ -171,24 +331,11 @@ function stripComments(file: string, text: string) {
       continue;
     }
     if (char === '"' || char === "'" || (jsLike && char === "`")) {
-      const delimiter = !jsLike && char === '"' && text.startsWith('"""', index) ? '"""' : char;
-      stripped += delimiter;
-      index += delimiter.length;
-      while (index < text.length) {
-        if (text.charAt(index) === "\\" && index + 1 < text.length) {
-          stripped += text.slice(index, index + 2);
-          index += 2;
-          continue;
-        }
-        if (text.startsWith(delimiter, index)) {
-          stripped += delimiter;
-          index += delimiter.length;
-          break;
-        }
-        const current = text.charAt(index);
-        stripped += current;
-        index++;
-        if (delimiter !== '"""' && delimiter !== "`" && current === "\n") break;
+      if (jsLike && char === "`") {
+        scanTemplate();
+      } else {
+        const delimiter = !jsLike && char === '"' && text.startsWith('"""', index) ? '"""' : char;
+        scanQuoted(delimiter, kotlin && char === '"');
       }
       regexAllowed = false;
       continue;
@@ -196,7 +343,7 @@ function stripComments(file: string, text: string) {
     stripped += char;
     index++;
     if (char === " " || char === "\t" || char === "\n" || char === "\r") continue;
-    regexAllowed = !")]}<>".includes(char);
+    regexAllowed = regexAllowedAfter(char);
   }
   return stripped;
 }
@@ -289,6 +436,45 @@ it("does not let a /** glob hide a later violation or turn comments into referen
   assert.deepStrictEqual(
     textViolations("apps/mobile-nitro/probe.ts", '/* "../web/src/App" */', direction),
     [],
+  );
+});
+
+it("finds a violation after a regex literal following an arrow", () => {
+  const direction = DIRECTIONS[0]!;
+  const violations = textViolations(
+    "apps/mobile-nitro/probe.ts",
+    'const matches = (value: string) => /[/*]/.test(value); import "../web/src/App";',
+    direction,
+  );
+  assert.isTrue(
+    violations.some((violation) => violation.includes("apps/web/src/App")),
+    "a regex after => must not swallow a later reference",
+  );
+});
+
+it("finds a violation after a Kotlin template with nested quotes", () => {
+  const direction = DIRECTIONS[0]!;
+  const violations = textViolations(
+    "apps/mobile-nitro/probe.kt",
+    'val pattern = "${matches("/*")}"\nimport "../web/src/App"',
+    direction,
+  );
+  assert.isTrue(
+    violations.some((violation) => violation.includes("apps/web/src/App")),
+    "nested quotes in a Kotlin template must not open a comment",
+  );
+});
+
+it("finds a violation after a nested template literal containing a glob", () => {
+  const direction = DIRECTIONS[0]!;
+  const violations = textViolations(
+    "apps/mobile-nitro/probe.ts",
+    'const pattern = `${count(`src/**`)}`; import "../web/src/App";',
+    direction,
+  );
+  assert.isTrue(
+    violations.some((violation) => violation.includes("apps/web/src/App")),
+    "a glob inside a nested template must not swallow a later reference",
   );
 });
 

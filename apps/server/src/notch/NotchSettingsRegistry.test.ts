@@ -447,7 +447,7 @@ it.effect(
         },
         {
           settings: { ...defaults, surface: "notifications", silent: true, expiryMinutes: 15 },
-          changed: ["expiryMinutes"],
+          changed: ["surface", "silent", "expiryMinutes"],
         },
       ]);
       const pending = Option.getOrThrow(yield* Stream.runHead(registry.subscribe("ana-mac")));

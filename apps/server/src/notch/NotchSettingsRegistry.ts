@@ -99,6 +99,13 @@ const mergeSettings = (
   expiryMinutes: patch.expiryMinutes ?? current.expiryMinutes,
 });
 
+const NOTCH_SETTINGS_FIELDS: ReadonlyArray<NotchSettingsField> = [
+  "enabled",
+  "surface",
+  "silent",
+  "expiryMinutes",
+];
+
 const changedSettings = (
   previous: NotchDecisionSettings,
   next: NotchDecisionSettings,
@@ -108,6 +115,14 @@ const changedSettings = (
   ...(previous.silent === next.silent ? [] : (["silent"] as const)),
   ...(previous.expiryMinutes === next.expiryMinutes ? [] : (["expiryMinutes"] as const)),
 ];
+
+const changedAcrossEntries = (
+  matching: ReadonlyArray<StoredEntry>,
+  next: NotchDecisionSettings,
+): ReadonlyArray<NotchSettingsField> => {
+  const changed = new Set(matching.flatMap((entry) => changedSettings(entry.reported, next)));
+  return NOTCH_SETTINGS_FIELDS.filter((field) => changed.has(field));
+};
 
 const isEmptyPatch = (patch: NotchSettingsPatch) =>
   patch.enabled === undefined &&
@@ -311,7 +326,7 @@ const make = Effect.gen(function* () {
     const first = matching[0]!;
     const base = first.desired ?? first.reported;
     const next = mergeSettings(base, input.patch);
-    const changed = changedSettings(base, next);
+    const changed = changedAcrossEntries(matching, next);
     const shouldPublish = matching.some(
       (entry) => entry.desired !== null || !sameSettings(entry.reported, next),
     );

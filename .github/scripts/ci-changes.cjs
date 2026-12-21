@@ -50,6 +50,8 @@ const TEST_ONLY_DEPS = {
     "t3",
     "@t3tools/provider-cursor",
   ],
+  // apps/mobile-nitro/scripts/shared-inputs.test.ts scans these apps for forbidden cross-app paths.
+  "@t3tools/mobile-nitro": ["@t3tools/mobile", "@t3tools/web"],
 };
 // The server bundles the web build without importing it.
 const BUILD_ONLY_DEPS = { t3: ["@t3tools/web"] };
@@ -73,6 +75,100 @@ const DESKTOP_LAUNCH = [
 ];
 
 const OWN_TEST_JOB = new Set(["t3", "@t3tools/web", "@t3tools/monorepo"]);
+
+const VITE_CONFIG_FILES = [
+  "vite.config.ts",
+  "vite.config.mts",
+  "vite.config.js",
+  "vite.config.mjs",
+  "vite.config.cjs",
+];
+
+// Vite Task tasks live in vite.config.*; cached test tasks set their cache rules
+// there instead of declaring a package.json script.
+function stripCommentsAndStrings(source) {
+  let stripped = "";
+  for (let i = 0; i < source.length;) {
+    const char = source[i];
+    const next = source[i + 1];
+    if (char === "/" && next === "/") {
+      while (i < source.length && source[i] !== "\n") {
+        stripped += " ";
+        i++;
+      }
+    } else if (char === "/" && next === "*") {
+      stripped += "  ";
+      i += 2;
+      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) {
+        stripped += source[i] === "\n" ? "\n" : " ";
+        i++;
+      }
+      if (i < source.length) {
+        stripped += "  ";
+        i += 2;
+      }
+    } else if (char === '"' || char === "'" || char === "`") {
+      const quote = char;
+      stripped += quote;
+      i++;
+      while (i < source.length) {
+        if (source[i] === "\\" && i + 1 < source.length) {
+          stripped += "  ";
+          i += 2;
+        } else if (source[i] === quote) {
+          stripped += quote;
+          i++;
+          break;
+        } else {
+          stripped += source[i] === "\n" ? "\n" : " ";
+          i++;
+        }
+      }
+    } else {
+      stripped += char;
+      i++;
+    }
+  }
+  return stripped;
+}
+
+function propertyObjectBody(source, name) {
+  const match = new RegExp(`(?:^|[^\\w$])${name}\\s*:\\s*\\{`).exec(source);
+  if (!match) return undefined;
+  const open = match.index + match[0].length - 1;
+  let depth = 0;
+  for (let i = open; i < source.length; i++) {
+    if (source[i] === "{") depth++;
+    else if (source[i] === "}" && --depth === 0) return source.slice(open + 1, i);
+  }
+  return undefined;
+}
+
+function hasTopLevelProperty(body, name) {
+  let depth = 0;
+  for (let i = 0; i < body.length; i++) {
+    if (depth === 0 && /[\w$]/.test(body[i]) && !/[\w$]/.test(body[i - 1] ?? "")) {
+      const match = /^([\w$]+)\s*:/.exec(body.slice(i));
+      if (match?.[1] === name) return true;
+    }
+    if ("{[(".includes(body[i])) depth++;
+    else if ("}])".includes(body[i])) depth--;
+  }
+  return false;
+}
+
+function hasViteTestTask(dir) {
+  for (const name of VITE_CONFIG_FILES) {
+    const file = path.join(root, dir, name);
+    if (!fs.existsSync(file)) continue;
+    const source = stripCommentsAndStrings(fs.readFileSync(file, "utf8"));
+    const run = propertyObjectBody(source, "run");
+    if (!run) continue;
+    const tasks = propertyObjectBody(run, "tasks");
+    if (tasks && hasTopLevelProperty(tasks, "test")) return true;
+  }
+  return false;
+}
 
 function readWorkspace() {
   const patterns = [];
@@ -102,7 +198,7 @@ function readWorkspace() {
     packages.push({
       name: manifest.name,
       dir,
-      hasTest: Boolean(manifest.scripts?.test),
+      hasTest: Boolean(manifest.scripts?.test) || hasViteTestTask(dir),
       deps: Object.keys(deps).filter(
         (dep) =>
           String(deps[dep]).startsWith("workspace:") &&

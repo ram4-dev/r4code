@@ -288,11 +288,20 @@ it.effect(
       yield* report(registry, "member:ana", "ana-mac", defaults, 1);
       yield* registry.set(
         { kind: "member", memberId: "ana" },
-        { clientId: "ana-mac", patch: { surface: "both", silent: true } },
+        { clientId: "ana-mac", patch: { surface: "both" } },
       );
-      const revision = Option.getOrThrow(
-        yield* Stream.runHead(registry.subscribe("ana-mac")),
-      ).revision;
+      yield* registry.set(
+        { kind: "member", memberId: "ana" },
+        { clientId: "ana-mac", patch: { silent: true } },
+      );
+      const pending = Option.getOrThrow(yield* Stream.runHead(registry.subscribe("ana-mac")));
+      expect(pending.settings).toEqual({
+        enabled: true,
+        surface: "both",
+        silent: true,
+        expiryMinutes: 30,
+      });
+      const revision = pending.revision;
 
       yield* report(registry, "member:ana", "ana-mac", defaults, 1);
       expect((yield* registry.read({ kind: "owner" }))[0]?.settings).toEqual({

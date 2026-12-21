@@ -3399,7 +3399,7 @@ it.effect(
                 assert.equal(requestedClientId, clientId);
                 yield* Deferred.succeed(started, undefined);
                 yield* Deferred.await(trigger);
-                return Stream.make(ownerUpdate, memberUpdate);
+                return Stream.make(ownerUpdate, memberUpdate, otherMemberUpdate);
               }),
             ),
         });
@@ -3489,6 +3489,18 @@ it.effect(
         revision: "ana-boot:1",
         attribution: { kind: "member" as const, memberId: "ana" },
       };
+      const otherMemberSettings = {
+        enabled: false,
+        surface: "both" as const,
+        silent: true,
+        expiryMinutes: 240,
+      };
+      const otherMemberUpdate = {
+        clientId,
+        settings: otherMemberSettings,
+        revision: "beto-boot:1",
+        attribution: { kind: "member" as const, memberId: "beto" },
+      };
       const updatesFor = Effect.fnUntraced(function* (subject: string) {
         const started = yield* Deferred.make<void>();
         const trigger = yield* Deferred.make<void>();
@@ -3503,7 +3515,7 @@ it.effect(
                 assert.equal(requestedClientId, clientId);
                 yield* Deferred.succeed(started, undefined);
                 yield* Deferred.await(trigger);
-                return Stream.make(ownerUpdate, memberUpdate);
+                return Stream.make(ownerUpdate, memberUpdate, otherMemberUpdate);
               }),
             ),
         });
@@ -3556,6 +3568,9 @@ it.effect(
 
       assert.deepEqual(yield* updatesFor("member:ana"), [
         { clientId, settings: memberSettings, revision: "ana-boot:1" },
+      ]);
+      assert.deepEqual(yield* updatesFor("member:beto"), [
+        { clientId, settings: otherMemberSettings, revision: "beto-boot:1" },
       ]);
       assert.deepEqual(yield* updatesFor("owner-session"), [
         { clientId, settings: ownerSettings, revision: "owner-boot:1" },

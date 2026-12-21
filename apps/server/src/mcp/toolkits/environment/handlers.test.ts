@@ -24,7 +24,7 @@ import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
+import { liveThreadShell, noBotThreadsLayer } from "../../McpToolAccess.testkit.ts";
 import * as EnvironmentHandlers from "./handlers.ts";
 import { EnvironmentToolkit } from "./tools.ts";
 
@@ -41,6 +41,7 @@ const layerEnvironment = (overrides: {
 }) =>
   Layer.mergeAll(
     ThreadCommandExecutor.layer,
+    noBotThreadsLayer,
     Layer.mock(McpSignIn.McpSignIn)({
       // Saves as settings would; sign-in cleanup is McpSignIn's own concern, tested there.
       saveServer: ({ name, config }) =>

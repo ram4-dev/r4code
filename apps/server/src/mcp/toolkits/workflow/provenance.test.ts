@@ -76,6 +76,7 @@ const directLayer = (
       Layer.mergeAll(
         NodeCrypto.layer,
         threads ?? McpToolAccessTestkit.liveThreadsLayer,
+        McpToolAccessTestkit.noBotThreadsLayer,
         Layer.succeed(McpInvocationContext.McpInvocationContext, { ...baseScope, ...scope }),
         Layer.mock(Workflows.Workflows)(workflows),
       ),

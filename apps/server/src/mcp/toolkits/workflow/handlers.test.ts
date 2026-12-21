@@ -28,6 +28,7 @@ const handlersWith = (
       Layer.mergeAll(
         NodeCrypto.layer,
         threads ?? McpToolAccessTestkit.liveThreadsLayer,
+        McpToolAccessTestkit.noBotThreadsLayer,
         Layer.succeed(McpInvocationContext.McpInvocationContext, {
           environmentId: EnvironmentId.make("environment:workflow"),
           requestNamespace: "client:workflow",

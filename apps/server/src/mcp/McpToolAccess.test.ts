@@ -292,6 +292,11 @@ const callProvenance = (
       McpHttpServer.toolkitRegistration(ProvenanceToolkit, layerProvenanceHandlers).pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(threads),
+        Layer.provide(
+          Layer.mock(ProjectBotRegistry.ProjectBotRegistry)({
+            isBotThread: () => Effect.succeed(false),
+          }),
+        ),
       ),
     ),
   );
@@ -532,6 +537,11 @@ const probeServer = (threads: Layer.Layer<ThreadManagement.ThreadManagementServi
   McpHttpServer.toolkitRegistration(ProbeToolkit, layerProbeHandlers).pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provideMerge(threads),
+    Layer.provide(
+      Layer.mock(ProjectBotRegistry.ProjectBotRegistry)({
+        isBotThread: () => Effect.succeed(false),
+      }),
+    ),
   );
 
 const decodeOutcome = Schema.decodeUnknownEffect(
@@ -733,6 +743,11 @@ const linkedProbeServer = McpHttpServer.toolkitRegistration(
   Layer.provideMerge(
     Layer.mock(ThreadManagement.ThreadManagementService)({
       getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
+    }),
+  ),
+  Layer.provide(
+    Layer.mock(ProjectBotRegistry.ProjectBotRegistry)({
+      isBotThread: () => Effect.succeed(false),
     }),
   ),
   // Stands in for the linked environment, answering with where the call went.
@@ -1179,6 +1194,11 @@ const botThreadSendServer = (sent: Array<unknown>) => {
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(NodeCrypto.layer),
     Layer.provide(experiments),
+    Layer.provide(
+      Layer.mock(ProjectBotRegistry.ProjectBotRegistry)({
+        isBotThread: (threadId) => Effect.succeed(threadId === botSendThreadId),
+      }),
+    ),
     Layer.provide(threads),
     Layer.provide(remoteDelegation),
     Layer.provide(

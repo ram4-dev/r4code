@@ -35,7 +35,7 @@ import * as Settings from "../serverSettings.ts";
 import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
 import * as EnvironmentHandlers from "../mcp/toolkits/environment/handlers.ts";
 import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
-import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import { liveThreadShell, noBotThreadsLayer } from "../mcp/McpToolAccess.testkit.ts";
 import * as NotchAccessibilityRegistry from "./NotchAccessibilityRegistry.ts";
 
 const at = DateTime.makeUnsafe("2026-12-15T00:00:00.000Z");
@@ -264,6 +264,7 @@ const serverLayer = (members: ReadonlyArray<string> = ["ana", "beto"]) =>
     Layer.provide(
       Layer.mergeAll(
         ThreadCommandExecutor.layer,
+        noBotThreadsLayer,
         Layer.mock(McpSignIn.McpSignIn)({}),
         Layer.mock(ThreadManagement.ThreadManagementService)({
           getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),

@@ -1367,11 +1367,31 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     const binding = yield* store.channelBinding(workflow, channel);
     if (caller.kind === "member") {
       if (binding?.kind === "conflicted") {
-        return refuse(
-          new WorkflowInputError({
-            problem: channelConflictedMessage(workflow, channel, binding.projectIds),
-          }),
-        );
+        const editors = yield* memberEditorProjects(grants, caller.memberId);
+        if (editors.length !== 1) {
+          return refuse(
+            new WorkflowInputError({
+              problem: channelConflictedMessage(workflow, channel, binding.projectIds),
+            }),
+          );
+        }
+        const claimed = yield* store.channelClaim(workflow, channel, editors[0]!);
+        if (claimed.kind === "conflicted") {
+          return refuse(
+            new WorkflowInputError({
+              problem: channelConflictedMessage(workflow, channel, claimed.projectIds),
+            }),
+          );
+        }
+        if (claimed.projectId !== editors[0]) {
+          return refuse(
+            new WorkflowInputError({
+              problem: channelMemberOtherProjectMessage(workflow, channel),
+            }),
+            "no_project_access",
+          );
+        }
+        return { ok: true as const };
       }
       if (binding?.kind === "bound") {
         const check = yield* memberMayActOnWorkflow(grants, caller.memberId, binding.projectId);
@@ -1412,11 +1432,34 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     }
     if (sender === undefined) return { ok: true as const };
     if (binding?.kind === "conflicted") {
-      return refuse(
-        new WorkflowInputError({
-          problem: channelConflictedMessage(workflow, channel, binding.projectIds),
-        }),
-      );
+      if (sender.projectId === undefined) {
+        return refuse(
+          new WorkflowInputError({
+            problem: channelConflictedMessage(workflow, channel, binding.projectIds),
+          }),
+        );
+      }
+      const claimed = yield* store.channelClaim(workflow, channel, sender.projectId);
+      if (claimed.kind === "conflicted") {
+        return refuse(
+          new WorkflowInputError({
+            problem: channelConflictedMessage(workflow, channel, claimed.projectIds),
+          }),
+        );
+      }
+      if (claimed.projectId !== sender.projectId) {
+        return refuse(
+          new WorkflowInputError({
+            problem: channelSenderOtherProjectMessage(
+              workflow,
+              channel,
+              claimed.projectId,
+              sender.projectId,
+            ),
+          }),
+        );
+      }
+      return { ok: true as const };
     }
     if (binding?.kind === "bound") {
       if (sender.projectId === undefined) {
@@ -2084,7 +2127,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const conflicts = yield* store.channelConflicts.pipe(Effect.orDie);
   if (conflicts.length > 0) {
     yield* Effect.logWarning(
-      "Workflow channels span more than one project; new waits and signals on them fail closed until resolved",
+      "Workflow channels span more than one project; waits and signals fail closed while waits or live mail remain",
       { channels: conflicts },
     );
   }

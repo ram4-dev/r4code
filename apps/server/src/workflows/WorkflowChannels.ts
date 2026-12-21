@@ -44,7 +44,7 @@ export const channelConflictedMessage = (
   channel: string,
   projectIds: ReadonlyArray<ProjectId>,
 ) =>
-  `Channel "${channel}" of workflow "${workflow}" already spans projects ${projectList(projectIds)}. A workflow channel cannot span more than one project; resolve this channel before using it again.`;
+  `Channel "${channel}" of workflow "${workflow}" already spans projects ${projectList(projectIds)}. A workflow channel cannot span more than one project; once its open waits are closed and its buffered signals are gone, the next project-scoped wait or signal releases it to that project.`;
 
 export const channelMemberOtherProjectMessage = (workflow: string, channel: string) =>
   `Channel "${channel}" of workflow "${workflow}" belongs to another project, and the member this action acts for cannot edit it. A workflow channel cannot span more than one project.`;
@@ -67,7 +67,7 @@ export const channelBufferConflictedMessage = (
   channel: string,
   projectIds: ReadonlyArray<ProjectId>,
 ) =>
-  `Channel "${channel}" of workflow "${workflow}" already spans projects ${projectList(projectIds)} and cannot keep signals until resolved. A workflow channel cannot span more than one project.`;
+  `Channel "${channel}" of workflow "${workflow}" already spans projects ${projectList(projectIds)} and cannot keep signals until it is released. A workflow channel cannot span more than one project.`;
 
 export const channelSignalWithoutProjectMessage = (workflow: string, channel: string) =>
   `Channel "${channel}" of workflow "${workflow}" belongs to a project, and this run has no project. A workflow channel cannot span more than one project.`;

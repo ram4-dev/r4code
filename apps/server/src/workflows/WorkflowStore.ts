@@ -374,7 +374,7 @@ export class WorkflowStore extends Context.Service<
       channel: string,
       projectId: ProjectId,
     ) => Effect.Effect<ChannelBinding>;
-    /** Channels already spanning more than one project, blocked until resolved. */
+    /** Channels already spanning more than one project, blocked while waits or live mail remain. */
     readonly channelConflicts: Effect.Effect<
       ReadonlyArray<{
         readonly workflow: string;
@@ -652,6 +652,39 @@ export const make = Effect.gen(function* () {
       SELECT project_id, conflict_json FROM workflow_channels
       WHERE workflow = ${workflow} AND channel = ${channel}
     `;
+  const claimChannel = Effect.fn("WorkflowStore.claimChannel")(function* (
+    workflow: string,
+    channel: string,
+    projectId: ProjectId,
+    at: string,
+  ) {
+    yield* sql`
+        INSERT INTO workflow_channels (workflow, channel, project_id, conflict_json, created_at)
+        VALUES (${workflow}, ${channel}, ${projectId}, NULL, ${at})
+        ON CONFLICT (workflow, channel) DO NOTHING
+      `;
+    const rows = yield* channelRow(workflow, channel);
+    let binding = channelBindingFromRow(rows[0]!);
+    if (binding.kind === "conflicted") {
+      const waits = yield* sql`
+          SELECT 1 FROM workflow_waits WHERE workflow = ${workflow} AND key = ${channel} LIMIT 1
+        `;
+      const mail = yield* sql`
+          SELECT 1 FROM workflow_mail
+          WHERE address = ${mailAddress({ workflow, channel })} AND expires_at > ${at}
+          LIMIT 1
+        `;
+      if (waits.length === 0 && mail.length === 0) {
+        yield* sql`
+            UPDATE workflow_channels SET project_id = ${projectId}, conflict_json = NULL
+            WHERE workflow = ${workflow} AND channel = ${channel} AND project_id IS NULL
+          `;
+        const released = yield* channelRow(workflow, channel);
+        binding = channelBindingFromRow(released[0]!);
+      }
+    }
+    return binding;
+  });
   // A run is also about each issue and pull request it touched, such as one it opened.
   const touchedKinds = [WorkflowReferenceKind.issue, WorkflowReferenceKind.pullRequest];
   const subjectMatch = (subject: { readonly kind: string; readonly key: string } | string) =>
@@ -1212,17 +1245,7 @@ export const make = Effect.gen(function* () {
     channelClaim: Effect.fn("WorkflowStore.channelClaim")(function* (workflow, channel, projectId) {
       const at = yield* now;
       return yield* sql
-        .withTransaction(
-          Effect.gen(function* () {
-            yield* sql`
-              INSERT INTO workflow_channels (workflow, channel, project_id, conflict_json, created_at)
-              VALUES (${workflow}, ${channel}, ${projectId}, NULL, ${at})
-              ON CONFLICT (workflow, channel) DO NOTHING
-            `;
-            const rows = yield* channelRow(workflow, channel);
-            return channelBindingFromRow(rows[0]!);
-          }),
-        )
+        .withTransaction(claimChannel(workflow, channel, projectId, at))
         .pipe(Effect.orDie);
     }),
     channelConflicts: Effect.gen(function* () {
@@ -1255,17 +1278,12 @@ export const make = Effect.gen(function* () {
             if (run === undefined) return { inserted: false } as const;
             if (wait.key !== undefined) {
               const projectId = projectIdOfRunSubject(run.subject_json);
-              const rows = yield* channelRow(wait.workflow, wait.key);
-              let binding = rows[0] === undefined ? undefined : channelBindingFromRow(rows[0]);
-              if (binding === undefined && projectId !== undefined) {
-                yield* sql`
-                  INSERT INTO workflow_channels (
-                    workflow, channel, project_id, conflict_json, created_at
-                  ) VALUES (${wait.workflow}, ${wait.key}, ${projectId}, NULL, ${at})
-                  ON CONFLICT (workflow, channel) DO NOTHING
-                `;
-                const claimed = yield* channelRow(wait.workflow, wait.key);
-                binding = claimed[0] === undefined ? undefined : channelBindingFromRow(claimed[0]);
+              let binding: ChannelBinding | undefined;
+              if (projectId === undefined) {
+                const rows = yield* channelRow(wait.workflow, wait.key);
+                binding = rows[0] === undefined ? undefined : channelBindingFromRow(rows[0]);
+              } else {
+                binding = yield* claimChannel(wait.workflow, wait.key, projectId, at);
               }
               if (binding !== undefined) {
                 if (binding.kind === "conflicted") {
@@ -1345,19 +1363,14 @@ export const make = Effect.gen(function* () {
             const held = rows[0];
             if (held !== undefined && held.token !== token && held.key !== null) {
               const projectId = projectIdOfRunSubject(held.subject_json);
-              const channels = yield* channelRow(held.workflow, held.key);
-              let binding =
-                channels[0] === undefined ? undefined : channelBindingFromRow(channels[0]);
-              if (binding === undefined && projectId !== undefined) {
+              let binding: ChannelBinding | undefined;
+              if (projectId === undefined) {
+                const channels = yield* channelRow(held.workflow, held.key);
+                binding =
+                  channels[0] === undefined ? undefined : channelBindingFromRow(channels[0]);
+              } else {
                 const at = yield* now;
-                yield* sql`
-                  INSERT INTO workflow_channels (
-                    workflow, channel, project_id, conflict_json, created_at
-                  ) VALUES (${held.workflow}, ${held.key}, ${projectId}, NULL, ${at})
-                  ON CONFLICT (workflow, channel) DO NOTHING
-                `;
-                const claimed = yield* channelRow(held.workflow, held.key);
-                binding = claimed[0] === undefined ? undefined : channelBindingFromRow(claimed[0]);
+                binding = yield* claimChannel(held.workflow, held.key, projectId, at);
               }
               if (binding !== undefined) {
                 if (binding.kind === "conflicted") {

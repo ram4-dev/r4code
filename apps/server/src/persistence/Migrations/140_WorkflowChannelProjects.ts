@@ -139,7 +139,7 @@ export default Effect.gen(function* () {
       ON CONFLICT (workflow, channel) DO NOTHING
     `;
     yield* Effect.logWarning(
-      "Workflow channel already spans more than one project and stays blocked until resolved",
+      "Workflow channel already spans more than one project and stays blocked while waits or live mail remain",
       { workflow: entry.workflow, channel: entry.channel, projects },
     );
   }

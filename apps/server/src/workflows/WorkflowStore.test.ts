@@ -1039,10 +1039,7 @@ it.effect(
           projectId: ProjectId.make("p1"),
         });
         const noProject = yield* open("none-run", "b", "ch1");
-        assert.include(
-          noProject.refused ?? "",
-          "A workflow channel cannot span more than one project.",
-        );
+        assert.include(noProject.refused ?? "", "and this run has no project");
         const other = yield* open("p2-run", "c", "ch1");
         assert.include(
           other.refused ?? "",
@@ -1086,6 +1083,175 @@ it.effect(
           moved.refused ?? "",
           "A workflow channel cannot span more than one project.",
         );
+      }),
+    ),
+);
+
+it.effect("a reopen without a project on a bound channel is refused for having no project", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const sql = yield* SqlClient.SqlClient;
+      const subject = (projectId: string) =>
+        JSON.stringify({
+          kind: "issue",
+          key: `issue-${projectId}`,
+          address: { projectId, tracker: "github", scope: "me/app", key: projectId },
+          title: "",
+          url: null,
+        });
+      const start = (runId: string, projectId?: string) =>
+        store
+          .runStarted({
+            runId,
+            workflow: "w",
+            version: 1,
+            engineTag: "w@1",
+            idempotencyKey: runId,
+            input: {},
+          })
+          .pipe(
+            Effect.andThen(
+              projectId === undefined
+                ? Effect.void
+                : sql`UPDATE workflow_runs SET subject_json = ${subject(projectId)}
+                      WHERE run_id = ${runId}`,
+            ),
+          );
+      yield* start("p1-run", "p1");
+      yield* start("none-run");
+      const open = (runId: string, name: string, key: string) =>
+        store.waitOpened({
+          runId,
+          name,
+          workflow: "w",
+          key,
+          token: name,
+          schemaJson: "{}",
+          requestJson: null,
+          watchJson: null,
+          deadline: null,
+        });
+      assert.deepStrictEqual(yield* open("none-run", "u", "ch5"), {});
+      assert.isUndefined(yield* store.channelBinding("w", "ch5"));
+      assert.deepStrictEqual(yield* open("p1-run", "v", "ch5"), {});
+      assert.deepStrictEqual(yield* store.channelBinding("w", "ch5"), {
+        kind: "bound",
+        projectId: ProjectId.make("p1"),
+      });
+      const reopened = yield* store.waitReopened("none-run", "u", "next-token");
+      assert.include(reopened.refused ?? "", "and this run has no project");
+      assert.deepStrictEqual(yield* store.channelBinding("w", "ch5"), {
+        kind: "bound",
+        projectId: ProjectId.make("p1"),
+      });
+    }),
+  ),
+);
+
+it.effect(
+  "a conflicted channel is released by a claim once it has no open waits or live mail",
+  () =>
+    withStore(
+      Effect.gen(function* () {
+        const store = yield* WorkflowStore.WorkflowStore;
+        const sql = yield* SqlClient.SqlClient;
+        const subject = (projectId: string) =>
+          JSON.stringify({
+            kind: "issue",
+            key: `issue-${projectId}`,
+            address: { projectId, tracker: "github", scope: "me/app", key: projectId },
+            title: "",
+            url: null,
+          });
+        const start = (runId: string, projectId?: string) =>
+          store
+            .runStarted({
+              runId,
+              workflow: "w",
+              version: 1,
+              engineTag: "w@1",
+              idempotencyKey: runId,
+              input: {},
+            })
+            .pipe(
+              Effect.andThen(
+                projectId === undefined
+                  ? Effect.void
+                  : sql`UPDATE workflow_runs SET subject_json = ${subject(projectId)}
+                      WHERE run_id = ${runId}`,
+              ),
+            );
+        const open = (runId: string, name: string, key: string) =>
+          store.waitOpened({
+            runId,
+            name,
+            workflow: "w",
+            key,
+            token: name,
+            schemaJson: "{}",
+            requestJson: null,
+            watchJson: null,
+            deadline: null,
+          });
+        const conflicted = [ProjectId.make("p1"), ProjectId.make("p2")];
+        const conflict = (channel: string) =>
+          sql`
+            INSERT INTO workflow_channels (workflow, channel, project_id, conflict_json, created_at)
+            VALUES ('w', ${channel}, NULL, '["p1","p2"]', '2026-01-01T00:00:00.000Z')
+          `;
+        const sender = { answeredAt: "2026-01-01T00:00:00.000Z" };
+        yield* start("p1-run", "p1");
+        yield* start("p2-run", "p2");
+
+        yield* conflict("mail");
+        yield* store.mailPut({
+          signalId: "live-mail",
+          address: { workflow: "w", channel: "mail" },
+          valueJson: JSON.stringify("x"),
+          expiresAt: "9999-12-31T23:59:59.999Z",
+          sender,
+        });
+        assert.deepStrictEqual(yield* store.channelClaim("w", "mail", ProjectId.make("p1")), {
+          kind: "conflicted",
+          projectIds: conflicted,
+        });
+        yield* store.mailDelete("live-mail");
+        yield* store.mailPut({
+          signalId: "expired-mail",
+          address: { workflow: "w", channel: "mail" },
+          valueJson: JSON.stringify("x"),
+          expiresAt: "1969-12-31T23:59:59.999Z",
+          sender,
+        });
+        assert.deepStrictEqual(yield* store.channelClaim("w", "mail", ProjectId.make("p2")), {
+          kind: "bound",
+          projectId: ProjectId.make("p2"),
+        });
+        assert.deepStrictEqual(yield* store.channelConflicts, []);
+
+        yield* open("p1-run", "held", "wait");
+        yield* sql`
+          UPDATE workflow_channels SET project_id = NULL, conflict_json = '["p1","p2"]'
+          WHERE workflow = 'w' AND channel = 'wait'
+        `;
+        assert.deepStrictEqual(yield* store.channelClaim("w", "wait", ProjectId.make("p2")), {
+          kind: "conflicted",
+          projectIds: conflicted,
+        });
+        yield* store.waitClosed("p1-run", "held");
+        assert.deepStrictEqual(yield* store.channelClaim("w", "wait", ProjectId.make("p2")), {
+          kind: "bound",
+          projectId: ProjectId.make("p2"),
+        });
+
+        yield* conflict("open");
+        assert.deepStrictEqual(yield* open("p2-run", "fresh", "open"), {});
+        assert.deepStrictEqual(yield* store.channelBinding("w", "open"), {
+          kind: "bound",
+          projectId: ProjectId.make("p2"),
+        });
+        assert.deepStrictEqual(yield* store.channelConflicts, []);
       }),
     ),
 );

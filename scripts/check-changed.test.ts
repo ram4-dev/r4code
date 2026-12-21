@@ -115,6 +115,23 @@ describe("check:changed", () => {
       assert.isTrue(affected.includes(name), name);
     }
   });
+
+  it("runs mobile-nitro tests for its own files, shared native inputs, and apps its scan reads", () => {
+    const packages = readWorkspace();
+    for (const file of [
+      "packages/mobile-native/assets/link-icons/github.png",
+      "apps/mobile-nitro/scripts/shared-inputs.test.ts",
+      "apps/mobile-nitro/scripts/native-fingerprint.test.ts",
+      "apps/mobile-nitro/src/App.tsx",
+      "apps/web/src/App.tsx",
+      "apps/mobile/src/App.tsx",
+    ]) {
+      const { affected, outputs } = decide([file], packages, false);
+      assert.isTrue(affected.includes("@t3tools/mobile-nitro"), file);
+      assert.isTrue(outputs.test, file);
+      assert.include(outputs.test_packages.split(" "), "@t3tools/mobile-nitro", file);
+    }
+  });
 });
 
 // Hooks export GIT_DIR and GIT_INDEX_FILE, and user config or the default

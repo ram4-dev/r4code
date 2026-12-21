@@ -432,6 +432,14 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
     ["Set", "Setting", "Set", "the desktop notch display"],
     "environment-update",
   ),
+  t3_notch_settings_read: tool(
+    ["Read", "Reading", "Read", "the desktop notch decision settings"],
+    "environment-read",
+  ),
+  t3_notch_settings_set: tool(
+    ["Set", "Setting", "Set", "the desktop notch decision settings"],
+    "environment-update",
+  ),
   t3_thread_handoff: tool(
     ["Ask", "Asking", "Asked", "to move this thread to another environment"],
     "thread-update",

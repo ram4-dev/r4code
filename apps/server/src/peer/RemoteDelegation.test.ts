@@ -46,6 +46,7 @@ import {
   idleThreadProjection,
   liveThreadShell,
   noBotThreadsLayer,
+  noSharedProjectsLayer,
 } from "../mcp/McpToolAccess.testkit.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -787,6 +788,7 @@ const makeLaptop = (
     const layerHere = McpHttpServer.layerOrchestratorToolkit.pipe(
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provide(noBotThreadsLayer),
+      Layer.provide(noSharedProjectsLayer),
       Layer.provideMerge(
         RemoteDelegation.layer.pipe(
           Layer.provide(

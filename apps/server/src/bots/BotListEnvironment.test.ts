@@ -17,7 +17,7 @@ import { McpSchema, McpServer } from "effect/ai";
 
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
-import { liveThreadsLayer } from "../mcp/McpToolAccess.testkit.ts";
+import { liveThreadsLayer, noSharedProjectsLayer } from "../mcp/McpToolAccess.testkit.ts";
 import * as BotsHandlers from "../mcp/toolkits/bots/handlers.ts";
 import { BotToolkit } from "../mcp/toolkits/bots/tools.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -114,6 +114,7 @@ const serverLayer = (calls: Calls) =>
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(NodeCrypto.layer),
     Layer.provide(liveThreadsLayer),
+    Layer.provide(noSharedProjectsLayer),
     Layer.provide(
       Layer.mock(ProjectBots.ProjectBots)({
         snapshot: (id) => Effect.succeed({ ...snapshot, projectId: id }),

@@ -153,6 +153,7 @@ const layerDeviceServiceMock = Layer.mock(DeviceService.DeviceService)({
 const layerTest = McpHttpServer.layerDeviceToolkit.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(McpToolAccessTestkit.noBotThreadsLayer),
+  Layer.provide(McpToolAccessTestkit.noSharedProjectsLayer),
   Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
   Layer.provideMerge(layerDeviceServiceMock),
   Layer.provide(layerProjectsMock),
@@ -279,6 +280,7 @@ it.effect("rejects unavailable agent access before booting or opening a device",
       McpHttpServer.layerDeviceToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(McpToolAccessTestkit.noBotThreadsLayer),
+        Layer.provide(McpToolAccessTestkit.noSharedProjectsLayer),
         Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
         Layer.provide(layerUnavailable),
         Layer.provide(layerProjectsMock),
@@ -412,6 +414,7 @@ describe("device targeting across hosts", () => {
         McpHttpServer.layerDeviceToolkit.pipe(
           Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
           Layer.provide(McpToolAccessTestkit.noBotThreadsLayer),
+          Layer.provide(McpToolAccessTestkit.noSharedProjectsLayer),
           Layer.provideMerge(
             Layer.mock(ThreadManagementService.ThreadManagementService)({
               getThreadShell: (id) => Effect.succeed(shell(id)),

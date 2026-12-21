@@ -45,6 +45,7 @@ import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationCo
 import {
   liveThreadsLayer,
   noBotThreadsLayer,
+  noSharedProjectsLayer,
 } from "../../apps/server/src/mcp/McpToolAccess.testkit.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
 import * as ProjectService from "../../apps/server/src/project/ProjectService.ts";
@@ -781,6 +782,7 @@ export const makeDeviceTools = Effect.fn("evaluateMcpToolUse.makeDeviceTools")(f
         Layer.mergeAll(
           liveThreadsLayer,
           noBotThreadsLayer,
+          noSharedProjectsLayer,
           Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
           ServerSettingsService.layerTest({
             enableDeviceSupport: true,

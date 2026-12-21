@@ -106,6 +106,7 @@ const client = McpSchema.McpServerClient.of({
 const liveDependencies = Layer.mergeAll(
   McpToolAccessTestkit.liveThreadsLayer,
   McpToolAccessTestkit.noBotThreadsLayer,
+  McpToolAccessTestkit.noSharedProjectsLayer,
 );
 
 const layerTest = McpHttpServer.layerPreviewToolkit.pipe(
@@ -708,6 +709,7 @@ it.effect(
                 ),
             }),
           ),
+          Layer.provide(liveDependencies),
         );
         yield* HttpRouter.serve(layerServer, {
           disableListenLog: true,
@@ -1007,6 +1009,7 @@ it.effect("admits provider and OAuth client credentials and points only clients 
             Layer.provide(NodeServices.layer),
           ),
         ),
+        Layer.provide(liveDependencies),
       );
       const traced = recordSpans();
       yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(

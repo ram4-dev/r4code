@@ -23,7 +23,11 @@ import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskServ
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
-import { idleThreadProjection, liveThreadShell } from "../../McpToolAccess.testkit.ts";
+import {
+  idleThreadProjection,
+  liveThreadShell,
+  noSharedProjectsLayer,
+} from "../../McpToolAccess.testkit.ts";
 
 const environmentId = EnvironmentId.make("environment:bot-answer");
 const memberThreadId = ThreadId.make("thread:bot-answer-member");
@@ -125,6 +129,7 @@ const layerToolkit = (
     Layer.provide(
       Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
     ),
+    Layer.provide(noSharedProjectsLayer),
     Layer.provide(
       Layer.mock(ThreadManagement.ThreadManagementService)({
         getThreadShell: (threadId) =>

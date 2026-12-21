@@ -29,6 +29,7 @@ import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as BotsHandlers from "../mcp/toolkits/bots/handlers.ts";
 import { BotToolkit } from "../mcp/toolkits/bots/tools.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { noSharedProjectsLayer } from "../mcp/McpToolAccess.testkit.ts";
 import * as ProjectBotRegistry from "./ProjectBotRegistry.ts";
 import * as ProjectBots from "./ProjectBots.ts";
 
@@ -162,6 +163,7 @@ const serverLayer = (calls: Calls, botThread = false) =>
   McpHttpServer.toolkitRegistration(BotToolkit, BotsHandlers.layer).pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(NodeCrypto.layer),
+    Layer.provide(noSharedProjectsLayer),
     Layer.provide(
       Layer.mock(ThreadManagement.ThreadManagementService)({
         getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),

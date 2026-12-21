@@ -41,7 +41,7 @@ import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpWriteProvenance from "./McpWriteProvenance.ts";
-import { liveThreadShell } from "./McpToolAccess.testkit.ts";
+import { liveThreadShell, noSharedProjectsLayer } from "./McpToolAccess.testkit.ts";
 import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
 import * as GitManager from "../git/GitManager.ts";
@@ -297,6 +297,7 @@ const callProvenance = (
             isBotThread: () => Effect.succeed(false),
           }),
         ),
+        Layer.provide(noSharedProjectsLayer),
       ),
     ),
   );
@@ -542,6 +543,7 @@ const probeServer = (threads: Layer.Layer<ThreadManagement.ThreadManagementServi
         isBotThread: () => Effect.succeed(false),
       }),
     ),
+    Layer.provide(noSharedProjectsLayer),
   );
 
 const decodeOutcome = Schema.decodeUnknownEffect(
@@ -750,6 +752,7 @@ const linkedProbeServer = McpHttpServer.toolkitRegistration(
       isBotThread: () => Effect.succeed(false),
     }),
   ),
+  Layer.provide(noSharedProjectsLayer),
   // Stands in for the linked environment, answering with where the call went.
   Layer.provide(
     Layer.mock(PeerForwarding.PeerForwarding)({
@@ -982,6 +985,7 @@ const boardServer = (posted: Array<BoardPostInput>) =>
         isBotThread: () => Effect.succeed(false),
       }),
     ),
+    Layer.provide(noSharedProjectsLayer),
   );
 
 /** A real `t3_board_post`, answering with the failure code or whether the board took the post. */
@@ -1201,6 +1205,7 @@ const botThreadSendServer = (sent: Array<unknown>) => {
     ),
     Layer.provide(threads),
     Layer.provide(remoteDelegation),
+    Layer.provide(noSharedProjectsLayer),
     Layer.provide(
       OrchestratorMcpService.layer.pipe(
         Layer.provide(NodeCrypto.layer),

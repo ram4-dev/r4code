@@ -12,6 +12,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
 import { ProjectBotRegistry } from "../bots/ProjectBotRegistry.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 
@@ -62,6 +63,14 @@ export const liveThreadShell = (
 
 export const liveThreadsLayer = Layer.mock(ThreadManagement.ThreadManagementService)({
   getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+});
+
+export const noSharedProjectsLayer = Layer.mock(ProjectMemberGrants.ProjectMemberGrants)({
+  member: () => Effect.succeedNone,
+  members: () => Effect.succeed(new Map()),
+  isSharedProject: () => Effect.succeed(false),
+  awaitChange: () => Effect.void,
+  write: () => Effect.void,
 });
 
 export const noBotThreadsLayer = Layer.mock(ProjectBotRegistry)({

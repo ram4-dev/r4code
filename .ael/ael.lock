@@ -76,7 +76,7 @@
           "content_hash": "db41ba970902b0eeeb09ef659b4848ffba0f3fb044211231201f22943812d5c3"
         },
         "apps/server/src/notch/NotchSettingsRegistry.test.ts": {
-          "content_hash": "96f7a4d71cb40e2548bd2b19f29244c4f913cd1bdbf94d2e4910f8538f62939c"
+          "content_hash": "4ed49e52d7b4c5ec2b374d4a1a27137acca138864eb2ef646412359e5a8c43d0"
         },
         "apps/server/src/ws.test.ts": {
           "content_hash": "49e2a23c374adc5b9a8c2ace0b1d4b6ad78d361b99ece397cd6b79f5bc4b5b6b"

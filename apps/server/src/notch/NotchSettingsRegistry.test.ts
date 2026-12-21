@@ -456,6 +456,69 @@ it.effect(
     }).pipe(Effect.provide(registryLayer())),
 );
 
+it.effect("reverting a pending setting before ack republishes the reverted field", () =>
+  Effect.gen(function* () {
+    const registry = yield* NotchSettingsRegistry.NotchSettingsRegistry;
+    yield* report(registry, "member:ana", "ana-mac", defaults, 1);
+    const updates = yield* registry
+      .subscribe("ana-mac")
+      .pipe(Stream.take(2), Stream.runCollect, Effect.forkChild({ startImmediately: true }));
+    yield* Effect.yieldNow;
+    yield* registry.set(
+      { kind: "member", memberId: "ana" },
+      { clientId: "ana-mac", patch: { surface: "both" } },
+    );
+    yield* registry.set(
+      { kind: "member", memberId: "ana" },
+      { clientId: "ana-mac", patch: { surface: "notch" } },
+    );
+    const delivered = yield* Fiber.join(updates);
+    expect([...delivered]).toMatchObject([
+      {
+        settings: { ...defaults, surface: "both" },
+        changed: ["surface"],
+      },
+      {
+        settings: defaults,
+        changed: ["surface"],
+      },
+    ]);
+    expect((yield* registry.read({ kind: "owner" }))[0]?.settings).toEqual(defaults);
+  }).pipe(Effect.provide(registryLayer())),
+);
+
+it.effect(
+  "reverting one of several pending settings republishes both the reverted and new fields",
+  () =>
+    Effect.gen(function* () {
+      const registry = yield* NotchSettingsRegistry.NotchSettingsRegistry;
+      yield* report(registry, "member:ana", "ana-mac", defaults, 1);
+      const updates = yield* registry
+        .subscribe("ana-mac")
+        .pipe(Stream.take(2), Stream.runCollect, Effect.forkChild({ startImmediately: true }));
+      yield* Effect.yieldNow;
+      yield* registry.set(
+        { kind: "member", memberId: "ana" },
+        { clientId: "ana-mac", patch: { surface: "notifications", silent: true } },
+      );
+      yield* registry.set(
+        { kind: "member", memberId: "ana" },
+        { clientId: "ana-mac", patch: { silent: false } },
+      );
+      const delivered = yield* Fiber.join(updates);
+      expect([...delivered]).toMatchObject([
+        {
+          settings: { ...defaults, surface: "notifications", silent: true },
+          changed: ["surface", "silent"],
+        },
+        {
+          settings: { ...defaults, surface: "notifications" },
+          changed: ["surface", "silent"],
+        },
+      ]);
+    }).pipe(Effect.provide(registryLayer())),
+);
+
 it.effect("serializes concurrent settings writes into monotonic published revisions", () =>
   Effect.gen(function* () {
     const registry = yield* NotchSettingsRegistry.NotchSettingsRegistry;

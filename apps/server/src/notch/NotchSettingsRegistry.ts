@@ -120,7 +120,12 @@ const changedAcrossEntries = (
   matching: ReadonlyArray<StoredEntry>,
   next: NotchDecisionSettings,
 ): ReadonlyArray<NotchSettingsField> => {
-  const changed = new Set(matching.flatMap((entry) => changedSettings(entry.reported, next)));
+  const changed = new Set(
+    matching.flatMap((entry) => [
+      ...changedSettings(entry.reported, next),
+      ...(entry.desired === null ? [] : changedSettings(entry.desired, next)),
+    ]),
+  );
   return NOTCH_SETTINGS_FIELDS.filter((field) => changed.has(field));
 };
 

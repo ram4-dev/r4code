@@ -42,7 +42,7 @@ import * as Settings from "../serverSettings.ts";
 import * as ProjectMemberGrants from "../auth/ProjectMemberGrants.ts";
 import * as EnvironmentHandlers from "../mcp/toolkits/environment/handlers.ts";
 import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
-import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import { liveThreadShell, noSharedProjectsLayer } from "../mcp/McpToolAccess.testkit.ts";
 import * as NotchAccessibilityRegistry from "./NotchAccessibilityRegistry.ts";
 import * as NotchSettingsRegistry from "./NotchSettingsRegistry.ts";
 
@@ -643,6 +643,7 @@ const serverLayer = (members: ReadonlyArray<string> = ["ana", "beto"]) =>
   McpHttpServer.toolkitRegistration(EnvironmentToolkit, EnvironmentHandlers.layer).pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(NodeCrypto.layer),
+    Layer.provide(noSharedProjectsLayer),
     Layer.provide(registryLayer(members)),
     Layer.provide(
       Layer.mergeAll(

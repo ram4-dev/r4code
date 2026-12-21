@@ -510,6 +510,7 @@ ael.Interface("mcp_tool_surface") {
     mechanism = "api"
     compatibility = "Every tool declares its access level statically and tools added without a declaration are refused; a tool whose declaration writes a thread, the board, or project bots also declares that it writes there, and one declared without that stamping requirement is refused just as a tool without an access declaration is. Every such call is stamped at the MCP dispatch edge with the calling run's member provenance or the unattributable marker, so a tool added later cannot bypass provenance by omitting a stamp. Every MCP tool that writes project bots, present or future, is owner-only and refuses member, unattributable, linked (including a call forwarded from a peer), and bot-run callers. Outside clients reach only the runtime-mode ceiling their approval allows."
     delivery = "MCP over HTTP at /mcp for OAuth clients and in-process session credentials for agent threads; arguments and results are schema-checked before dispatch."
+    preserves = [ref.invariant("shared_project_agent_is_confined")]
     description = "McpToolAccess checks each declaration and thread scope, outside clients get only the runtime-mode tools their approval allows, and shared projects and bot runs confine calls to their project and credentials. Every MCP write into a thread, the board, or project bots is stamped at the dispatch edge with the calling run's member stamp (owner absence for a run the owner started, and the owner for a threadless owner-approved client), or with the reserved unattributable marker when a thread call's run cannot be read; a write tool without the stamping declaration is refused at construction (r4code#13, #24, #34, #40, #49, #83). The project-bot tools list bots and runs for project readers and create, edit, or change a bot's status only for an owner-attributed full-access caller, matching the owner-only UI RPCs. The t3_workflow actions hooks and rotate_hook use the shared workflowCaller predicate as workflow resume and signal (r4code#72), accepting only kind owner (an unlinked, sender-thread-free threadless client) under the tool's full-access/default declaration (a full-access client or a full-access/default calling thread); member, unattributable, absent, linked (including peer-forwarded and sender-thread), bot-run, and agent-thread callers are refused before reading a path or changing a token, and owner is never derived from McpWriteProvenance or the write stamp alone (r4code#73). The read-only t3_environment_read result includes a required rehearsal boolean, true only when the server booted with serve --rehearsal, under the same environment-scoped read permission as its other fields; no MCP tool or RPC activates or leaves rehearsal, and no UI action exists for it (r4code#65). The notch display tools expose the same per-device setting and values as Settings: t3_notch_display_read follows the owner/member scope of t3_notch_accessibility_read, while t3_notch_display_set is an identity-scoped write through McpToolAccess.writes that lets the owner change only owner-reported devices and an existing member change only their own, refusing read-only, cross-user, ambiguous clientId, linked, peer-forwarded, unattributable, bot-run, invalid, missing, and unknown-client calls and pushing the update live to the desktop (r4code#81 v7, v8)."
 }
 
@@ -793,6 +794,14 @@ ael.Invariant("bot_management_requires_owner_attribution") {
     category = "security"
     scope = [ref.component("server"), ref.component("web")]
     description = "Bot writes call ProjectBots through the owner-only administrative MCP declaration, which requires a live full-access/default caller, refuses any linked caller (including a call forwarded from a peer, as in r4code#55) and bot runs, and accepts only owner provenance (Option.none) from the dispatch edge so a member stamp, the unattributable marker, or an absent stamp fails closed. Member sessions keep read-only snapshots and runs; sidebar controls render only with the bot management permission while the server stays authoritative; the board bot section and mention flow are unchanged (r4code#83)."
+}
+
+ael.Invariant("shared_project_agent_is_confined") {
+    title = "A shared project's agent is confined to its project"
+    statement = "An agent session in a shared project reaches only its own project: it is refused another project, every project, a named thread of another project or with no project, a linked environment, and a missing or other-project scheduled task, cross-project project listings keep only its own project, and a bot run is confined the same way even in an unshared project, while an agent in the owner's own unshared project is left unconfined."
+    category = "security"
+    scope = [ref.component("server")]
+    description = "confineSharedProjectAgent resolves the invocation context's thread, walks project and thread references at any depth in the call parameters, and refuses with capability_denied outside the caller's own project: in a shared project (grants present with at least one member and isSharedProject true) it refuses allProjects at any depth, another named project, another named thread or one with no project, a linked-environment call, and run_scheduled_task_now for a missing task or a task of another project, and its t3_project_list result keeps only the caller's own project; own-project calls pass through. A bot run is confined even when its project is unshared, cannot use the tools refused to bots, and cannot point own-thread tools at another thread; an agent in the owner's own unshared project passes through unchanged. The confinement test verifies every refusal and the own-project pass-through (r4code#24, #40, #112)."
 }
 
 ael.Invariant("workflow_action_provenance_is_rechecked") {
@@ -1663,6 +1672,12 @@ impl.Bind(ref.invariant("workflow_hook_tokens_rotate")) {
 impl.Bind(ref.invariant("bot_management_requires_owner_attribution")) {
     verified_by = [
         impl.file("apps/server/src/bots/BotManagementAccess.test.ts", purpose = "Covers the owner-only bot tools accepting owner attribution and refusing member, unattributable, absent, linked (including peer-forwarded), and bot-run callers, plus the member write RPC refusal.")
+    ]
+}
+
+impl.Bind(ref.invariant("shared_project_agent_is_confined")) {
+    verified_by = [
+        impl.file("apps/server/src/mcp/sharedProjectConfinement.test.ts", purpose = "Covers shared-project refusal of another project, every project at any depth, another named project or thread, a thread with no project, a linked environment, and a missing or other-project scheduled task, plus own-project calls and filtered project listing, the bot run's tool, thread, and project limits even in an unshared project, and owner-project agents left unconfined.")
     ]
 }
 

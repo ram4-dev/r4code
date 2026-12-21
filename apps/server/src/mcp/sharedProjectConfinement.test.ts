@@ -98,7 +98,21 @@ const call = (
 it.effect.each([
   { name: "another project", params: { projectId: ownerOnly } },
   { name: "every project", params: { allProjects: true } },
+  { name: "every project nested in options", params: { options: { allProjects: true } } },
+  {
+    name: "an array of projects that includes another project",
+    params: { projectIds: [shared, ownerOnly] },
+  },
+  {
+    name: "a nested project filter that names another project",
+    params: { filter: { projectId: ownerOnly } },
+  },
   { name: "a thread of another project", params: { threadId: ownerThread } },
+  {
+    name: "a list of threads that includes another project's thread",
+    params: { threadIds: [sharedThread, ownerThread] },
+  },
+  { name: "a thread with no project", params: { threadId: ThreadId.make("thread:no-project") } },
   { name: "a linked environment", params: {}, remote: true },
 ])("keeps an agent in a shared project away from $name", ({ params, remote }) =>
   Effect.gen(function* () {
@@ -113,6 +127,10 @@ it.effect("runs a scheduled task now only from the task's own shared project", (
       taskId: "task:owner-only",
     }).pipe(Effect.flip);
     expect(failure.code).toBe("capability_denied");
+    const missing = yield* call(sharedThread, "run_scheduled_task_now", {
+      taskId: "task:missing",
+    }).pipe(Effect.flip);
+    expect(missing.code).toBe("capability_denied");
     yield* call(sharedThread, "run_scheduled_task_now", { taskId: "task:shared" });
     yield* call(ownerThread, "run_scheduled_task_now", { taskId: "task:shared" });
   }),
@@ -120,6 +138,10 @@ it.effect("runs a scheduled task now only from the task's own shared project", (
 
 it.effect("lets the agent work in its own project and lists only that project", () =>
   Effect.gen(function* () {
+    const ownProject = yield* call(sharedThread, "t3_thread_read", { projectId: shared });
+    expect(ownProject?.({ ok: true })).toEqual({ ok: true });
+    const ownThread = yield* call(sharedThread, "t3_thread_read", { threadId: sharedThread });
+    expect(ownThread?.({ ok: true })).toEqual({ ok: true });
     const narrow = yield* call(sharedThread, "t3_project_list", { threadId: sharedThread });
     expect(narrow?.({ projects: [{ id: shared }, { id: ownerOnly }] })).toEqual({
       projects: [{ id: shared }],

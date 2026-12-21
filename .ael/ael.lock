@@ -116,6 +116,13 @@
         }
       }
     },
+    "invariant.shared_project_agent_is_confined": {
+      "verifier_files": {
+        "apps/server/src/mcp/sharedProjectConfinement.test.ts": {
+          "content_hash": "30b109e13bc202aff7a7815df111938880015b1f417c49cc0012560b67b1eeaf"
+        }
+      }
+    },
     "invariant.thread_call_ends_once": {
       "verifier_files": {
         "apps/server/src/threadCall/ThreadCallEndsOnce.test.ts": {

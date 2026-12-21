@@ -18,6 +18,7 @@ import * as Stream from "effect/Stream";
 
 import type { WebhookRequest } from "./triggers.ts";
 import type { WorkflowActionCaller } from "./WorkflowActionProvenance.ts";
+import type { ChannelSender } from "./WorkflowChannels.ts";
 import {
   WorkflowHookNotFoundError,
   WorkflowHookRotationFailedError,
@@ -118,6 +119,8 @@ export class Workflows extends Context.Service<
         readonly answeredBySession?: string | undefined;
         /** Who the transport saw send it; absent is an internal engine call. */
         readonly caller?: WorkflowActionCaller | undefined;
+        /** The run that sent it from a step, so a channel can check its project. */
+        readonly channelSender?: ChannelSender | undefined;
       },
     ) => Effect.Effect<"delivered" | "buffered" | "already_delivered", WorkflowInputError>;
     /**

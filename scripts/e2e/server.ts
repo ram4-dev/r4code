@@ -208,6 +208,30 @@ workflow(
     NodePath.join(home, "workflows", "e2e-answer.ts"),
     'const { workflow, ask } = T3;\n\nexport default workflow(\n  "e2e-answer",\n  { version: 1, payload: Schema.Struct({}), returns: Schema.String },\n  Effect.fn(function* () {\n    const answer = yield* ask("ship", {\n      title: "Ship E2E?",\n      choices: ["Ship", "Hold"],\n    });\n    return Option.isNone(answer) ? "nobody answered" : answer.value.choice;\n  }),\n);\n',
   );
+  NodeFS.writeFileSync(
+    NodePath.join(home, "workflows", "e2e-channel.ts"),
+    `const { workflow, subject, wait } = T3;
+export default workflow(
+  "e2e-channel",
+  {
+    version: 1,
+    payload: Schema.Struct({ projectId: Schema.String, key: Schema.String }),
+    returns: Schema.String,
+  },
+  Effect.fn(function* (payload) {
+    yield* subject({
+      projectId: payload.projectId,
+      tracker: "github",
+      host: "github.com",
+      scope: "e2e/app",
+      key: payload.key,
+    });
+    const value = yield* wait("go", { returns: Schema.String, channel: "shared" });
+    return Option.isNone(value) ? "none" : value.value;
+  }),
+);
+`,
+  );
   const env = cliEnv(home);
   for (const directory of [workspace, emptyWorkspace]) {
     runGit(directory, env, [

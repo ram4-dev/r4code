@@ -1,6 +1,7 @@
 import {
   type MilestoneEvent,
   MilestoneId,
+  ProjectId,
   type WorkflowCounts,
   type WorkflowRunProgress,
   WorkflowReferenceKind,
@@ -22,6 +23,14 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
+import { projectIdOfRunSubject } from "./WorkflowActionProvenance.ts";
+import {
+  type ChannelBinding,
+  channelBindingFromRow,
+  channelConflictedMessage,
+  channelWaitOtherProjectMessage,
+  channelWaitWithoutProjectMessage,
+} from "./WorkflowChannels.ts";
 import * as WorkflowRunProvenance from "./WorkflowRunProvenance.ts";
 
 export { WorkflowRun, WorkflowRunStatus, WorkflowStep };
@@ -114,6 +123,8 @@ export interface StepRow {
 export interface WaitRow {
   readonly run_id: string;
   readonly name: string;
+  readonly workflow: string;
+  readonly key: string | null;
   readonly token: string;
   readonly schema_json: string;
   readonly request_json: string | null;
@@ -344,10 +355,33 @@ export class WorkflowStore extends Context.Service<
       /** What the engine looks at to end this wait by itself. */
       readonly watchJson: string | null;
       readonly deadline: string | null;
-    }) => Effect.Effect<void>;
+    }) => Effect.Effect<{ readonly refused?: string }>;
     readonly waitClosed: (runId: string, name: string) => Effect.Effect<void>;
     /** The wait takes signals again, under a fresh wake: what woke it was not for it. */
-    readonly waitReopened: (runId: string, name: string, token: string) => Effect.Effect<void>;
+    readonly waitReopened: (
+      runId: string,
+      name: string,
+      token: string,
+    ) => Effect.Effect<{ readonly refused?: string }>;
+    /** The one project a channel belongs to, or that it is blocked for spanning projects. */
+    readonly channelBinding: (
+      workflow: string,
+      channel: string,
+    ) => Effect.Effect<ChannelBinding | undefined>;
+    /** Binds a channel to a project on first use and returns the binding now in force. */
+    readonly channelClaim: (
+      workflow: string,
+      channel: string,
+      projectId: ProjectId,
+    ) => Effect.Effect<ChannelBinding>;
+    /** Channels already spanning more than one project, blocked until resolved. */
+    readonly channelConflicts: Effect.Effect<
+      ReadonlyArray<{
+        readonly workflow: string;
+        readonly channel: string;
+        readonly projectIds: ReadonlyArray<ProjectId>;
+      }>
+    >;
     /**
      * Claims an open wait for one wake and keeps what it is woken with: `claimed` took it, `taken`
      * another signal has it, `expired` its deadline passed. Only `expiry`, the deadline ending the
@@ -612,7 +646,12 @@ export const make = Effect.gen(function* () {
   // healthy run, so a database that cannot take it is a defect of the process instead.
   const write = <A, E>(runId: string, effect: Effect.Effect<A, E>) =>
     effect.pipe(Effect.orDie, Effect.andThen(PubSub.publish(changes, runId)), Effect.asVoid);
-  const waitColumns = sql`run_id, name, token, schema_json, request_json, watch_json, deadline, opened_at, woke_json`;
+  const waitColumns = sql`run_id, name, workflow, key, token, schema_json, request_json, watch_json, deadline, opened_at, woke_json`;
+  const channelRow = (workflow: string, channel: string) =>
+    sql<{ readonly project_id: string | null; readonly conflict_json: string | null }>`
+      SELECT project_id, conflict_json FROM workflow_channels
+      WHERE workflow = ${workflow} AND channel = ${channel}
+    `;
   // A run is also about each issue and pull request it touched, such as one it opened.
   const touchedKinds = [WorkflowReferenceKind.issue, WorkflowReferenceKind.pullRequest];
   const subjectMatch = (subject: { readonly kind: string; readonly key: string } | string) =>
@@ -1166,27 +1205,120 @@ export const make = Effect.gen(function* () {
         ),
       ).pipe(Effect.uninterruptible);
     }),
+    channelBinding: Effect.fn("WorkflowStore.channelBinding")(function* (workflow, channel) {
+      const rows = yield* channelRow(workflow, channel).pipe(Effect.orDie);
+      return rows[0] === undefined ? undefined : channelBindingFromRow(rows[0]);
+    }),
+    channelClaim: Effect.fn("WorkflowStore.channelClaim")(function* (workflow, channel, projectId) {
+      const at = yield* now;
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* sql`
+              INSERT INTO workflow_channels (workflow, channel, project_id, conflict_json, created_at)
+              VALUES (${workflow}, ${channel}, ${projectId}, NULL, ${at})
+              ON CONFLICT (workflow, channel) DO NOTHING
+            `;
+            const rows = yield* channelRow(workflow, channel);
+            return channelBindingFromRow(rows[0]!);
+          }),
+        )
+        .pipe(Effect.orDie);
+    }),
+    channelConflicts: Effect.gen(function* () {
+      const rows = yield* sql<{
+        readonly workflow: string;
+        readonly channel: string;
+        readonly conflict_json: string;
+      }>`
+        SELECT workflow, channel, conflict_json FROM workflow_channels
+        WHERE project_id IS NULL ORDER BY workflow, channel
+      `.pipe(Effect.orDie);
+      return rows.map((row) => ({
+        workflow: row.workflow,
+        channel: row.channel,
+        projectIds: (JSON.parse(row.conflict_json) as ReadonlyArray<string>).map((id) =>
+          ProjectId.make(id),
+        ),
+      }));
+    }),
     waitOpened: Effect.fn("WorkflowStore.waitOpened")(function* (wait) {
       const at = yield* now;
-      const opened = yield* sql`
-        INSERT INTO workflow_waits (
-          run_id, name, workflow, token, key, schema_json, request_json, watch_json, deadline,
-          opened_at
-        ) SELECT
-          ${wait.runId}, ${wait.name}, ${wait.workflow}, ${wait.token}, ${wait.key ?? null},
-          ${wait.schemaJson}, ${wait.requestJson}, ${wait.watchJson}, ${wait.deadline}, ${at}
-        FROM workflow_runs WHERE run_id = ${wait.runId} AND ended_at IS NULL
-        ON CONFLICT (run_id, name) DO NOTHING
-        RETURNING name
-      `.pipe(Effect.orDie);
-      if (opened.length === 0) return;
+      const opened = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const runs = yield* sql<{ readonly subject_json: string | null }>`
+              SELECT subject_json FROM workflow_runs
+              WHERE run_id = ${wait.runId} AND ended_at IS NULL
+            `;
+            const run = runs[0];
+            if (run === undefined) return { inserted: false } as const;
+            if (wait.key !== undefined) {
+              const projectId = projectIdOfRunSubject(run.subject_json);
+              const rows = yield* channelRow(wait.workflow, wait.key);
+              let binding = rows[0] === undefined ? undefined : channelBindingFromRow(rows[0]);
+              if (binding === undefined && projectId !== undefined) {
+                yield* sql`
+                  INSERT INTO workflow_channels (
+                    workflow, channel, project_id, conflict_json, created_at
+                  ) VALUES (${wait.workflow}, ${wait.key}, ${projectId}, NULL, ${at})
+                  ON CONFLICT (workflow, channel) DO NOTHING
+                `;
+                const claimed = yield* channelRow(wait.workflow, wait.key);
+                binding = claimed[0] === undefined ? undefined : channelBindingFromRow(claimed[0]);
+              }
+              if (binding !== undefined) {
+                if (binding.kind === "conflicted") {
+                  return {
+                    refused: channelConflictedMessage(wait.workflow, wait.key, binding.projectIds),
+                  } as const;
+                }
+                if (projectId === undefined) {
+                  return {
+                    refused: channelWaitWithoutProjectMessage(
+                      wait.workflow,
+                      wait.key,
+                      binding.projectId,
+                    ),
+                  } as const;
+                }
+                if (binding.projectId !== projectId) {
+                  return {
+                    refused: channelWaitOtherProjectMessage(
+                      wait.workflow,
+                      wait.key,
+                      binding.projectId,
+                      projectId,
+                    ),
+                  } as const;
+                }
+              }
+            }
+            const inserted = yield* sql`
+              INSERT INTO workflow_waits (
+                run_id, name, workflow, token, key, schema_json, request_json, watch_json, deadline,
+                opened_at
+              ) VALUES (
+                ${wait.runId}, ${wait.name}, ${wait.workflow}, ${wait.token}, ${wait.key ?? null},
+                ${wait.schemaJson}, ${wait.requestJson}, ${wait.watchJson}, ${wait.deadline}, ${at}
+              )
+              ON CONFLICT (run_id, name) DO NOTHING
+              RETURNING name
+            `;
+            return { inserted: inserted.length > 0 } as const;
+          }),
+        )
+        .pipe(Effect.orDie);
+      if ("refused" in opened) return { refused: opened.refused };
+      if (!opened.inserted) return {};
       yield* PubSub.publish(changes, wait.runId);
-      if (wait.requestJson === null) return;
+      if (wait.requestJson === null) return {};
       yield* tell(wait.runId, `${wait.runId}:${wait.name}:${at}`, at, {
         type: "workflow.needs_input",
         step: wait.name,
         question: questionTitle({ name: wait.name, request_json: wait.requestJson }),
       });
+      return {};
     }),
     waitClosed: Effect.fn("WorkflowStore.waitClosed")(function* (runId, name) {
       yield* write(
@@ -1195,28 +1327,87 @@ export const make = Effect.gen(function* () {
       );
     }),
     waitReopened: Effect.fn("WorkflowStore.waitReopened")(function* (runId, name, token) {
-      yield* write(
-        runId,
-        sql.withTransaction(
-          Effect.andThen(
+      const outcome = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const rows = yield* sql<{
+              readonly workflow: string;
+              readonly key: string | null;
+              readonly token: string;
+              readonly subject_json: string | null;
+            }>`
+              SELECT w.workflow AS workflow, w.key AS key, w.token AS token,
+                r.subject_json AS subject_json
+              FROM workflow_waits w
+              JOIN workflow_runs r ON r.run_id = w.run_id
+              WHERE w.run_id = ${runId} AND w.name = ${name}
+            `;
+            const held = rows[0];
+            if (held !== undefined && held.token !== token && held.key !== null) {
+              const projectId = projectIdOfRunSubject(held.subject_json);
+              const channels = yield* channelRow(held.workflow, held.key);
+              let binding =
+                channels[0] === undefined ? undefined : channelBindingFromRow(channels[0]);
+              if (binding === undefined && projectId !== undefined) {
+                const at = yield* now;
+                yield* sql`
+                  INSERT INTO workflow_channels (
+                    workflow, channel, project_id, conflict_json, created_at
+                  ) VALUES (${held.workflow}, ${held.key}, ${projectId}, NULL, ${at})
+                  ON CONFLICT (workflow, channel) DO NOTHING
+                `;
+                const claimed = yield* channelRow(held.workflow, held.key);
+                binding = claimed[0] === undefined ? undefined : channelBindingFromRow(claimed[0]);
+              }
+              if (binding !== undefined) {
+                if (binding.kind === "conflicted") {
+                  return {
+                    refused: channelConflictedMessage(held.workflow, held.key, binding.projectIds),
+                  };
+                }
+                if (projectId === undefined) {
+                  return {
+                    refused: channelWaitWithoutProjectMessage(
+                      held.workflow,
+                      held.key,
+                      binding.projectId,
+                    ),
+                  };
+                }
+                if (binding.projectId !== projectId) {
+                  return {
+                    refused: channelWaitOtherProjectMessage(
+                      held.workflow,
+                      held.key,
+                      binding.projectId,
+                      projectId,
+                    ),
+                  };
+                }
+              }
+            }
             // Replaying this reopen after a crash under the same token changes nothing: only the
             // reopen that moves the wait off its old token clears the receipt and the claim.
-            sql`
+            yield* sql`
               DELETE FROM workflow_answer_receipts
               WHERE run_id = ${runId} AND name = ${name}
                 AND asked_at = (
                   SELECT opened_at FROM workflow_waits
                   WHERE run_id = ${runId} AND name = ${name} AND token != ${token}
                 )
-            `,
-            sql`
+            `;
+            yield* sql`
               UPDATE workflow_waits SET token = ${token}, signalled_at = NULL, woke_json = NULL,
                 sender_json = NULL
               WHERE run_id = ${runId} AND name = ${name} AND token != ${token}
-            `,
-          ),
-        ),
-      );
+            `;
+            return {};
+          }),
+        )
+        .pipe(Effect.orDie);
+      if (outcome.refused !== undefined) return { refused: outcome.refused };
+      yield* PubSub.publish(changes, runId);
+      return {};
     }),
     waitSignalled: Effect.fn("WorkflowStore.waitSignalled")(
       function* (runId, name, woke, signalId, expiry, receipt, sender) {

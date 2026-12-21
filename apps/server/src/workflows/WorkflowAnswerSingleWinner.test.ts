@@ -26,6 +26,7 @@ import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_Wo
 import WorkflowAnswerReceiptsMigration from "../persistence/Migrations/135_WorkflowAnswerReceipts.ts";
 import WorkflowRunProvenanceMigration from "../persistence/Migrations/137_WorkflowRunProvenance.ts";
 import WorkflowActionProvenanceMigration from "../persistence/Migrations/139_WorkflowActionProvenance.ts";
+import WorkflowChannelProjectsMigration from "../persistence/Migrations/140_WorkflowChannelProjects.ts";
 import { WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
@@ -45,6 +46,7 @@ const migrate = Effect.gen(function* () {
   yield* WorkflowAnswerReceiptsMigration;
   yield* WorkflowRunProvenanceMigration;
   yield* WorkflowActionProvenanceMigration;
+  yield* WorkflowChannelProjectsMigration;
 });
 
 const withStore = <A, E>(

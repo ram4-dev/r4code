@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { UNATTRIBUTABLE_MEMBER_ID } from "@t3tools/contracts";
+import { ProjectId, UNATTRIBUTABLE_MEMBER_ID } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -25,6 +25,7 @@ import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_Wo
 import WorkflowAnswerReceiptsMigration from "../persistence/Migrations/135_WorkflowAnswerReceipts.ts";
 import WorkflowRunProvenanceMigration from "../persistence/Migrations/137_WorkflowRunProvenance.ts";
 import WorkflowActionProvenanceMigration from "../persistence/Migrations/139_WorkflowActionProvenance.ts";
+import WorkflowChannelProjectsMigration from "../persistence/Migrations/140_WorkflowChannelProjects.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 
@@ -55,6 +56,7 @@ const withStore = <A, E>(
         Effect.andThen(WorkflowAnswerReceiptsMigration),
         Effect.andThen(WorkflowRunProvenanceMigration),
         Effect.andThen(WorkflowActionProvenanceMigration),
+        Effect.andThen(WorkflowChannelProjectsMigration),
       ),
     );
     return yield* Effect.provide(
@@ -977,4 +979,113 @@ it.effect("a run paused again before its places came back keeps nobody waiting",
       assert.deepStrictEqual(yield* leave("z", "lock"), ["a/lock"]);
     }),
   ),
+);
+
+it.effect(
+  "a channel binds to one project on its first wait and refuses other projects, reopens and conflicts",
+  () =>
+    withStore(
+      Effect.gen(function* () {
+        const store = yield* WorkflowStore.WorkflowStore;
+        const sql = yield* SqlClient.SqlClient;
+        const subject = (projectId: string) =>
+          JSON.stringify({
+            kind: "issue",
+            key: `issue-${projectId}`,
+            address: { projectId, tracker: "github", scope: "me/app", key: projectId },
+            title: "",
+            url: null,
+          });
+        const start = (runId: string, projectId?: string) =>
+          store
+            .runStarted({
+              runId,
+              workflow: "w",
+              version: 1,
+              engineTag: "w@1",
+              idempotencyKey: runId,
+              input: {},
+            })
+            .pipe(
+              Effect.andThen(
+                projectId === undefined
+                  ? Effect.void
+                  : sql`UPDATE workflow_runs SET subject_json = ${subject(projectId)}
+                      WHERE run_id = ${runId}`,
+              ),
+            );
+        yield* start("p1-run", "p1");
+        yield* start("p2-run", "p2");
+        yield* start("none-run");
+        const open = (runId: string, name: string, key: string) =>
+          store.waitOpened({
+            runId,
+            name,
+            workflow: "w",
+            key,
+            token: name,
+            schemaJson: "{}",
+            requestJson: null,
+            watchJson: null,
+            deadline: null,
+          });
+
+        assert.deepStrictEqual(yield* open("none-run", "free", "free"), {});
+        assert.isUndefined(yield* store.channelBinding("w", "free"));
+
+        assert.deepStrictEqual(yield* open("p1-run", "a", "ch1"), {});
+        assert.deepStrictEqual(yield* store.channelBinding("w", "ch1"), {
+          kind: "bound",
+          projectId: ProjectId.make("p1"),
+        });
+        const noProject = yield* open("none-run", "b", "ch1");
+        assert.include(
+          noProject.refused ?? "",
+          "A workflow channel cannot span more than one project.",
+        );
+        const other = yield* open("p2-run", "c", "ch1");
+        assert.include(
+          other.refused ?? "",
+          "A workflow channel cannot span more than one project.",
+        );
+        yield* store.waitClosed("p1-run", "a");
+        const afterClose = yield* open("p2-run", "d", "ch1");
+        assert.include(
+          afterClose.refused ?? "",
+          "A workflow channel cannot span more than one project.",
+        );
+
+        assert.deepStrictEqual(yield* open("p2-run", "e", "ch2"), {});
+        assert.deepStrictEqual(yield* store.channelClaim("w", "ch2", ProjectId.make("p1")), {
+          kind: "bound",
+          projectId: ProjectId.make("p2"),
+        });
+
+        assert.deepStrictEqual(yield* open("p1-run", "reopen", "ch1"), {});
+        yield* sql`
+          UPDATE workflow_channels SET project_id = NULL, conflict_json = '["p1","p2"]'
+          WHERE workflow = 'w' AND channel = 'ch1'
+        `;
+        const conflicted = yield* store.waitReopened("p1-run", "reopen", "next-token");
+        assert.include(conflicted.refused ?? "", "already spans projects p1, p2");
+        const openedConflict = yield* open("p1-run", "later", "ch1");
+        assert.include(openedConflict.refused ?? "", "already spans projects p1, p2");
+        assert.deepStrictEqual(yield* store.channelConflicts, [
+          {
+            workflow: "w",
+            channel: "ch1",
+            projectIds: [ProjectId.make("p1"), ProjectId.make("p2")],
+          },
+        ]);
+
+        yield* sql`
+          UPDATE workflow_channels SET project_id = 'p1' WHERE workflow = 'w' AND channel = 'ch2'
+        `;
+        const moved = yield* store.waitReopened("p2-run", "e", "next-token");
+        assert.include(
+          moved.refused ?? "",
+          "A workflow channel cannot span more than one project.",
+        );
+      }),
+    ),
 );

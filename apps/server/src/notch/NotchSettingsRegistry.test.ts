@@ -33,6 +33,7 @@ import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSignIn from "../mcpApps/McpSignIn.ts";
+import { ProjectBotRegistry } from "../bots/ProjectBotRegistry.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as Projects from "../project/ProjectService.ts";
@@ -584,6 +585,7 @@ const serverLayer = (members: ReadonlyArray<string> = ["ana", "beto"]) =>
       Layer.mergeAll(
         ThreadCommandExecutor.layer,
         Layer.mock(McpSignIn.McpSignIn)({}),
+        Layer.mock(ProjectBotRegistry)({ isBotThread: () => Effect.succeed(false) }),
         Layer.mock(ThreadManagement.ThreadManagementService)({
           getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
           getProjectThreadRecords: ({ threadId }) =>

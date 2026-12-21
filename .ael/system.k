@@ -111,7 +111,7 @@ ael.Component("mobile_native") {
     statement = "Shared native modules, build data, and icon artwork used by both mobile clients from packages/mobile-native."
     description = "Owned by neither mobile app: it is a leaf shared with mobile and mobile_nitro, and it never depends on an app, the server, or a desktop surface."
     uses = [
-        ael.Use(ref.component("client_runtime")) { purpose = "renders source-control link icons from the shared source-control definitions" }
+        ael.Use(ref.component("source_control")) { purpose = "renders source-control link icons from the shared source-control definitions" }
     ]
     forbids = [
         ael.Forbid(ref.component("server")) { reason = "Shared mobile inputs are build-time data and native sources; the server must not be pulled into mobile builds through them." }

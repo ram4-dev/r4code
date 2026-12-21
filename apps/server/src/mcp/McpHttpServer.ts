@@ -85,6 +85,7 @@ import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import * as EnvironmentHandlers from "./toolkits/environment/handlers.ts";
 import * as NotchAccessibilityRegistry from "../notch/NotchAccessibilityRegistry.ts";
 import * as NotchDisplayRegistry from "../notch/NotchDisplayRegistry.ts";
+import * as NotchSettingsRegistry from "../notch/NotchSettingsRegistry.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 import * as ThemeHandlers from "./toolkits/theme/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
@@ -1509,6 +1510,9 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
         NotchAccessibilityRegistry.NotchAccessibilityRegistry,
       );
       const notchDisplay = yield* Effect.serviceOption(NotchDisplayRegistry.NotchDisplayRegistry);
+      const notchSettings = yield* Effect.serviceOption(
+        NotchSettingsRegistry.NotchSettingsRegistry,
+      );
       yield* withToolAnalytics(
         withToolResultCapture(
           withToolSpans(
@@ -1522,16 +1526,23 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
         ),
       );
       return Context.merge(
-        Option.match(notchAccessibility, {
+        Context.merge(
+          Option.match(notchAccessibility, {
+            onNone: () =>
+              Context.empty() as Context.Context<NotchAccessibilityRegistry.NotchAccessibilityRegistry>,
+            onSome: (service) =>
+              Context.make(NotchAccessibilityRegistry.NotchAccessibilityRegistry, service),
+          }),
+          Option.match(notchDisplay, {
+            onNone: () =>
+              Context.empty() as Context.Context<NotchDisplayRegistry.NotchDisplayRegistry>,
+            onSome: (service) => Context.make(NotchDisplayRegistry.NotchDisplayRegistry, service),
+          }),
+        ),
+        Option.match(notchSettings, {
           onNone: () =>
-            Context.empty() as Context.Context<NotchAccessibilityRegistry.NotchAccessibilityRegistry>,
-          onSome: (service) =>
-            Context.make(NotchAccessibilityRegistry.NotchAccessibilityRegistry, service),
-        }),
-        Option.match(notchDisplay, {
-          onNone: () =>
-            Context.empty() as Context.Context<NotchDisplayRegistry.NotchDisplayRegistry>,
-          onSome: (service) => Context.make(NotchDisplayRegistry.NotchDisplayRegistry, service),
+            Context.empty() as Context.Context<NotchSettingsRegistry.NotchSettingsRegistry>,
+          onSome: (service) => Context.make(NotchSettingsRegistry.NotchSettingsRegistry, service),
         }),
       );
     }),

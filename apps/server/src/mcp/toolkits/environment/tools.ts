@@ -6,8 +6,12 @@ import {
   McpServerName,
   NotchAccessibilityDevice,
   NotchDisplayClientId,
+  NotchDecisionExpiryMinutes,
+  NotchDecisionSurface,
   NotchDisplayDevice,
   NotchDisplayPreference,
+  NotchSettingsClientId,
+  NotchSettingsDevice,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   ProjectId,
@@ -114,6 +118,28 @@ const NotchDisplaySetTool = Tool.make("t3_notch_display_set", {
   }),
   success: Schema.Struct({ device: NotchDisplayDevice }),
 }).annotate(Tool.Destructive, true);
+const NotchSettingsReadTool = Tool.make("t3_notch_settings_read", {
+  ...shared,
+  description:
+    "Read macOS notch decision settings on connected desktop clients: enabled, surface (notch, notifications, both), silent, and expiryMinutes.",
+  parameters: Schema.Struct({ clientId: Schema.optionalKey(NotchSettingsClientId) }),
+  success: Schema.Struct({ devices: Schema.Array(NotchSettingsDevice) }),
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+const NotchSettingsSetTool = Tool.make("t3_notch_settings_set", {
+  ...shared,
+  description:
+    "Change macOS notch decision settings on one of your own connected desktop clients: enabled, surface (notch, notifications, both), silent, and expiryMinutes (1 to 1440). Omitted fields stay. Updates the desktop app live and matches Settings. A caller can change only the desktop clients reported by its own identity: the owner changes its own devices and a member changes their own.",
+  parameters: Schema.Struct({
+    clientId: Schema.optionalKey(NotchSettingsClientId),
+    enabled: Schema.optionalKey(Schema.Boolean),
+    surface: Schema.optionalKey(NotchDecisionSurface),
+    silent: Schema.optionalKey(Schema.Boolean),
+    expiryMinutes: Schema.optionalKey(NotchDecisionExpiryMinutes),
+  }),
+  success: Schema.Struct({ device: NotchSettingsDevice }),
+}).annotate(Tool.Destructive, true);
 const EnvironmentPreferencesTool = Tool.make("t3_environment_preferences_update", {
   ...shared,
   description:
@@ -187,6 +213,8 @@ export const EnvironmentToolkit = Toolkit.make(
   NotchAccessibilityReadTool,
   NotchDisplayReadTool,
   NotchDisplaySetTool,
+  NotchSettingsReadTool,
+  NotchSettingsSetTool,
   EnvironmentPreferencesTool,
   McpServersReadTool,
   McpServerUpdateTool,

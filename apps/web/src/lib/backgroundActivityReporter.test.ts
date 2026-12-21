@@ -1,5 +1,5 @@
 import { EnvironmentRegistry, EnvironmentSupervisor } from "@t3tools/client-runtime/connection";
-import { EnvironmentId, WS_METHODS } from "@t3tools/contracts";
+import { DEFAULT_NOTCH_DECISION_SETTINGS, EnvironmentId, WS_METHODS } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -13,6 +13,7 @@ import {
   layer,
   observeBackgroundActivitySubscription,
   retainedBackgroundScopes,
+  setNotchDecisionSettings,
 } from "./backgroundActivityReporter.ts";
 
 describe("wasRecentlyInteracted", () => {
@@ -225,6 +226,66 @@ describe("layer", () => {
       expect(remoteReport).toBeDefined();
       expect(remoteReport?.notchDisplay).toBeUndefined();
       expect("notchDisplay" in remoteReport!).toBe(false);
+    }),
+  );
+
+  it.effect("reports notch decision settings only to the primary environment", () =>
+    Effect.gen(function* () {
+      const baseWindow = window as unknown as Record<string, unknown>;
+      vi.stubGlobal("window", {
+        ...baseWindow,
+        desktopBridge: {
+          getNotchLayout: () => Promise.resolve(null),
+          getClientPlatform: () => "darwin",
+          onNotchAccessibilityChange: () => () => {},
+        },
+      });
+      setNotchDecisionSettings({ enabled: true, surface: "both", silent: true, expiryMinutes: 15 });
+      const primaryId = EnvironmentId.make("environment-primary-notch-settings-test");
+      const remoteId = EnvironmentId.make("environment-remote-notch-settings-test");
+      const entries = yield* SubscriptionRef.make(
+        new Map([
+          [primaryId, { target: { _tag: "PrimaryConnectionTarget" as const } }],
+          [remoteId, { target: { _tag: "BearerConnectionTarget" as const } }],
+        ]),
+      );
+      const reports: Array<Record<string, unknown>> = [];
+      const session = yield* SubscriptionRef.make<Option.Option<unknown>>(
+        Option.some({
+          client: {
+            [WS_METHODS.serverReportClientActivity]: (input: unknown) =>
+              Effect.sync(() => {
+                reports.push(input as Record<string, unknown>);
+              }),
+          },
+        }),
+      );
+      const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+        entries,
+        run: <A, E, R>(environmentId: EnvironmentId, effect: Effect.Effect<A, E, R>) =>
+          Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, {
+            target: { environmentId, label: "test" },
+            session,
+          } as unknown as EnvironmentSupervisor.EnvironmentSupervisor["Service"]),
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+      yield* Layer.build(
+        layer.pipe(Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry))),
+      );
+      yield* TestClock.adjust("1 second");
+
+      const primaryReport = reports.find((report) => report.environmentId === primaryId);
+      const remoteReport = reports.find((report) => report.environmentId === remoteId);
+      expect(primaryReport?.notchSettings).toEqual({
+        enabled: true,
+        surface: "both",
+        silent: true,
+        expiryMinutes: 15,
+      });
+      expect(remoteReport).toBeDefined();
+      expect(remoteReport?.notchSettings).toBeUndefined();
+      expect("notchSettings" in remoteReport!).toBe(false);
+      setNotchDecisionSettings(DEFAULT_NOTCH_DECISION_SETTINGS);
     }),
   );
 

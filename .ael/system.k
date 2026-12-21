@@ -501,7 +501,7 @@ ael.Interface("t3_wire_protocol") {
     mechanism = "wire"
     compatibility = "Additive inside the monorepo: new fields are optional when an older server omits them, and existing clients keep decoding payloads they already know."
     delivery = "Reconnectable per-thread and per-project streams with cursors; an acknowledgement means the command's events committed, not that its effects finished."
-    description = "Payload schemas live in packages/contracts and both sides import them. Every RPC declares its required scope in clientRpcPermissions and then passes project-member rules on member sessions; subscriptions deliver only the state a client needs. server.reportClientActivity also carries an optional notchAccessibility report (schema in packages/contracts/src/notchAccessibility.ts, imported by ClientActivityReportInput) that the server keeps in memory only and never persists. The owner-only workflows.hooks and workflows.rotateHook RPCs list and rotate workflow hook bearer paths under access:write, are refused to member sessions by the member RPC default-deny rule, and return paths only to the owner; WorkflowHook keeps its workflow, name, and path fields (r4code#24, #33, #34, #35, #40, #41, #45, #73, #81). server.reportClientActivity also carries an optional notchDisplay preference and the last applied subscribeNotchDisplay revision token (<boot id>:<counter>) so an owner or member can read the in-memory display state and change only devices reported by its own identity while the desktop applies the update live; subscribeNotchDisplay is an orchestration read-scoped subscription with the member environment rule and filters updates to the session's own attribution for owner and member sessions (r4code#81 v7, v8)."
+    description = "Payload schemas live in packages/contracts and both sides import them. Every RPC declares its required scope in clientRpcPermissions and then passes project-member rules on member sessions; subscriptions deliver only the state a client needs. server.reportClientActivity also carries an optional notchAccessibility report (schema in packages/contracts/src/notchAccessibility.ts, imported by ClientActivityReportInput) that the server keeps in memory only and never persists. The owner-only workflows.hooks and workflows.rotateHook RPCs list and rotate workflow hook bearer paths under access:write, are refused to member sessions by the member RPC default-deny rule, and return paths only to the owner; WorkflowHook keeps its workflow, name, and path fields (r4code#24, #33, #34, #35, #40, #41, #45, #73, #81). server.reportClientActivity also carries an optional notchDisplay preference and the last applied subscribeNotchDisplay revision token (<boot id>:<counter>) so an owner or member can read the in-memory display state and change only devices reported by its own identity while the desktop applies the update live; subscribeNotchDisplay is an orchestration read-scoped subscription with the member environment rule and filters updates to the session's own attribution for owner and member sessions (r4code#81 v7, v8). server.reportClientActivity also carries optional notchSettings (the per-device enabled, surface, silent, and expiryMinutes values) and notchSettingsRevision fields, and subscribeNotchSettings is an orchestration read-scoped subscription with the member environment rule that emits the client's pending desired settings and then live updates with a boot-scoped revision token, filtered to the session's own attribution for owner and member sessions (r4code#117)."
 }
 
 ael.Interface("mcp_tool_surface") {
@@ -511,7 +511,7 @@ ael.Interface("mcp_tool_surface") {
     compatibility = "Every tool declares its access level statically and tools added without a declaration are refused; a tool whose declaration writes a thread, the board, or project bots also declares that it writes there, and one declared without that stamping requirement is refused just as a tool without an access declaration is. Every such call is stamped at the MCP dispatch edge with the calling run's member provenance or the unattributable marker, so a tool added later cannot bypass provenance by omitting a stamp. Every MCP tool that writes project bots, present or future, is owner-only and refuses member, unattributable, linked (including a call forwarded from a peer), and bot-run callers. Outside clients reach only the runtime-mode ceiling their approval allows."
     delivery = "MCP over HTTP at /mcp for OAuth clients and in-process session credentials for agent threads; arguments and results are schema-checked before dispatch."
     preserves = [ref.invariant("shared_project_agent_is_confined")]
-    description = "McpToolAccess checks each declaration and thread scope, outside clients get only the runtime-mode tools their approval allows, and shared projects and bot runs confine calls to their project and credentials. Every MCP write into a thread, the board, or project bots is stamped at the dispatch edge with the calling run's member stamp (owner absence for a run the owner started, and the owner for a threadless owner-approved client), or with the reserved unattributable marker when a thread call's run cannot be read; a write tool without the stamping declaration is refused at construction (r4code#13, #24, #34, #40, #49, #83). The project-bot tools list bots and runs for project readers and create, edit, or change a bot's status only for an owner-attributed full-access caller, matching the owner-only UI RPCs. The t3_workflow actions hooks and rotate_hook use the shared workflowCaller predicate as workflow resume and signal (r4code#72), accepting only kind owner (an unlinked, sender-thread-free threadless client) under the tool's full-access/default declaration (a full-access client or a full-access/default calling thread); member, unattributable, absent, linked (including peer-forwarded and sender-thread), bot-run, and agent-thread callers are refused before reading a path or changing a token, and owner is never derived from McpWriteProvenance or the write stamp alone (r4code#73). The read-only t3_environment_read result includes a required rehearsal boolean, true only when the server booted with serve --rehearsal, under the same environment-scoped read permission as its other fields; no MCP tool or RPC activates or leaves rehearsal, and no UI action exists for it (r4code#65). The notch display tools expose the same per-device setting and values as Settings: t3_notch_display_read follows the owner/member scope of t3_notch_accessibility_read, while t3_notch_display_set is an identity-scoped write through McpToolAccess.writes that lets the owner change only owner-reported devices and an existing member change only their own, refusing read-only, cross-user, ambiguous clientId, linked, peer-forwarded, unattributable, bot-run, invalid, missing, and unknown-client calls and pushing the update live to the desktop (r4code#81 v7, v8)."
+    description = "McpToolAccess checks each declaration and thread scope, outside clients get only the runtime-mode tools their approval allows, and shared projects and bot runs confine calls to their project and credentials. Every MCP write into a thread, the board, or project bots is stamped at the dispatch edge with the calling run's member stamp (owner absence for a run the owner started, and the owner for a threadless owner-approved client), or with the reserved unattributable marker when a thread call's run cannot be read; a write tool without the stamping declaration is refused at construction (r4code#13, #24, #34, #40, #49, #83). The project-bot tools list bots and runs for project readers and create, edit, or change a bot's status only for an owner-attributed full-access caller, matching the owner-only UI RPCs. The t3_workflow actions hooks and rotate_hook use the shared workflowCaller predicate as workflow resume and signal (r4code#72), accepting only kind owner (an unlinked, sender-thread-free threadless client) under the tool's full-access/default declaration (a full-access client or a full-access/default calling thread); member, unattributable, absent, linked (including peer-forwarded and sender-thread), bot-run, and agent-thread callers are refused before reading a path or changing a token, and owner is never derived from McpWriteProvenance or the write stamp alone (r4code#73). The read-only t3_environment_read result includes a required rehearsal boolean, true only when the server booted with serve --rehearsal, under the same environment-scoped read permission as its other fields; no MCP tool or RPC activates or leaves rehearsal, and no UI action exists for it (r4code#65). The notch display tools expose the same per-device setting and values as Settings: t3_notch_display_read follows the owner/member scope of t3_notch_accessibility_read, while t3_notch_display_set is an identity-scoped write through McpToolAccess.writes that lets the owner change only owner-reported devices and an existing member change only their own, refusing read-only, cross-user, ambiguous clientId, linked, peer-forwarded, unattributable, bot-run, invalid, missing, and unknown-client calls and pushing the update live to the desktop (r4code#81 v7, v8). The notch decision settings tools expose the same existing per-device Settings rows: t3_notch_settings_read follows the same owner/member provenance, while t3_notch_settings_set is an identity-scoped write through McpToolAccess.writes that accepts a non-empty partial patch of enabled, surface, silent, and expiryMinutes validated by the same contracts as Settings, lets the owner change only owner-reported devices and an existing member change only their own, refuses read-only, cross-user, ambiguous clientId, unknown-client, missing-own-device, empty-patch, invalid, linked, peer-forwarded, unattributable, removed-member, and bot-run calls, and pushes the merged settings live to the desktop (r4code#117)."
 }
 
 ael.Interface("sqlite_persisted_schema") {
@@ -964,6 +964,17 @@ ael.State(ref.component("server"), "notch_display") {
     preserves = [ref.invariant("notch_display_is_owner_controlled")]
 }
 
+ael.State(ref.component("server"), "notch_settings") {
+    title = "Desktop notch decision settings"
+    statement = "Holds connected desktop clients' reported and server-requested macOS notch decision settings (enabled, surface, silent, expiryMinutes) in memory for MCP reads, identity-scoped owner or member self-device writes, and live subscription updates."
+    form = "model"
+    persistence = "memory"
+    access = "owner_only"
+    concurrency = "single_owner"
+    description = "Introduced by r4code#117. The server keeps one entry per authenticated RPC connection and reported clientId while that connection is open; each entry holds the reported enabled, surface (notch, notifications, or both), silent, and expiryMinutes (1 to 1440) values, an optional pending desired settings object with its server-issued revision token, the observed time, and the owner or member attribution derived from the session subject. The per-device Notch decision client settings remain the persisted source of truth on the device; the server copy is ephemeral and never written to SQLite, settings, or disk. A revision token is <server boot id>:<counter>, where the boot id is unique per server process and the counter increases monotonically within that boot, so a token from an earlier boot never acknowledges a pending update after a restart. A later report replaces the reported settings, preserves a pending desired settings object unless the client reports a revision token equal to the pending token or reports settings equal to the desired settings, and closing the connection removes its entries; a restart starts empty. Reads return desired when pending, otherwise reported, and no lock rule, answer gate, or background policy reads the copy (r4code#117)."
+    preserves = [ref.invariant("notch_settings_is_owner_controlled")]
+}
+
 # ---------------------------------------------------------------------------
 # Operations: server boundary entry points for boards, bots, Q1, and V3 voice.
 # ---------------------------------------------------------------------------
@@ -1136,6 +1147,33 @@ ael.Operation(ref.component("server"), "set_notch_display") {
     preserves = [ref.invariant("notch_display_is_owner_controlled")]
 }
 
+ael.Operation(ref.component("server"), "record_notch_settings") {
+    title = "Record notch decision settings"
+    statement = "Stores a desktop client's reported macOS notch decision settings and revision acknowledgment in memory under its authenticated session attribution and clears it when that RPC connection closes."
+    description = "The existing server.reportClientActivity RPC over t3_wire_protocol carries optional notchSettings (enabled, surface, silent, expiryMinutes) and notchSettingsRevision fields on ClientActivityReportInput, accepted under the existing orchestration read scope and member environment rule; no new report RPC is added. The handler records clientId, the reported settings, the acknowledged server update revision token when present, observedAt, and attribution derived from the session subject in the server notch_settings state. A newer report replaces the reported settings, keeps a pending desired settings object unless the client acknowledges the exact pending boot-scoped revision token or reports settings equal to the desired settings, and the WebSocket finalizer removes the connection's entries; nothing is persisted and an old token from another server boot never clears a new pending update after a restart. No lock rule or answer gate reads this state (r4code#117)."
+    writes = [ref.component("server").state("notch_settings")]
+    preserves = [ref.invariant("notch_settings_is_owner_controlled")]
+}
+
+ael.Operation(ref.component("server"), "read_notch_settings") {
+    title = "Read and subscribe to notch decision settings"
+    statement = "Returns the in-memory desktop notch decision settings visible to the caller through the read-only t3_notch_settings_read MCP tool and streams pending or requested settings updates over subscribeNotchSettings."
+    description = "The EnvironmentToolkit's t3_notch_settings_read MCP tool takes an optional clientId and returns devices with clientId, settings (enabled, surface, silent, expiryMinutes), observedAt, and attribution, reporting pending desired settings while one awaits acknowledgment. It shares the explicit owner/member provenance of t3_notch_accessibility_read: linked clients, peer-forwarded senderThread calls, linked-environment threads, missing or unreadable shells, active runs, or run rows, threadless scopes without a client, removed members, unattributable markers, and absent attribution are refused with capability_denied; an owner run with no member stamp or a threadless owner-approved client sees every device while an existing member in ProjectMemberGrants sees only entries attributed to that member. The subscribeNotchSettings WebSocket subscription requires the orchestration read scope and member environment rule, accepts a clientId, emits any pending desired settings first and then live updates with a boot-scoped revision token, and filters updates so each subscribed session receives only updates attributed to its own identity (owner for an owner session, that member for a member session). The tools and subscription never write state outside the identity-scoped set and no lock rule or answer gate reads the settings copy (r4code#117)."
+    reads = [ref.component("server").state("notch_settings")]
+    preserves = [ref.invariant("notch_settings_is_owner_controlled")]
+}
+
+ael.Operation(ref.component("server"), "set_notch_settings") {
+    title = "Set notch decision settings"
+    statement = "Changes one of the caller's own connected desktop clients' macOS notch decision settings through the identity-scoped t3_notch_settings_set MCP tool, validates the same enabled, surface, silent, and expiryMinutes values as Settings, and pushes the update live over subscribeNotchSettings."
+    description = "The EnvironmentToolkit's t3_notch_settings_set MCP tool takes an optional clientId and a non-empty partial patch of optional enabled (boolean), surface (notch, notifications, or both), silent (boolean), and expiryMinutes (integer from 1 to 1440) values validated by the NotchDecisionSettings contract fields, matching the Settings switches, selects, and options; invalid values fail schema validation before the handler and an empty patch fails with invalid_request. It is declared with McpToolAccess.writes and resolves the caller with resolveNotchDeviceView, so read-only MCP clients, linked or peer-forwarded callers, linked-environment threads, bot runs refused by sharedProjectConfinement, unattributable or unreadable callers, and removed members fail with capability_denied or the read-only refusal. NotchSettingsRegistry.set scopes entries by the caller's owner or member identity, not by clientId alone: the owner changes only devices attributed to the owner and an existing member changes only devices attributed to that member. A device reported by another user, a clientId reported by more than one user (ambiguous), an unknown clientId, a caller with no own connected device, or multiple own devices without clientId fail closed with capability_denied or invalid_request without changing state. A successful call merges the patch onto the caller device's effective desired or reported settings, advances a server-boot-scoped revision token (<boot id>:<counter>), publishes only a caller-attributed update over subscribeNotchSettings, and returns the resulting device; a report acknowledging the exact pending token or already matching the desired settings clears the pending update, while a stale report or a token from an earlier server boot cannot overwrite it (r4code#117)."
+    reads = [ref.component("server").state("notch_settings")]
+    writes = [ref.component("server").state("notch_settings")]
+    pre = ["The caller resolves as the owner or an existing member, is not a read-only client, linked caller, peer-forwarded caller, or bot run, and names (or has exactly one of) its own connected desktop clients.", "The patch is non-empty and every provided setting passes the same contract validation as Settings."]
+    post = ["Only caller-attributed desktop entries hold the merged pending desired settings with a newer boot-scoped revision token and the matching subscribers receive it live; other-user, ambiguous-clientId, read-only, linked, unattributable, invalid, empty-patch, missing, and unknown-client calls leave the stored state unchanged, and an old-boot revision token cannot clear a pending update."]
+    preserves = [ref.invariant("notch_settings_is_owner_controlled")]
+}
+
 # ---------------------------------------------------------------------------
 # Anchors and verifiers for the server, persistence, and MCP contracts.
 # Guide: anchor a narrow named function or class, never a const whose initializer is a whole
@@ -1153,6 +1191,7 @@ impl.Bind(ref.interface("t3_wire_protocol")) {
         impl.file("packages/contracts/src/threadCall.ts", purpose = "Defines thread call start, hangup, and event payloads.")
         impl.file("packages/contracts/src/background.ts", purpose = "Defines ClientActivityReportInput, which carries the optional notchAccessibility state report and notchDisplay preference and revision acknowledgment.")
         impl.file("packages/contracts/src/notchDisplay.ts", purpose = "Defines the main and automatic notch display preference, device, and revisioned update payloads.")
+        impl.file("packages/contracts/src/notchSettings.ts", purpose = "Defines notch decision settings, devices, and revisioned update payloads.")
     ]
 }
 
@@ -1386,6 +1425,41 @@ impl.Bind(ref.component("server").state("notch_display")) {
     ]
 }
 
+impl.Bind(ref.component("server").state("notch_settings")) {
+    code = [
+        impl.symbol("NotchSettingsRegistry", file = "apps/server/src/notch/NotchSettingsRegistry.ts", purpose = "Keeps reported and desired notch decision settings in memory per connection with identity-scoped partial-patch writes, boot-scoped revision tokens, and identity-filtered live updates.")
+    ]
+}
+
+impl.Bind(ref.component("server").operation("record_notch_settings")) {
+    code = [
+        impl.file("apps/server/src/ws.ts", purpose = "Records the optional notchSettings and notchSettingsRevision activity report and clears them with the RPC connection.")
+        impl.file("packages/contracts/src/background.ts", purpose = "Carries the optional notchSettings and notchSettingsRevision fields on ClientActivityReportInput.")
+        impl.file("apps/server/src/notch/NotchSettingsRegistry.ts", purpose = "Keeps the reported settings and pending desired update with exact boot-scoped revision token acknowledgment.")
+    ]
+}
+
+impl.Bind(ref.component("server").operation("read_notch_settings")) {
+    code = [
+        impl.file("apps/server/src/mcp/toolkits/environment/tools.ts", purpose = "Declares the read-only t3_notch_settings_read MCP tool in EnvironmentToolkit.")
+        impl.file("apps/server/src/mcp/toolkits/environment/handlers.ts", purpose = "Enforces owner/member/unattributable scope for t3_notch_settings_read and returns the in-memory decision settings.")
+        impl.file("apps/server/src/ws.ts", purpose = "Serves the subscribeNotchSettings stream filtered by owner or member attribution.")
+        impl.file("packages/contracts/src/rpc.ts", purpose = "Declares the subscribeNotchSettings RPC payload and revisioned update event.")
+    ]
+}
+
+impl.Bind(ref.component("server").operation("set_notch_settings")) {
+    code = [
+        impl.file("apps/server/src/mcp/toolkits/environment/tools.ts", purpose = "Declares the identity-scoped t3_notch_settings_set MCP tool with Settings contract validation.")
+        impl.file("apps/server/src/mcp/toolkits/environment/handlers.ts", purpose = "Resolves owner or member attribution and writes only the caller's own devices through NotchSettingsRegistry.")
+        impl.file("apps/server/src/notch/NotchSettingsRegistry.ts", purpose = "Scopes writes to the caller identity, refuses cross-user and ambiguous clientIds, merges the partial patch into the desired settings with a boot-scoped revision token, and publishes caller-attributed live updates.")
+        impl.file("apps/server/src/ws.ts", purpose = "Delivers notch settings updates filtered to the subscribed session's own identity over subscribeNotchSettings.")
+        impl.file("apps/server/src/mcp/sharedProjectConfinement.ts", purpose = "Refuses t3_notch_settings_set to bot runs.")
+        impl.file("apps/server/src/mcp/McpHttpServer.ts", purpose = "Provides NotchSettingsRegistry to the environment MCP toolkit.")
+        impl.file("apps/server/src/server.ts", purpose = "Provides the in-memory NotchSettingsRegistry service layer.")
+    ]
+}
+
 impl.Bind(ref.component("server").operation("record_notch_display")) {
     code = [
         impl.file("apps/server/src/ws.ts", purpose = "Records the optional notchDisplay preference and revision acknowledgment and clears it with the RPC connection.")
@@ -1484,6 +1558,21 @@ ael.Decision("notch_display_selection") {
     governs = [ref.component("desktop"), ref.component("web"), ref.component("server"), ref.component("contracts")]
 }
 
+ael.Decision("notch_settings_mcp_parity") {
+    title = "Notch decision settings have agent-first MCP parity"
+    statement = "The per-device notch decision settings already in Settings (enabled, surface, silent, expiryMinutes) are readable and writable by agents through identity-scoped MCP tools with the same values and permissions as the UI, and changes reach the desktop live."
+    description = "Introduced by r4code#117. The existing per-device ClientSettings notchDecisionsEnabled, notchDecisionSurface, notchDecisionSilent, and notchDecisionExpiryMinutes were only editable in NotchDecisionSettings, which violated the agent-first rule. The desktop renderer reports its current settings and applied revision token in the existing server.reportClientActivity call, the server keeps an in-memory notch_settings state per connection and clientId with owner/member attribution, and subscribeNotchSettings streams pending and live caller-attributed updates back to the coordinator. t3_notch_settings_read returns the visible devices; t3_notch_settings_set accepts any non-empty subset of enabled, surface (notch, notifications, or both), silent, and integer expiryMinutes between 1 and 1440, merges it onto the caller device's effective settings so one UI row can change without resending the rest, and applies the same identity scoping, fail-closed provenance, bot-refusal, boot-scoped revision token, exact acknowledgment, and live delivery rules as notchDisplay. The per-device client settings remain the persisted source of truth; the server copy is ephemeral and no lock or answer gate reads it."
+    rationale = "The Notch settings rows are per-device UI preferences and R4Code is agent-first, so an agent must be able to inspect and change the same four values a person changes in Settings without inventing a second persisted source of truth. Reusing the notchDisplay relay model keeps every device authoritative, lets an owner or member change only devices attributed to its own identity, makes read-only, cross-user, linked, peer-forwarded, bot, unattributable, and unknown-client calls fail closed, and avoids a schema migration. A partial patch matches the one-row-at-a-time Settings UI and prevents a set of one toggle from overwriting another value changed concurrently."
+    rejected_alternatives = {
+        ui_only_notch_settings = "Leaving enabled, surface, silent, and expiry only in Settings would violate CREW.md's agent-first rule and leave agents unable to configure the notch decision surface with the same values as a person."
+        persist_notch_settings_on_server = "Persisting these settings on the server or in SQLite would turn per-device client settings into global state and diverge from the Settings rows, which persist per device; the server holds only an ephemeral relay copy until the desktop acknowledges the boot-scoped revision token."
+        four_tool_pairs = "A separate read/write tool pair per field would duplicate the identity scoping, revision, acknowledgment, and live subscription machinery four times; one read tool and one partial-patch set tool expose all four values with the same fail-closed permissions."
+        full_replace_set = "Requiring all four settings on every write would make flipping one toggle overwrite concurrent changes from the Settings UI; a partial patch merges only the provided fields onto the caller device's effective settings."
+        merge_into_display_tools = "Mixing the four decision settings into t3_notch_display_read and t3_notch_display_set would change contracts and signatures existing clients and tests rely on; separate notch settings tools keep the display preference contract untouched."
+    }
+    governs = [ref.component("server"), ref.component("web"), ref.component("contracts")]
+}
+
 ael.Decision("notch_accessibility_is_optional") {
     title = "Notch Accessibility is optional"
     statement = "Accessibility lets the notch surface read menu bar geometry to keep menu bar items clear; missing, not-granted, not-requested, or unknown permission uses the conservative notch-width layout and each state is shown clearly in settings."
@@ -1568,6 +1657,14 @@ ael.Invariant("notch_display_is_owner_controlled") {
     description = "Introduced by r4code#81 v7 and hardened by v8. The desktop renderer reports its per-device notchDisplay (main or automatic) and optional applied update revision token through the existing server.reportClientActivity RPC over t3_wire_protocol; the server keeps entries in memory keyed by authenticated RPC connection and clientId with owner or member attribution derived from the session subject, removes them when the connection closes, and never persists them. t3_notch_display_read shares the explicit owner/member provenance of t3_notch_accessibility_read and returns every device to an owner-attributed caller or only that member's devices to an existing member, refusing linked, peer-forwarded, linked-thread, unattributable, unreadable, and removed-member callers with capability_denied. t3_notch_display_set is an identity-scoped write through McpToolAccess.writes and the resolved owner/member view, accepts exactly main or automatic with the same schema validation as the Settings select, lets the owner change only owner-attributed devices and an existing member only member-attributed devices of their own memberId, and refuses read-only clients, another user's device, an ambiguous clientId reported by more than one user, unknown clients, linked or peer-forwarded callers, linked-environment threads, bot runs, unattributable callers, invalid values, missing own clients, and multiple own devices without clientId without changing state. A valid write stores a pending desired display with a revision token of per-boot id plus monotonic counter and publishes only a caller-attributed update; acknowledge requires the exact pending token, so a stale token or one from an earlier server boot never clears a new pending update. subscribeNotchDisplay requires the orchestration read scope and member environment rule, emits a client's pending desired display first and then live updates, and filters updates to the subscribed session's own attribution for both owner and member sessions. NotchDecisionCoordinator subscribes for its clientId, applies the display on each new revision to this device's client settings, acknowledges the token in its next activity report so an older pending update cannot override a newer local UI choice, and forwards the preference to DesktopNotch, which re-resolves the selected display and emits the new layout live. The server copy is ephemeral and no lock rule or answer gate reads it (r4code#81 v7, v8)."
 }
 
+ael.Invariant("notch_settings_is_owner_controlled") {
+    title = "Notch decision settings are identity-scoped, restarted safely, and live"
+    statement = "The server keeps desktop notch decision settings only in memory, lets the owner or the reporting member read each device and change only devices attributed to its own identity through MCP with the Settings values (enabled, surface, silent, expiryMinutes), uses boot-scoped revision tokens so an older boot's acknowledgment cannot clear a new pending update after a restart, and delivers changes live to the desktop without letting a stale report override a newer local choice."
+    category = "security"
+    scope = [ref.component("server"), ref.component("web"), ref.component("contracts")]
+    description = "Introduced by r4code#117. The desktop renderer reports its per-device enabled, surface (notch, notifications, or both), silent, and expiryMinutes (1 to 1440) settings and optional applied update revision token through the existing server.reportClientActivity RPC over t3_wire_protocol; the server keeps notch_settings in memory keyed by authenticated RPC connection and clientId with owner or member attribution derived from the session subject, removes entries when the connection closes, and never persists them. t3_notch_settings_read shares the explicit owner/member provenance of t3_notch_accessibility_read and returns every device to an owner-attributed caller or only that member's devices to an existing member, refusing linked, peer-forwarded, linked-thread, unattributable, unreadable, and removed-member callers with capability_denied. t3_notch_settings_set is an identity-scoped write through McpToolAccess.writes and the resolved owner/member view, accepts a non-empty partial patch of enabled, surface, silent, and expiryMinutes validated by the same contracts as the Settings rows, lets the owner change only owner-attributed devices and an existing member only member-attributed devices of their own memberId, and refuses read-only clients, another user's device, an ambiguous clientId reported by more than one user, unknown clients, a caller with no own device, multiple own devices without clientId, empty patches, invalid values, linked or peer-forwarded callers, linked-environment threads, bot runs, unattributable callers, and removed members without changing state. A valid write merges the patch onto the caller device's effective settings, stores a pending desired settings object with a revision token of per-boot id plus monotonic counter, and publishes only a caller-attributed update; acknowledgment requires the exact pending token, so a stale token or one from an earlier server boot never clears a new pending update. subscribeNotchSettings requires the orchestration read scope and member environment rule, emits a client's pending desired settings first and then live updates, and filters updates to the subscribed session's own attribution for both owner and member sessions. NotchDecisionCoordinator subscribes for its clientId, reports this device's current settings through server.reportClientActivity, applies each new revision to this device's client settings, acknowledges the token in its next activity report so an older pending update cannot override a newer local UI choice, and keeps the Settings rows live. The server copy is ephemeral and no lock rule or answer gate reads it (r4code#117)."
+}
+
 ael.State(ref.component("web"), "notch_decisions") {
     title = "Notch decisions"
     statement = "Holds the main window's open workflow questions and waiting thread rows shown in the notch and notification surfaces."
@@ -1614,10 +1711,10 @@ ael.Operation(ref.component("desktop"), "notch_accessibility") {
 ael.Operation(ref.component("web"), "coordinate_notch_decisions") {
     title = "Coordinate notch decisions"
     statement = "Derives open decisions for the notch, answers after rechecking lock and permission, and reports panel height."
-    description = "NotchDecisionCoordinator reads Q1 workflow questions and waiting thread rows across connected environments, filters by opt-in, expiry, and answered keys, owns the panel's view over the per-run channel, refuses answers while locked, closed, expired, unpermitted, or disabled, rechecks the host lock immediately before answering, sends askedAt, forwards the host notch layout, display preference, and Accessibility state to the panel, reports the notch display preference and applied server revision, subscribes to subscribeNotchDisplay for this device and applies each new server revision to client settings, and announces decisions through the configured notification surface; NotchPanel only draws the notch-anchored surface and posts interactions (r4code#10/PR #45, r4code#81, v6, v7)."
+    description = "NotchDecisionCoordinator reads Q1 workflow questions and waiting thread rows across connected environments, filters by opt-in, expiry, and answered keys, owns the panel's view over the per-run channel, refuses answers while locked, closed, expired, unpermitted, or disabled, rechecks the host lock immediately before answering, sends askedAt, forwards the host notch layout, display preference, and Accessibility state to the panel, reports the notch decision settings and applied server revisions, subscribes to subscribeNotchDisplay and subscribeNotchSettings for this device and applies each new server revision to client settings, and announces decisions through the configured notification surface; NotchPanel only draws the notch-anchored surface and posts interactions (r4code#10/PR #45, r4code#81, v6, v7, r4code#117)."
     reads = [ref.component("web").state("notch_decisions")]
     writes = [ref.component("web").state("notch_decisions")]
-    preserves = [ref.invariant("notch_hides_locked_decisions"), ref.invariant("notch_display_is_owner_controlled")]
+    preserves = [ref.invariant("notch_hides_locked_decisions"), ref.invariant("notch_display_is_owner_controlled"), ref.invariant("notch_settings_is_owner_controlled")]
 }
 
 ael.Operation(ref.component("web"), "configure_notch_display") {
@@ -1625,6 +1722,13 @@ ael.Operation(ref.component("web"), "configure_notch_display") {
     statement = "Lets the person choose main or automatic in Notch settings and applies a server-driven display change live to this device's client settings and desktop panel."
     description = "NotchDecisionSettings renders the Notch display row under Notch settings with the same main (Main display) and automatic (Automatic) values and labels used by the MCP contract; choosing a value persists it as the per-device ClientSettings notchDisplay patch. The desktop renderer reports the preference and its last applied server revision in the existing server.reportClientActivity activity report for this device's clientId. NotchDecisionCoordinator subscribes to subscribeNotchDisplay for this clientId over the t3 protocol, applies each new update revision to ClientSettings notchDisplay, acknowledges the revision in its next report so an older pending update cannot override a newer local choice, and forwards the preference in NotchPanelState so DesktopNotch updates the selected display and panel bounds live. Errors are ignored so display state never blocks the notch or decisions, and no server-persisted setting or lock gate is added (r4code#81 v7, v8)."
     preserves = [ref.invariant("notch_display_is_owner_controlled")]
+}
+
+ael.Operation(ref.component("web"), "configure_notch_settings") {
+    title = "Configure and sync notch decision settings"
+    statement = "Lets the person change enabled, surface, silent, and expiryMinutes in Notch settings and applies a server-driven settings change live to this device's client settings."
+    description = "NotchDecisionSettings renders the existing Notch decisions switch, Where decisions appear select (notch, notifications, both), Keep decisions quiet switch, and Hide after select with the same values and labels used by the MCP contract; each choice persists as the per-device ClientSettings notchDecisionsEnabled, notchDecisionSurface, notchDecisionSilent, or notchDecisionExpiryMinutes patch. The desktop renderer reports the current enabled, surface, silent, and expiryMinutes values and its last applied server revision in the existing server.reportClientActivity activity report for this device's clientId and only to the primary environment. NotchDecisionCoordinator subscribes to subscribeNotchSettings for this clientId over the t3 protocol, applies each new update revision to ClientSettings, acknowledges the revision in its next report so an older pending update cannot override a newer local choice, and keeps the Settings rows live. Errors are ignored so settings state never blocks the notch or decisions, and no server-persisted setting or lock gate is added (r4code#117)."
+    preserves = [ref.invariant("notch_settings_is_owner_controlled")]
 }
 
 ael.Operation(ref.component("web"), "manage_bots_in_sidebar") {
@@ -1806,6 +1910,17 @@ impl.Bind(ref.component("web").operation("configure_notch_display")) {
     ]
 }
 
+impl.Bind(ref.component("web").operation("configure_notch_settings")) {
+    code = [
+        impl.file("apps/web/src/components/settings/NotchDecisionSettings.tsx", purpose = "Renders the enabled, surface, silent, and expiry settings rows with the same values as MCP.")
+        impl.file("apps/web/src/components/notch/NotchDecisionCoordinator.tsx", purpose = "Reports notch decision settings, subscribes to server notch settings updates, and applies and acknowledges each revision.")
+        impl.file("apps/web/src/lib/backgroundActivityReporter.ts", purpose = "Reports the notch decision settings and applied revision with client activity to the primary environment.")
+        impl.file("apps/web/src/state/notchSettings.ts", purpose = "Declares the per-environment subscribeNotchSettings subscription atom.")
+        impl.file("packages/contracts/src/notchSettings.ts", purpose = "Defines the notch decision settings contracts, devices, and revisioned update payloads.")
+        impl.file("packages/contracts/src/settings.ts", purpose = "Keeps the per-device notch decision client settings and patch fields on ClientSettings.")
+    ]
+}
+
 impl.Bind(ref.invariant("notch_hides_locked_decisions")) {
     verified_by = [
         impl.file("apps/desktop/src/notch/DesktopNotchLock.test.ts", purpose = "Covers lock broadcast to every window, startup locked state, unknown treated as locked, and lock tracking on platforms without a notch.")
@@ -1838,5 +1953,15 @@ impl.Bind(ref.invariant("notch_display_is_owner_controlled")) {
         impl.file("apps/server/src/notch/NotchDisplayRegistry.test.ts", purpose = "Covers in-memory display reporting and scoping, identity-scoped owner/member self-device writes with cross-user/ambiguous/unknown refusals, stale and older revision acknowledgment, the exact restart repro where a previous boot's token cannot clear a pending update, live updates, ambiguous own devices, invalid values, and owner/member/unattributable/linked/read-only refusals through the real MCP toolkit.")
         impl.file("apps/server/src/ws.test.ts", purpose = "Covers subscribeNotchDisplay delivering each owner and member session only updates attributed to its own identity so removing the stream filter fails the test.")
         impl.file("scripts/e2e/notch-mcp.spec.ts", purpose = "Covers a real MCP display change reaching the built app and desktop bridge, the Settings select change reflected back through t3_notch_display_read, a read-only MCP client being refused a display write, and the owner being refused a member's device.")
+    ]
+}
+
+impl.Bind(ref.invariant("notch_settings_is_owner_controlled")) {
+    verified_by = [
+        impl.file("apps/server/src/notch/NotchSettingsRegistry.test.ts", purpose = "Covers in-memory settings reporting and scoping, identity-scoped owner/member self-device partial-patch writes with cross-user/ambiguous/unknown/missing-own-device/empty-patch refusals, invalid values, stale and older revision acknowledgment, the restart repro where a previous boot's token cannot clear a pending update, live updates, concurrent monotonic revisions, and owner/member/unattributable/linked/peer-forwarded/read-only/removed-member refusals through the real MCP toolkit.")
+        impl.file("apps/server/src/ws.test.ts", purpose = "Covers subscribeNotchSettings delivering each owner and member session only updates attributed to its own identity so removing the stream filter fails the test.")
+        impl.file("apps/server/src/mcp/sharedProjectConfinement.test.ts", purpose = "Covers t3_notch_settings_set refusal to bot runs in the bot-refused tools matrix.")
+        impl.file("apps/web/src/lib/backgroundActivityReporter.test.ts", purpose = "Covers notch decision settings being reported only to the primary environment and not to remote environments.")
+        impl.file("scripts/e2e/notch-mcp.spec.ts", purpose = "Covers a real MCP settings change reaching the Settings rows, Settings changes returning through t3_notch_settings_read, a read-only MCP client being refused a settings write, and the owner being refused a member's device.")
     ]
 }

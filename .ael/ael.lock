@@ -47,10 +47,10 @@
           "content_hash": "82de89fbf8ecd8d783eca523ff03022a2ec4c3785a5c9869d2a401461daf313a"
         },
         "apps/server/src/ws.test.ts": {
-          "content_hash": "96b89137f043390c164981041a0c2973d231ee15e16f960d8456d270560ec00c"
+          "content_hash": "b6c719dea20e692d50db531de239a61b5d31725c2c4781995d8294f6060cc4e2"
         },
         "scripts/e2e/notch-mcp.spec.ts": {
-          "content_hash": "d5ba734c91d79c3400f5677e959b6f2682c231a4a9649d35ce4604f9c956e802"
+          "content_hash": "4ff89ac92a4923ba1569671d5cc201ec7ea3452263aa5b625899c7ec8b59643f"
         }
       }
     },
@@ -67,6 +67,25 @@
         },
         "apps/web/src/components/notch/notchLock.logic.test.ts": {
           "content_hash": "c6abe24e38d36077ebaa0b3a9ca2edfea16b680c3df91a331400fd87ef055954"
+        }
+      }
+    },
+    "invariant.notch_settings_is_owner_controlled": {
+      "verifier_files": {
+        "apps/server/src/mcp/sharedProjectConfinement.test.ts": {
+          "content_hash": "7658f45ad877992f255945bbcac9a6a40e42ea71bcc2e48a084973d4166e6ad0"
+        },
+        "apps/server/src/notch/NotchSettingsRegistry.test.ts": {
+          "content_hash": "467ca952f063b4abf56c5428668ed4559c963211d247783a135ad11136cca083"
+        },
+        "apps/server/src/ws.test.ts": {
+          "content_hash": "b6c719dea20e692d50db531de239a61b5d31725c2c4781995d8294f6060cc4e2"
+        },
+        "apps/web/src/lib/backgroundActivityReporter.test.ts": {
+          "content_hash": "bb35ed64625e8b9e18d09f4918df76ae4fa55d76734206c039540292c5e7283c"
+        },
+        "scripts/e2e/notch-mcp.spec.ts": {
+          "content_hash": "4ff89ac92a4923ba1569671d5cc201ec7ea3452263aa5b625899c7ec8b59643f"
         }
       }
     },
@@ -222,7 +241,7 @@
         },
         "packages::contracts::src::rpc::WS_METHODS": {
           "file": "packages/contracts/src/rpc.ts",
-          "signature_hash": "4129b105a64f7a5a934d9abd623def1a3b9f76f38c9b055b034d2354be122a8e"
+          "signature_hash": "8cd0a9f4888bc5d9906d0ec617aa562d95aad05ae48ebb03d0cfdc71501fce54"
         }
       }
     },
@@ -263,6 +282,14 @@
         "apps::server::src::notch::NotchDisplayRegistry::NotchDisplayRegistry": {
           "file": "apps/server/src/notch/NotchDisplayRegistry.ts",
           "signature_hash": "8477ae25cdc3a522470374bdfcc806762ef1796a0d236aa0883f1136154abcfe"
+        }
+      }
+    },
+    "state.server::notch_settings": {
+      "signatures": {
+        "apps::server::src::notch::NotchSettingsRegistry::NotchSettingsRegistry": {
+          "file": "apps/server/src/notch/NotchSettingsRegistry.ts",
+          "signature_hash": "0ae07c87a300b04d95af843715993151ee896aea1484180a5799ff50973ffc3b"
         }
       }
     },

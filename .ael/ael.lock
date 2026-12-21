@@ -73,7 +73,7 @@
     "invariant.notch_settings_is_owner_controlled": {
       "verifier_files": {
         "apps/server/src/mcp/sharedProjectConfinement.test.ts": {
-          "content_hash": "db41ba970902b0eeeb09ef659b4848ffba0f3fb044211231201f22943812d5c3"
+          "content_hash": "44a8599af25dbd36fb29c72041c177077104045d39ae34e01dccdef81236df97"
         },
         "apps/server/src/notch/NotchSettingsRegistry.test.ts": {
           "content_hash": "4ed49e52d7b4c5ec2b374d4a1a27137acca138864eb2ef646412359e5a8c43d0"
@@ -138,7 +138,7 @@
     "invariant.shared_project_agent_is_confined": {
       "verifier_files": {
         "apps/server/src/mcp/sharedProjectConfinement.test.ts": {
-          "content_hash": "e68c30ac333236535e1e05fafbfe206e463856d2868ba456df0d127c7752d39c"
+          "content_hash": "44a8599af25dbd36fb29c72041c177077104045d39ae34e01dccdef81236df97"
         }
       }
     },

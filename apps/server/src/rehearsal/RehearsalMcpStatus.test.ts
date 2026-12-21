@@ -20,7 +20,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as Settings from "../serverSettings.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
-import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import { liveThreadShell, noBotThreadsLayer } from "../mcp/McpToolAccess.testkit.ts";
 import * as EnvironmentHandlers from "../mcp/toolkits/environment/handlers.ts";
 import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
 import { makeRehearsalPolicy, RehearsalPolicy } from "./RehearsalPolicy.ts";
@@ -47,6 +47,7 @@ function environmentLayer(input: {
   return Layer.mergeAll(
     Layer.succeed(RehearsalPolicy, RehearsalPolicy.of(policy)),
     ThreadCommandExecutor.layer,
+    noBotThreadsLayer,
     Layer.mock(McpSignIn.McpSignIn)({
       saveServer: () => Effect.die("saveServer not used"),
     }),

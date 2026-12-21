@@ -103,9 +103,14 @@ const client = McpSchema.McpServerClient.of({
   },
   getClient: Effect.die("unused"),
 });
+const liveDependencies = Layer.mergeAll(
+  McpToolAccessTestkit.liveThreadsLayer,
+  McpToolAccessTestkit.noBotThreadsLayer,
+);
+
 const layerTest = McpHttpServer.layerPreviewToolkit.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-  Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
+  Layer.provideMerge(liveDependencies),
   Layer.provideMerge(PreviewAutomationBroker.layer),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-http-server-test-" })),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -218,7 +223,7 @@ const layerRecordingTools = (calls: Array<unknown>) => {
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(
       Layer.mergeAll(
-        McpToolAccessTestkit.liveThreadsLayer,
+        liveDependencies,
         Layer.mock(OrchestratorMcpService.OrchestratorMcpService)({}),
         Layer.mock(ProjectService.ProjectService)({}),
         Layer.mock(PreviewManager.PreviewManager)({}),
@@ -1228,7 +1233,7 @@ it.effect("gives outside clients an upload URL on the origin their request reach
         McpHttpServer.layerAttachmentToolkit,
       ).pipe(
         Layer.provide(ServerSettings.layerTest()),
-        Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+        Layer.provide(liveDependencies),
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
             resolve: () => Effect.undefined,
@@ -1356,7 +1361,7 @@ it.effect("hides tools for links and refuses another environment while the beta 
         ),
       ).pipe(
         Layer.provide(Layer.succeedContext(settingsContext)),
-        Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+        Layer.provide(liveDependencies),
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
             resolve: (presented) => Effect.succeed(presented === token ? scope : undefined),
@@ -1468,7 +1473,7 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
         ),
       ).pipe(
         Layer.provide(Layer.succeedContext(settingsContext)),
-        Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+        Layer.provide(liveDependencies),
         Layer.provide(Layer.mock(Feedback.FeedbackService)({})),
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
@@ -1601,7 +1606,7 @@ it.effect(
           ),
           Layer.provide(
             Layer.mergeAll(
-              McpToolAccessTestkit.liveThreadsLayer,
+              liveDependencies,
               Layer.mock(ProjectService.ProjectService)({}),
               Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
               Layer.mock(PullRequestService.PullRequestService)({
@@ -1716,7 +1721,7 @@ it.effect("admits an MCP request while the thread's forge lookup has not answere
         ),
         Layer.provide(
           Layer.mergeAll(
-            McpToolAccessTestkit.liveThreadsLayer,
+            liveDependencies,
             Layer.mock(ProjectService.ProjectService)({}),
             Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
             // A `gh auth token` stuck on the secret service never hands back an answer in time.
@@ -1805,7 +1810,7 @@ it.effect(
           ),
         ).pipe(
           Layer.provide(ServerSettings.layerTest()),
-          Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+          Layer.provide(liveDependencies),
           Layer.provide(
             Layer.mock(McpSessionRegistry.McpSessionRegistry)({
               resolve: () => Effect.undefined,
@@ -1985,7 +1990,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         ),
       ).pipe(
         Layer.provide(ServerSettings.layerTest()),
-        Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+        Layer.provide(liveDependencies),
         Layer.provide(
           Layer.mock(DeviceService.DeviceService)({
             locateSession: () => Effect.succeedNone,

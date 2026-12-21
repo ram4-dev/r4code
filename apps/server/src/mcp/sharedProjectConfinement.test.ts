@@ -49,40 +49,49 @@ const members = new Map([
   ],
 ]);
 
-const call = (caller: ThreadId, toolName: string, params: unknown, remote = false) =>
+const baseLayers = Layer.mergeAll(
+  Layer.mock(ProjectMemberGrants.ProjectMemberGrants)({
+    members: () => Effect.succeed(members),
+    member: (memberId) => Effect.succeed(Option.fromNullishOr(members.get(memberId))),
+    isSharedProject: (projectId) => Effect.succeed(projectId === shared),
+  }),
+  Layer.mock(ScheduledTasks.ScheduledTaskService)({
+    list: () =>
+      Effect.succeed({
+        tasks: [
+          { id: "task:shared", projectId: shared },
+          { id: "task:owner-only", projectId: ownerOnly },
+        ] as never,
+      }),
+  }),
+  Layer.mock(ThreadManagement.ThreadManagementService)({
+    getThreadLinkMetadata: (threadIds) =>
+      Effect.succeed(
+        Object.fromEntries(
+          threadIds.map((threadId) => [threadId, { projectId: projects.get(threadId) ?? null }]),
+        ) as never,
+      ),
+  }),
+);
+
+const call = (
+  caller: ThreadId,
+  toolName: string,
+  params: unknown,
+  remote = false,
+  withBotRegistry = true,
+) =>
   confineSharedProjectAgent(toolName, params, remote).pipe(
     Effect.provideService(McpInvocationContext.McpInvocationContext, agentIn(caller)),
     Effect.provide(
-      Layer.mergeAll(
-        Layer.mock(ProjectMemberGrants.ProjectMemberGrants)({
-          members: () => Effect.succeed(members),
-          member: (memberId) => Effect.succeed(Option.fromNullishOr(members.get(memberId))),
-          isSharedProject: (projectId) => Effect.succeed(projectId === shared),
-        }),
-        Layer.mock(ProjectBotRegistry)({
-          isBotThread: (threadId) => Effect.succeed(threadId === botThread),
-        }),
-        Layer.mock(ScheduledTasks.ScheduledTaskService)({
-          list: () =>
-            Effect.succeed({
-              tasks: [
-                { id: "task:shared", projectId: shared },
-                { id: "task:owner-only", projectId: ownerOnly },
-              ] as never,
+      withBotRegistry
+        ? Layer.mergeAll(
+            baseLayers,
+            Layer.mock(ProjectBotRegistry)({
+              isBotThread: (threadId) => Effect.succeed(threadId === botThread),
             }),
-        }),
-        Layer.mock(ThreadManagement.ThreadManagementService)({
-          getThreadLinkMetadata: (threadIds) =>
-            Effect.succeed(
-              Object.fromEntries(
-                threadIds.map((threadId) => [
-                  threadId,
-                  { projectId: projects.get(threadId) ?? null },
-                ]),
-              ) as never,
-            ),
-        }),
-      ),
+          )
+        : baseLayers,
     ),
   );
 
@@ -121,6 +130,20 @@ it.effect("lets the agent work in its own project and lists only that project", 
 it.effect("leaves an agent in the owner's own project unconfined", () =>
   Effect.gen(function* () {
     expect(yield* call(ownerThread, "t3_thread_read", { threadId: sharedThread })).toBeUndefined();
+  }),
+);
+
+it.effect("refuses agent threads when the project bot registry is unavailable", () =>
+  Effect.gen(function* () {
+    const failure = yield* call(
+      ownerThread,
+      "t3_thread_read",
+      { threadId: sharedThread },
+      false,
+      false,
+    ).pipe(Effect.flip);
+    expect(failure.code).toBe("capability_denied");
+    expect(failure.message).toContain("project bot");
   }),
 );
 

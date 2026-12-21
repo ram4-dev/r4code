@@ -17,6 +17,7 @@ import {
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -26,6 +27,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { McpSchema, McpServer } from "effect/ai";
 
+import { ProjectBotRegistry } from "../bots/ProjectBotRegistry.ts";
 import * as Environment from "../environment/ServerEnvironment.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
@@ -386,6 +388,63 @@ it.effect("serializes concurrent display writes into monotonic published revisio
   }).pipe(Effect.provide(registryLayer())),
 );
 
+it.effect("holds the write lock while a display write awaits member validation", () =>
+  Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    const gate = yield* Deferred.make<void>();
+    const layer = Layer.mergeAll(NotchDisplayRegistry.layer, NotchAccessibilityRegistry.layer).pipe(
+      Layer.provide(
+        Layer.mock(ProjectMemberGrants.ProjectMemberGrants)({
+          member: (memberId) =>
+            Effect.gen(function* () {
+              if (memberId === "ana") {
+                yield* Deferred.succeed(started, undefined);
+                yield* Deferred.await(gate);
+              }
+              return memberId === "ana"
+                ? Option.some({
+                    name: memberId,
+                    createdAt: at.epochMilliseconds.toString(),
+                    roles: new Map(),
+                  })
+                : Option.none();
+            }),
+        }),
+      ),
+      Layer.provide(NodeCrypto.layer),
+    );
+    return yield* Effect.gen(function* () {
+      const registry = yield* NotchDisplayRegistry.NotchDisplayRegistry;
+      yield* report(registry, "member:ana", "ana-mac", "main", 1);
+      const write = yield* registry
+        .set({ kind: "member", memberId: "ana" }, { clientId: "ana-mac", display: "automatic" })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(started);
+      const reported = yield* Deferred.make<void>();
+      const removed = yield* Deferred.make<void>();
+      const reportFiber = yield* report(registry, "member:ana", "ana-mac", "automatic", 1).pipe(
+        Effect.tap(() => Deferred.succeed(reported, undefined)),
+        Effect.forkChild({ startImmediately: true }),
+      );
+      const removeFiber = yield* registry
+        .removeRpcClient(AuthSessionId.make("session:member:ana"), RpcClientId.make(1))
+        .pipe(
+          Effect.tap(() => Deferred.succeed(removed, undefined)),
+          Effect.forkChild({ startImmediately: true }),
+        );
+      yield* Effect.yieldNow;
+      expect(yield* Deferred.isDone(reported)).toBe(false);
+      expect(yield* Deferred.isDone(removed)).toBe(false);
+      yield* Deferred.succeed(gate, undefined);
+      yield* Fiber.join(write);
+      yield* Fiber.join(reportFiber);
+      yield* Fiber.join(removeFiber);
+      expect(yield* Deferred.isDone(reported)).toBe(true);
+      expect(yield* Deferred.isDone(removed)).toBe(true);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
 const ownerThread = ThreadId.make("thread:notch-display-owner");
 const memberThread = ThreadId.make("thread:notch-display-member");
 const unattributableThread = ThreadId.make("thread:notch-display-unattributable");
@@ -481,6 +540,7 @@ const serverLayer = (members: ReadonlyArray<string> = ["ana", "beto"]) =>
       Layer.mergeAll(
         ThreadCommandExecutor.layer,
         Layer.mock(McpSignIn.McpSignIn)({}),
+        Layer.mock(ProjectBotRegistry)({ isBotThread: () => Effect.succeed(false) }),
         Layer.mock(ThreadManagement.ThreadManagementService)({
           getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
           getProjectThreadRecords: ({ threadId }) =>

@@ -117,8 +117,14 @@ const confine = Effect.fn("mcp.confineSharedProjectAgent")(function* (
   const threads = yield* Effect.serviceOption(ThreadManagement.ThreadManagementService);
   const bots = yield* Effect.serviceOption(ProjectBotRegistry);
   if (Option.isNone(threads)) return undefined;
+  if (Option.isNone(bots)) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "Cannot tell whether this thread is a project bot's run, so its tools are refused.",
+    });
+  }
   // A bot is a project principal: its runs stay in its project whether or not anyone shares it.
-  const botThread = Option.isSome(bots) && (yield* bots.value.isBotThread(scope.thread.threadId));
+  const botThread = yield* bots.value.isBotThread(scope.thread.threadId);
   if (botThread && BOT_REFUSED_TOOLS.has(toolName)) {
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",

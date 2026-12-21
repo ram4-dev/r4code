@@ -308,6 +308,16 @@ describe("orchestrator MCP toolkit", () => {
           ),
         ),
         Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        Layer.provide(
+          Layer.mock(ProjectBotRegistry.ProjectBotRegistry)({
+            botForThread: () => Effect.succeedNone,
+            isBotThread: () => Effect.succeed(false),
+            openRunTurn: () => Effect.succeedNone,
+            openRunAnswerer: () => Effect.succeedNone,
+            admitsRunTurn: () => Effect.succeed(false),
+            admitServerTurn: () => Effect.void,
+          }),
+        ),
       );
 
       yield* Effect.gen(function* () {

@@ -184,6 +184,7 @@ const makeHarness = Effect.fn("makeIssuesToolkitHarness")(function* (
       unlink: () => Effect.succeed({ wasLinked: true }),
     }),
     McpToolAccessTestkit.liveThreadsLayer,
+    McpToolAccessTestkit.noBotThreadsLayer,
   );
   const toolkit = yield* IssuesToolkit.pipe(
     Effect.provide(

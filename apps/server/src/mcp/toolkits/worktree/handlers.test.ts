@@ -165,6 +165,7 @@ const handoffFrom = <A, E>(
   );
   const dependencies = Layer.mergeAll(
     service,
+    McpToolAccessTestkit.noBotThreadsLayer,
     Layer.succeed(McpInvocationContext.McpInvocationContext, scope),
     Layer.mock(ThreadManagementService.ThreadManagementService)({
       getThreadShell: () => Effect.succeed(shell()),

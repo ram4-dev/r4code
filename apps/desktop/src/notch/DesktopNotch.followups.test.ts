@@ -198,6 +198,43 @@ it.effect("keeps one surface resolution in flight while a pointer burst waits", 
   );
 });
 
+it.effect("keeps the measured height when showing a panel that is already open", () => {
+  const panel = makePanel();
+  const main = {
+    isDestroyed: vi.fn(() => false),
+    once: vi.fn(),
+  };
+  return Effect.gen(function* () {
+    const notch = yield* DesktopNotch.DesktopNotch;
+    yield* notch.setPanel({
+      visible: true,
+      count: 1,
+      height: 400,
+      pointer: { x: 230, y: 300 },
+    });
+    yield* notch.setPanel({
+      visible: true,
+      count: 1,
+      height: 400,
+      pointer: { x: 230, y: 300 },
+    });
+    expect(panel.setIgnoreMouseEvents).toHaveBeenLastCalledWith(false, { forward: true });
+    panel.setBounds.mockClear();
+    panel.setIgnoreMouseEvents.mockClear();
+    yield* notch.showPanel(true);
+    expect(panel.showInactive).toHaveBeenCalled();
+    expect(panel.setBounds).not.toHaveBeenCalled();
+    expect(panel.setIgnoreMouseEvents).not.toHaveBeenCalledWith(true, { forward: true });
+  }).pipe(
+    Effect.provide(
+      layerTest({
+        create: vi.fn(() => Effect.succeed(panel as unknown as Electron.BrowserWindow)),
+        main: Effect.succeedSome(main as unknown as Electron.BrowserWindow),
+      }),
+    ),
+  );
+});
+
 it.effect("keeps the open panel height when the main window focuses", () => {
   const panel = makePanel();
   let signalLayout: (() => void) | null = null;

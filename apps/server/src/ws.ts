@@ -270,6 +270,7 @@ import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as NotchAccessibilityRegistry from "./notch/NotchAccessibilityRegistry.ts";
 import * as NotchDisplayRegistry from "./notch/NotchDisplayRegistry.ts";
+import * as NotchSettingsRegistry from "./notch/NotchSettingsRegistry.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { requiredScopeForDeviceList, rpcAuthorizationError } from "./auth/RpcAuthorization.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
@@ -1826,6 +1827,9 @@ export const layerWsRpc = (
       const notchDisplayRegistry = yield* Effect.serviceOption(
         NotchDisplayRegistry.NotchDisplayRegistry,
       );
+      const notchSettingsRegistry = yield* Effect.serviceOption(
+        NotchSettingsRegistry.NotchSettingsRegistry,
+      );
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
       yield* Effect.addFinalizer(() =>
         Ref.get(rpcClientIds).pipe(
@@ -1841,6 +1845,9 @@ export const layerWsRpc = (
                       : []),
                     ...(Option.isSome(notchDisplayRegistry)
                       ? [notchDisplayRegistry.value.removeRpcClient(currentSessionId, clientId)]
+                      : []),
+                    ...(Option.isSome(notchSettingsRegistry)
+                      ? [notchSettingsRegistry.value.removeRpcClient(currentSessionId, clientId)]
                       : []),
                   ],
                   { discard: true },
@@ -3319,6 +3326,17 @@ export const layerWsRpc = (
                 observedAt: input.observedAt,
               });
             }
+            if (input.notchSettings !== undefined && Option.isSome(notchSettingsRegistry)) {
+              yield* notchSettingsRegistry.value.report({
+                sessionId: currentSessionId,
+                rpcClientId: clientId,
+                subject: currentSession.subject,
+                clientId: input.clientId,
+                settings: input.notchSettings,
+                revision: input.notchSettingsRevision,
+                observedAt: input.observedAt,
+              });
+            }
           },
         ),
         [WS_METHODS.cloudGetRelayClientStatus]: (_input) => relayClient.resolve,
@@ -3970,6 +3988,27 @@ export const layerWsRpc = (
                   clientId: update.clientId,
                   display: update.display,
                   revision: update.revision,
+                })),
+              );
+            },
+          }),
+        [WS_METHODS.subscribeNotchSettings]: ({ clientId }) =>
+          Option.match(notchSettingsRegistry, {
+            onNone: () => Stream.empty,
+            onSome: (registry) => {
+              const memberId = projectMemberIdFromSubject(currentSession.subject);
+              return registry.subscribe(clientId).pipe(
+                Stream.filter((update) =>
+                  memberId === undefined
+                    ? update.attribution.kind === "owner"
+                    : update.attribution.kind === "member" &&
+                      update.attribution.memberId === memberId,
+                ),
+                Stream.map((update) => ({
+                  clientId: update.clientId,
+                  settings: update.settings,
+                  revision: update.revision,
+                  changed: update.changed,
                 })),
               );
             },

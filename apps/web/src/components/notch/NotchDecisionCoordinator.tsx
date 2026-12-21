@@ -1,5 +1,12 @@
 import { useRouter } from "@tanstack/react-router";
-import type { NotchDisplayPreference, NotchDisplayRevision, NotchLayout } from "@t3tools/contracts";
+import type {
+  NotchDecisionSettings,
+  NotchDisplayPreference,
+  NotchDisplayRevision,
+  NotchLayout,
+  NotchSettingsField,
+  NotchSettingsRevision,
+} from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
@@ -7,12 +14,15 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import {
   acknowledgeNotchDisplayRevision,
+  acknowledgeNotchSettingsRevision,
   getClientId,
+  setNotchDecisionSettings,
   setNotchDisplayPreference,
 } from "../../lib/backgroundActivityReporter";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { notchDisplayEnvironment } from "../../state/notchDisplay";
+import { notchSettingsEnvironment } from "../../state/notchSettings";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useEnvironmentQuery } from "../../state/query";
@@ -29,6 +39,7 @@ import {
   type NotchDecision,
   type NotchDecisionChoice,
 } from "./notchDecisions.logic";
+import { applyNotchSettingsUpdate } from "./notchSettingsUpdate.logic";
 import { notchExpansionAfterDecisions, notchExpansionAfterSettings } from "./notchExpansion.logic";
 import { nextNotchKey, notchInteractionTarget, notchView } from "./notchView.logic";
 import { useNotchDecisions } from "./useNotchDecisions";
@@ -81,6 +92,17 @@ export function NotchDecisionCoordinator() {
   );
   const serverNotchDisplay = notchDisplayQuery.data?.display;
   const serverNotchRevision = notchDisplayQuery.data?.revision;
+  const notchSettingsQuery = useEnvironmentQuery(
+    notchSupported && primaryEnvironmentId !== null
+      ? notchSettingsEnvironment.state({
+          environmentId: primaryEnvironmentId,
+          input: { clientId },
+        })
+      : null,
+  );
+  const serverNotchSettings = notchSettingsQuery.data?.settings;
+  const serverNotchSettingsRevision = notchSettingsQuery.data?.revision;
+  const serverNotchSettingsChanged = notchSettingsQuery.data?.changed;
 
   const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
   const [picked, setPicked] = useState<string | null>(null);
@@ -326,6 +348,62 @@ export function NotchDecisionCoordinator() {
     }
     applyServerNotchDisplay(serverNotchDisplay, serverNotchRevision);
   }, [notchSupported, serverNotchDisplay, serverNotchRevision]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports the notch decision settings so the server can answer MCP reads
+  useEffect(() => {
+    if (!notchSupported) return;
+    setNotchDecisionSettings({
+      enabled: settings.enabled,
+      surface: settings.surface,
+      silent: settings.silent,
+      expiryMinutes: settings.expiryMinutes,
+    });
+  }, [notchSupported, settings.enabled, settings.surface, settings.silent, settings.expiryMinutes]);
+
+  const applyServerNotchSettings = useEffectEvent(
+    (
+      next: NotchDecisionSettings,
+      revision: NotchSettingsRevision,
+      changed: ReadonlyArray<NotchSettingsField> | undefined,
+    ) => {
+      const { settings: merged, patch } = applyNotchSettingsUpdate(
+        {
+          enabled: settings.enabled,
+          surface: settings.surface,
+          silent: settings.silent,
+          expiryMinutes: settings.expiryMinutes,
+        },
+        next,
+        changed,
+      );
+      setNotchDecisionSettings(merged);
+      if (Object.keys(patch).length > 0) {
+        void updateClientSettings(patch);
+      }
+      acknowledgeNotchSettingsRevision(revision);
+    },
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the server pushes notch decision settings made through MCP into this device's client settings
+  useEffect(() => {
+    if (
+      !notchSupported ||
+      serverNotchSettings === undefined ||
+      serverNotchSettingsRevision === undefined
+    ) {
+      return;
+    }
+    applyServerNotchSettings(
+      serverNotchSettings,
+      serverNotchSettingsRevision,
+      serverNotchSettingsChanged,
+    );
+  }, [
+    notchSupported,
+    serverNotchSettings,
+    serverNotchSettingsRevision,
+    serverNotchSettingsChanged,
+  ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the notch window is another renderer of this app, reachable only through the channel the host names
   useEffect(() => {

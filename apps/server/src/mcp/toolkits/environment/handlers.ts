@@ -17,6 +17,7 @@ import * as ThreadManagementService from "../../../orchestration-v2/ThreadManage
 import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as NotchAccessibilityRegistry from "../../../notch/NotchAccessibilityRegistry.ts";
 import * as NotchDisplayRegistry from "../../../notch/NotchDisplayRegistry.ts";
+import * as NotchSettingsRegistry from "../../../notch/NotchSettingsRegistry.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
@@ -368,6 +369,7 @@ export const layer = McpToolAccess.toLayer(
       NotchAccessibilityRegistry.NotchAccessibilityRegistry,
     );
     const notchDisplay = yield* Effect.serviceOption(NotchDisplayRegistry.NotchDisplayRegistry);
+    const notchSettings = yield* Effect.serviceOption(NotchSettingsRegistry.NotchSettingsRegistry);
     return {
       t3_notch_accessibility_read: McpToolAccess.reads(({ clientId }) =>
         Effect.gen(function* () {
@@ -430,6 +432,49 @@ export const layer = McpToolAccess.toLayer(
             return { device };
           }),
         { what: "change the macOS notch display" },
+      ),
+      t3_notch_settings_read: McpToolAccess.reads(({ clientId }) =>
+        Effect.gen(function* () {
+          const view = yield* resolveNotchDeviceView("decision settings");
+          if (Option.isNone(notchSettings)) {
+            return yield* notchAccessibilityDenied("Notch decision settings are unavailable.");
+          }
+          const devices = yield* notchSettings.value
+            .read(view)
+            .pipe(
+              Effect.catchCause(() =>
+                Effect.fail(
+                  notchAccessibilityDenied(
+                    "Notch decision settings are unavailable to this caller.",
+                  ),
+                ),
+              ),
+            );
+          return {
+            devices:
+              clientId === undefined
+                ? devices
+                : devices.filter((device) => device.clientId === clientId),
+          };
+        }),
+      ),
+      t3_notch_settings_set: McpToolAccess.writes(
+        ({ clientId, enabled, surface, silent, expiryMinutes }) =>
+          Effect.gen(function* () {
+            const view = yield* resolveNotchDeviceView("decision settings");
+            if (Option.isNone(notchSettings)) {
+              return yield* notchAccessibilityDenied("Notch decision settings are unavailable.");
+            }
+            const patch: NotchSettingsRegistry.NotchSettingsPatch = {
+              ...(enabled === undefined ? {} : { enabled }),
+              ...(surface === undefined ? {} : { surface }),
+              ...(silent === undefined ? {} : { silent }),
+              ...(expiryMinutes === undefined ? {} : { expiryMinutes }),
+            };
+            const device = yield* notchSettings.value.set(view, { clientId, patch });
+            return { device };
+          }),
+        { what: "change the macOS notch decision settings" },
       ),
       t3_environment_read: McpToolAccess.reads(() =>
         Effect.gen(function* () {

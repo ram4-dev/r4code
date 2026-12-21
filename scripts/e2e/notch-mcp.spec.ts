@@ -83,6 +83,27 @@ const readNotchDisplay = async (mcp: E2eMcpClient, clientId: string): Promise<st
   return device === undefined ? "missing" : `${device.display}:${device.attribution.kind}`;
 };
 
+const readNotchSettings = async (mcp: E2eMcpClient, clientId: string): Promise<string> => {
+  const result = await mcp.callTool("t3_notch_settings_read", { clientId });
+  if (result.isError) return `error:${result.text}`;
+  const structured = result.structuredContent as {
+    readonly devices: ReadonlyArray<{
+      readonly clientId: string;
+      readonly settings: {
+        readonly enabled: boolean;
+        readonly surface: string;
+        readonly silent: boolean;
+        readonly expiryMinutes: number;
+      };
+      readonly attribution: { readonly kind: string };
+    }>;
+  };
+  const device = structured.devices.find((entry) => entry.clientId === clientId);
+  return device === undefined
+    ? "missing"
+    : `${device.settings.enabled}:${device.settings.surface}:${device.settings.silent}:${device.settings.expiryMinutes}:${device.attribution.kind}`;
+};
+
 const lastPanelNotchDisplay = (page: Page) =>
   page.evaluate(
     () =>
@@ -130,6 +151,61 @@ test("notch display changes through MCP reach the desktop app and UI changes ret
     .toBe("main:owner");
 });
 
+test("notch settings changes through MCP reach Settings and UI changes return through MCP", async ({
+  page,
+  e2e,
+}) => {
+  const clientId = uniqueId("e2e-notch-settings");
+  await page.addInitScript(installFakeDesktopBridge, { clientId, layout });
+  await page.goto(`${e2e.origin}/#/settings/general`);
+
+  const enabledRow = page.locator("#notch-decisions");
+  const surfaceRow = page.locator("#notch-decision-surface");
+  const silentRow = page.locator("#notch-decision-silence");
+  const expiryRow = page.locator("#notch-decision-expiry");
+  await expect(surfaceRow).toBeVisible({ timeout: 30_000 });
+  await expect(surfaceRow).toContainText("Notch panel");
+  await expect(enabledRow.getByRole("switch", { name: "Notch decisions" })).toBeChecked();
+  await expect(silentRow.getByRole("switch", { name: "Keep decisions quiet" })).not.toBeChecked();
+  await expect(expiryRow).toContainText("1 hour");
+
+  const mcp = await connectE2eMcpClient(e2e.home, e2e.origin);
+  await expect
+    .poll(async () => readNotchSettings(mcp, clientId), { timeout: 20_000 })
+    .toBe("true:notch:false:60:owner");
+
+  const set = await mcp.callTool("t3_notch_settings_set", {
+    clientId,
+    surface: "both",
+    silent: true,
+    expiryMinutes: 15,
+  });
+  expect(set.isError).toBe(false);
+  expect(set.structuredContent).toMatchObject({
+    device: {
+      clientId,
+      settings: { enabled: true, surface: "both", silent: true, expiryMinutes: 15 },
+    },
+  });
+
+  await expect(surfaceRow).toContainText("Both");
+  await expect(silentRow.getByRole("switch", { name: "Keep decisions quiet" })).toBeChecked();
+  await expect(expiryRow).toContainText("15 minutes");
+
+  await surfaceRow.getByRole("combobox", { name: "Where decisions appear" }).click();
+  await page.getByRole("option", { name: "System notifications" }).click();
+  await expect(surfaceRow).toContainText("System notifications");
+  await expect
+    .poll(async () => readNotchSettings(mcp, clientId), { timeout: 20_000 })
+    .toBe("true:notifications:true:15:owner");
+
+  await enabledRow.getByRole("switch", { name: "Notch decisions" }).click();
+  await expect(enabledRow.getByRole("switch", { name: "Notch decisions" })).not.toBeChecked();
+  await expect
+    .poll(async () => readNotchSettings(mcp, clientId), { timeout: 20_000 })
+    .toBe("false:notifications:true:15:owner");
+});
+
 test("a read-only MCP client can read the notch display but cannot change it", async ({
   page,
   e2e,
@@ -165,6 +241,22 @@ test("a read-only MCP client can read the notch display but cannot change it", a
   await expect
     .poll(async () => readNotchDisplay(owner, clientId), { timeout: 20_000 })
     .toBe("main:owner");
+
+  await expect
+    .poll(async () => readNotchSettings(reader, clientId), { timeout: 20_000 })
+    .toBe("true:notch:false:60:owner");
+  const deniedSettings = await reader.callTool("t3_notch_settings_set", {
+    clientId,
+    silent: true,
+  });
+  expect(deniedSettings.isError).toBe(true);
+  expect(deniedSettings.text).toContain("read-only");
+  await expect(
+    page.locator("#notch-decision-silence").getByRole("switch", { name: "Keep decisions quiet" }),
+  ).not.toBeChecked();
+  await expect
+    .poll(async () => readNotchSettings(owner, clientId), { timeout: 20_000 })
+    .toBe("true:notch:false:60:owner");
 });
 
 test("the owner MCP client cannot change a member's notch display", async ({
@@ -200,4 +292,20 @@ test("the owner MCP client cannot change a member's notch display", async ({
   await expect
     .poll(async () => readNotchDisplay(owner, memberClientId), { timeout: 20_000 })
     .toBe("main:member");
+
+  await expect
+    .poll(async () => readNotchSettings(owner, memberClientId), { timeout: 20_000 })
+    .toBe("true:notch:false:60:member");
+  const deniedSettings = await owner.callTool("t3_notch_settings_set", {
+    clientId: memberClientId,
+    silent: true,
+  });
+  expect(deniedSettings.isError).toBe(true);
+  expect(deniedSettings.text).toContain("another user");
+  await expect(
+    member.locator("#notch-decision-silence").getByRole("switch", { name: "Keep decisions quiet" }),
+  ).not.toBeChecked();
+  await expect
+    .poll(async () => readNotchSettings(owner, memberClientId), { timeout: 20_000 })
+    .toBe("true:notch:false:60:member");
 });

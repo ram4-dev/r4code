@@ -78,6 +78,7 @@ const BOT_REFUSED_TOOLS = new Set([
   "t3_mcp_server_update",
   "t3_theme_set",
   "t3_notch_display_set",
+  "t3_notch_settings_set",
   "t3_bot_create",
   "t3_bot_update",
   "t3_bot_set_status",

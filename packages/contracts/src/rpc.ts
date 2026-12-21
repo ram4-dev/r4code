@@ -109,6 +109,7 @@ import {
 } from "./auth.ts";
 import { ClientActivityReportInput } from "./background.ts";
 import { NotchDisplayClientId, NotchDisplayUpdate } from "./notchDisplay.ts";
+import { NotchSettingsClientId, NotchSettingsUpdate } from "./notchSettings.ts";
 import {
   FilesystemGetMetadataInput,
   FilesystemGetMetadataResult,
@@ -836,6 +837,7 @@ export const WS_METHODS = {
   subscribeDiscoveredLocalServers: "subscribeDiscoveredLocalServers",
   subscribeDeviceState: "subscribeDeviceState",
   subscribeNotchDisplay: "subscribeNotchDisplay",
+  subscribeNotchSettings: "subscribeNotchSettings",
   subscribeServerConfig: "subscribeServerConfig",
   subscribeServerLifecycle: "subscribeServerLifecycle",
   subscribeAuthAccess: "subscribeAuthAccess",
@@ -2537,6 +2539,13 @@ const WsSubscribeNotchDisplayRpc = Rpc.make(WS_METHODS.subscribeNotchDisplay, {
   stream: true,
 });
 
+const WsSubscribeNotchSettingsRpc = Rpc.make(WS_METHODS.subscribeNotchSettings, {
+  payload: Schema.Struct({ clientId: NotchSettingsClientId }),
+  success: NotchSettingsUpdate,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
 export const WsSubscribeServerConfigRpc = Rpc.make(WS_METHODS.subscribeServerConfig, {
   payload: Schema.Struct({
     /** Skip keybinding rules and updates for clients without a keybinding UI. */
@@ -3099,6 +3108,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsDeviceActionRpc,
   WsSubscribeDeviceStateRpc,
   WsSubscribeNotchDisplayRpc,
+  WsSubscribeNotchSettingsRpc,
   WsSubscribeServerConfigRpc,
   WsSubscribeServerLifecycleRpc,
   WsSubscribeAuthAccessRpc,

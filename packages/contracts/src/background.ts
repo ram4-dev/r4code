@@ -10,6 +10,7 @@ import {
 import { ProviderInstanceId } from "./providerInstance.ts";
 import { NotchAccessibilityReport } from "./notchAccessibility.ts";
 import { NotchDisplayPreference, NotchDisplayRevision } from "./notchDisplay.ts";
+import { NotchDecisionSettings, NotchSettingsRevision } from "./notchSettings.ts";
 
 export const BackgroundBooleanState = Schema.Literals(["true", "false", "unknown"]);
 export type BackgroundBooleanState = typeof BackgroundBooleanState.Type;
@@ -82,6 +83,9 @@ export const ClientActivityReportInput = Schema.Struct({
   notchDisplay: Schema.optionalKey(NotchDisplayPreference),
   /** The last server display update revision this client applied, so an older pending update does not override a newer local choice. */
   notchDisplayRevision: Schema.optionalKey(NotchDisplayRevision),
+  notchSettings: Schema.optionalKey(NotchDecisionSettings),
+  /** The last server settings update revision this client applied, so an older pending update does not override a newer local choice. */
+  notchSettingsRevision: Schema.optionalKey(NotchSettingsRevision),
 });
 export type ClientActivityReportInput = typeof ClientActivityReportInput.Type;
 

@@ -55,6 +55,12 @@ import {
   ProviderDriverKind,
 } from "./providerInstance.ts";
 import { DEFAULT_NOTCH_DISPLAY_PREFERENCE, NotchDisplayPreference } from "./notchDisplay.ts";
+import {
+  DEFAULT_NOTCH_DECISION_EXPIRY_MINUTES,
+  DEFAULT_NOTCH_DECISION_SURFACE,
+  NotchDecisionExpiryMinutes,
+  NotchDecisionSurface,
+} from "./notchSettings.ts";
 import { PullRequestMergeMethod } from "./pullRequest.ts";
 import {
   CloudSpeechModelId,
@@ -286,20 +292,6 @@ export const NotificationMode = Schema.Literals([
   "notifications-and-sound",
 ]);
 export type NotificationMode = typeof NotificationMode.Type;
-
-export const NotchDecisionSurface = Schema.Literals(["notch", "notifications", "both"]);
-export type NotchDecisionSurface = typeof NotchDecisionSurface.Type;
-const DEFAULT_NOTCH_DECISION_SURFACE: NotchDecisionSurface = "notch";
-const MIN_NOTCH_DECISION_EXPIRY_MINUTES = 1;
-const MAX_NOTCH_DECISION_EXPIRY_MINUTES = 24 * 60;
-export const NotchDecisionExpiryMinutes = Schema.Int.check(
-  Schema.isBetween({
-    minimum: MIN_NOTCH_DECISION_EXPIRY_MINUTES,
-    maximum: MAX_NOTCH_DECISION_EXPIRY_MINUTES,
-  }),
-);
-export type NotchDecisionExpiryMinutes = typeof NotchDecisionExpiryMinutes.Type;
-const DEFAULT_NOTCH_DECISION_EXPIRY_MINUTES: NotchDecisionExpiryMinutes = 30;
 
 export const QuitConfirmationMode = Schema.Literals(["direct", "hold", "double-click"]);
 export type QuitConfirmationMode = typeof QuitConfirmationMode.Type;

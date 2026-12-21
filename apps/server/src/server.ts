@@ -39,6 +39,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as NotchAccessibilityRegistry from "./notch/NotchAccessibilityRegistry.ts";
 import * as NotchDisplayRegistry from "./notch/NotchDisplayRegistry.ts";
+import * as NotchSettingsRegistry from "./notch/NotchSettingsRegistry.ts";
 import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
 import * as KeepAwake from "./background/KeepAwake.ts";
 import * as ServerConfig from "./config.ts";
@@ -1009,6 +1010,9 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   ),
   Layer.provideMerge(
     NotchDisplayRegistry.layer.pipe(Layer.provide(ProjectMemberGrants.layerGrants)),
+  ),
+  Layer.provideMerge(
+    NotchSettingsRegistry.layer.pipe(Layer.provide(ProjectMemberGrants.layerGrants)),
   ),
   Layer.provideMerge(layerUsage),
   Layer.provideMerge(layerBackground),

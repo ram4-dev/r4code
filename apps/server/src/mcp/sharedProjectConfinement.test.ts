@@ -243,6 +243,7 @@ it.effect.each([
   { tool: "t3_queue", params: { threadId: ownerThread } },
   { tool: "t3_board_read", params: { projectId: shared } },
   { tool: "t3_notch_display_set", params: { clientId: "shared-mac", display: "automatic" } },
+  { tool: "t3_notch_settings_set", params: { clientId: "shared-mac", enabled: true } },
 ])("keeps a bot's run from $tool even in an unshared project", ({ tool, params }) =>
   Effect.gen(function* () {
     const failure = yield* call(botThread, tool, params).pipe(Effect.flip);

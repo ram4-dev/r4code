@@ -55,6 +55,8 @@ export class StepFailed extends Schema.TaggedError<StepFailed>()("StepFailed", {
   }
 }
 
+const isStepFailed = Schema.is(StepFailed);
+
 /** The workflow's own decision to end without a result. */
 export class WorkflowStop extends Schema.TaggedError<WorkflowStop>()("WorkflowStop", {
   reason: Schema.String,
@@ -196,12 +198,12 @@ const untypedResult = (value: unknown): Effect.Effect<Schema.Json> => {
  * One journaled action of the step `name`: it happens once, and a replay returns what it stored.
  * A failure marks the step failed and pauses the run here; resuming the run executes it again.
  */
-export const journaled = <A, I, E>(
+export const journaled = <A, I, E, R>(
   run: RunContext["Service"],
   name: string,
   action: string,
   returns: Schema.Codec<A, I>,
-  execute: Effect.Effect<A, E>,
+  execute: Effect.Effect<A, E, R>,
   // The run waits for a person after this fails, not for `resumeAfter`.
   held = false,
 ) => {
@@ -234,7 +236,7 @@ export const journaled = <A, I, E>(
         return Effect.fail(
           new StepFailed({
             step: name,
-            reason: text(failure),
+            reason: isStepFailed(failure) ? failure.reason : text(failure),
             ...(heldByFailure ? { held: true } : {}),
           }),
         );
@@ -648,9 +650,12 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
   });
   const first = wakeOf(name);
   const firstToken = yield* DurableDeferred.token(first);
-  yield* Activity.make({
-    name: `wait/${name}/open`,
-    execute: Effect.gen(function* () {
+  yield* journaled(
+    run,
+    name,
+    `wait/${name}/open`,
+    Schema.Void,
+    Effect.gen(function* () {
       const timeout =
         options.timeout === undefined ? undefined : Duration.fromInputUnsafe(options.timeout);
       const deadline =
@@ -658,7 +663,7 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
           ? null
           : DateTime.formatIso(DateTime.addDuration(yield* DateTime.now, timeout));
       yield* run.store.stepStarted(run.runId, name, kind);
-      yield* run.store.waitOpened({
+      const opened = yield* run.store.waitOpened({
         runId: run.runId,
         name,
         workflow: run.workflow,
@@ -669,6 +674,9 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
         watchJson: options.watch === undefined ? null : WorkflowStore.jsonText(options.watch),
         deadline,
       });
+      if (opened.refused !== undefined) {
+        return yield* new StepFailed({ step: name, reason: opened.refused });
+      }
       if (options.pool !== undefined) {
         yield* run.store.stepDetail(run.runId, name, options.pool.name);
         yield* run.placeAsked(name, options.pool.name, options.pool.size);
@@ -681,7 +689,8 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
       // Only the pool lets a queued step in, so no signal kept for its name is delivered.
       if (options.pool === undefined) yield* deliverEarly(first, firstToken);
     }),
-  });
+    true,
+  );
   // A value that fit the wait's JSON Schema can still fail its codec. It was not for this wait,
   // so the wait opens again under a fresh wake instead of breaking the run on every replay.
   let wake = first;
@@ -693,14 +702,21 @@ const waitClaimed = Effect.fnUntraced(function* <A, I>(
       wake = wakeOf(`${name}/again/${again}`);
       const token = yield* DurableDeferred.token(wake);
       const next = wake;
-      yield* Activity.make({
-        name: `wait/${name}/again/${again}`,
-        execute: Effect.gen(function* () {
-          yield* run.store.waitReopened(run.runId, name, token);
+      yield* journaled(
+        run,
+        name,
+        `wait/${name}/again/${again}`,
+        Schema.Void,
+        Effect.gen(function* () {
+          const reopened = yield* run.store.waitReopened(run.runId, name, token);
+          if (reopened.refused !== undefined) {
+            return yield* new StepFailed({ step: name, reason: reopened.refused });
+          }
           yield* run.store.stepDetail(run.runId, name, WorkflowStore.detailCut(problem));
           yield* deliverEarly(next, token);
         }),
-      });
+        true,
+      );
       continue;
     }
     yield* Activity.make({

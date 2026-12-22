@@ -159,30 +159,49 @@
     "invariant.workflow_action_provenance_is_rechecked": {
       "verifier_files": {
         "apps/server/src/mcp/toolkits/workflow/provenance.test.ts": {
-          "content_hash": "a6106c5c5076e4ca51e2855a8abedd52f206b2e9da3481f818195ba8ddff2d6c"
+          "content_hash": "cb2390bc796a6fef628379317aabf960926e8f0b39ccbe6c2e2ecd618636d1be"
         },
         "apps/server/src/orchestration-v2/DelegatedTaskQuestionReactor.provenance.test.ts": {
           "content_hash": "70a19f2059a7001ca248d2ad60263ed8217b50c66b09fc817b0619738dd90ddb"
         },
         "apps/server/src/workflows/WorkflowActionProvenance.test.ts": {
-          "content_hash": "b4e32ed529612c763680399870e3e8fb3482d2e448fdd56a8c64c8a6f2fc4d1b"
+          "content_hash": "b540dfad05586617e40e0a687efebb922ea17ee7a9bc38683b102057bb6e6c6c"
         }
       }
     },
     "invariant.workflow_answer_has_single_winner": {
       "verifier_files": {
         "apps/server/src/workflows/WorkflowAnswerSingleWinner.test.ts": {
-          "content_hash": "a27b8ba68be4c78b9d0389755e84842938f87a3412f7c01d9ba491fa735d99e1"
+          "content_hash": "767d8c088b231946dc1fbdba6e76c4614d3c7eac33e12f803241a327560386db"
+        }
+      }
+    },
+    "invariant.workflow_channel_belongs_to_one_project": {
+      "verifier_files": {
+        "apps/server/src/mcp/toolkits/workflow/provenance.test.ts": {
+          "content_hash": "cb2390bc796a6fef628379317aabf960926e8f0b39ccbe6c2e2ecd618636d1be"
+        },
+        "apps/server/src/persistence/Migrations/140_WorkflowChannelProjects.test.ts": {
+          "content_hash": "e0ede1b5e9384a93e37be29409c53e3a6219af106b71498f542764bd1f6de387"
+        },
+        "apps/server/src/workflows/WorkflowActionProvenance.test.ts": {
+          "content_hash": "b540dfad05586617e40e0a687efebb922ea17ee7a9bc38683b102057bb6e6c6c"
+        },
+        "apps/server/src/workflows/WorkflowStore.test.ts": {
+          "content_hash": "a6e1f136f04369ed99e8d109bdd4edeb8e6ec2c9ad15133d2a96536119008385"
+        },
+        "scripts/e2e/workflow-channel.spec.ts": {
+          "content_hash": "5f28f8c189a51f1bd62cbbb50173f29a86196db902b528fec8e2ce7043e6d9b3"
         }
       }
     },
     "invariant.workflow_hook_tokens_rotate": {
       "verifier_files": {
         "apps/server/src/workflows/WorkflowHookAccess.test.ts": {
-          "content_hash": "2fc9e4be205d7c9dd1e6aefe41e3294b51b600538bb33d7366bc3ca9ececb0d9"
+          "content_hash": "173fcf2e0a87804d113f454212a5db27d15fbe6cf6fcd5bdcdc5958879e1b1b7"
         },
         "apps/server/src/workflows/WorkflowHookRotation.test.ts": {
-          "content_hash": "e9582c6a9d8935a56b6d39b00fbb79a4d54ffc9cfe50ab1e3b6575c879e789de"
+          "content_hash": "6157344269f7e4b53c8a7b654e956f1636c2a5194c3fb15a2c0ebbe6c64c9814"
         },
         "scripts/e2e/workflow-hooks.spec.ts": {
           "content_hash": "5ac9818ba4342bb8c1c4f3a0c0e6f11e3619d14e25b97f8b2224cb6a91a3355c"
@@ -317,7 +336,15 @@
       "signatures": {
         "apps::server::src::workflows::WorkflowStore::WorkflowStore": {
           "file": "apps/server/src/workflows/WorkflowStore.ts",
-          "signature_hash": "503397c58255086fed25dce9b0512df789140a625067ede849dab58ae7eee2be"
+          "signature_hash": "da6f59a13151b4bd65d82c1eafe3f44e48c8ccf130dc248cc0476908c6959154"
+        }
+      }
+    },
+    "state.server::workflow_channels": {
+      "signatures": {
+        "apps::server::src::workflows::WorkflowStore::WorkflowStore": {
+          "file": "apps/server/src/workflows/WorkflowStore.ts",
+          "signature_hash": "da6f59a13151b4bd65d82c1eafe3f44e48c8ccf130dc248cc0476908c6959154"
         }
       }
     },
@@ -357,11 +384,11 @@
       "signatures": {
         "apps::server::src::workflows::WorkflowStore::WorkflowStore": {
           "file": "apps/server/src/workflows/WorkflowStore.ts",
-          "signature_hash": "503397c58255086fed25dce9b0512df789140a625067ede849dab58ae7eee2be"
+          "signature_hash": "da6f59a13151b4bd65d82c1eafe3f44e48c8ccf130dc248cc0476908c6959154"
         },
         "apps::server::src::workflows::Workflows::Workflows": {
           "file": "apps/server/src/workflows/Workflows.ts",
-          "signature_hash": "1ef8cd562645fdf82ef176fe5b0ba3923afc5d7c2f541ac7cb4d2cca0007bdc6"
+          "signature_hash": "95b04be5b5e16f568b59ee9c5d181de7acf94c01cf124e39644355804f5ea16b"
         }
       }
     },
@@ -513,7 +540,7 @@
         },
         "apps::server::src::workflows::Workflows::Workflows": {
           "file": "apps/server/src/workflows/Workflows.ts",
-          "signature_hash": "1ef8cd562645fdf82ef176fe5b0ba3923afc5d7c2f541ac7cb4d2cca0007bdc6"
+          "signature_hash": "95b04be5b5e16f568b59ee9c5d181de7acf94c01cf124e39644355804f5ea16b"
         }
       }
     },

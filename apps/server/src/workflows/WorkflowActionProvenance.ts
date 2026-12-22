@@ -48,6 +48,21 @@ export const memberMayActOnWorkflow = Effect.fn("WorkflowActionProvenance.member
   },
 );
 
+export const memberEditorProjects = Effect.fn("WorkflowActionProvenance.memberEditorProjects")(
+  function* (
+    grants: Option.Option<ProjectMemberGrants.ProjectMemberGrants["Service"]>,
+    memberId: string,
+  ): Effect.fn.Return<ReadonlyArray<ProjectId>> {
+    if (isUnattributableMemberId(memberId) || memberId.trim() === "") return [];
+    if (Option.isNone(grants)) return [];
+    const member = yield* grants.value.member(memberId);
+    if (Option.isNone(member)) return [];
+    return [...member.value.roles.entries()]
+      .filter(([, role]) => ProjectMemberGrants.memberRoleAllows(role, "editor"))
+      .map(([projectId]) => projectId);
+  },
+);
+
 export const projectIdOfRunSubject = (subjectJson: string | null): ProjectId | undefined => {
   if (subjectJson === null) return undefined;
   try {

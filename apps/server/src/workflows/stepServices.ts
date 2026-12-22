@@ -14,6 +14,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { checkOptions } from "./options.ts";
 import { type StepReferences, stepReferences } from "./runReferences.ts";
 import type { WorkflowDefinition } from "./workflow.ts";
+import { projectIdOfRunSubject } from "./WorkflowActionProvenance.ts";
+import type { ChannelSender } from "./WorkflowChannels.ts";
 import * as WorkflowRunProvenance from "./WorkflowRunProvenance.ts";
 import { type SubjectInput, subjectReference, WorkflowForge } from "./WorkflowForge.ts";
 import type { WorkflowError, WorkflowInputError } from "./Workflows.ts";
@@ -43,7 +45,11 @@ export class KeyValues extends Context.Service<
 export type SendSignal = (
   address: SignalAddress,
   value: Schema.Json,
-  options: { readonly id: string; readonly ttl?: Duration.Input },
+  options: {
+    readonly id: string;
+    readonly ttl?: Duration.Input;
+    readonly channelSender?: ChannelSender;
+  },
 ) => Effect.Effect<"delivered" | "buffered", WorkflowInputError>;
 
 /** Everyone who waits on a key, in one workflow or in all of them. */
@@ -51,7 +57,11 @@ export interface EveryoneAt {
   readonly channel: string;
   readonly workflow?: string | undefined;
 }
-export type SendSignalToAll = (address: EveryoneAt, value: Schema.Json) => Effect.Effect<number>;
+export type SendSignalToAll = (
+  address: EveryoneAt,
+  value: Schema.Json,
+  channelSender?: ChannelSender,
+) => Effect.Effect<number, WorkflowInputError>;
 
 /** A run as a step of another run sees it. `key` is what it was started with. */
 export interface RunSummary {
@@ -245,14 +255,19 @@ export const forStep = (
             .join("/");
           const before = sent.get(to) ?? 0;
           sent.set(to, before + 1);
+          const row = yield* store.run(runId).pipe(Effect.orDie);
           return yield* send(address, value, {
             id: options?.id ?? `${owner}/signal/${to}/${before}`,
             ...(options?.ttl === undefined ? {} : { ttl: options.ttl }),
+            channelSender: { projectId: projectIdOfRunSubject(row?.subject_json ?? null) },
           });
         }),
         sendAll: Effect.fn("Signals.sendAll")(function* (address, value) {
           const engine = yield* engineOf(link);
-          return yield* engine.signalAll(address, value);
+          const row = yield* store.run(runId).pipe(Effect.orDie);
+          return yield* engine.signalAll(address, value, {
+            projectId: projectIdOfRunSubject(row?.subject_json ?? null),
+          });
         }),
       }),
     ),

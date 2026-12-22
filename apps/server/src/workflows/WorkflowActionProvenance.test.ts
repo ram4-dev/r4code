@@ -4,6 +4,7 @@ import { type ProjectMemberRole, ProjectId, UNATTRIBUTABLE_MEMBER_ID } from "@t3
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Latch from "effect/Latch";
 import * as Logger from "effect/Logger";
@@ -20,9 +21,13 @@ import * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import * as Workflows from "./Workflows.ts";
 import { step, wait, waitAs, within, workflow, type WorkflowDefinition } from "./workflow.ts";
+import { signal, signalAll } from "./stepServices.ts";
 
 const status = (wanted: WorkflowStore.WorkflowRunStatus) => (run: WorkflowStore.WorkflowRun) =>
   run.status === wanted;
+
+const pausedOrCompleted = (run: WorkflowStore.WorkflowRun) =>
+  run.status === "paused" || run.status === "completed";
 
 const makeGrants = (
   members: Record<string, ReadonlyArray<readonly [string, ProjectMemberRole]>>,
@@ -512,74 +517,133 @@ it.effect("signal and resume member checks use the destination run's project whe
   }),
 );
 
-it.effect("channel signals and buffered delivery check the destination run's project", () =>
-  Effect.gen(function* () {
-    const grants = makeGrants({ "member:bea": [["p2", "editor"]] });
-    const entered = yield* Deferred.make<void>();
-    const release = yield* Deferred.make<void>();
-    const deleted = yield* Deferred.make<string>();
-    const store = makeStore((inner) => ({
-      mailDelete: (signalId, sender) =>
-        inner
-          .mailDelete(signalId, sender)
-          .pipe(
-            Effect.tap((discarded) =>
-              discarded ? Deferred.succeed(deleted, signalId) : Effect.void,
+it.effect(
+  "a buffered member channel signal does not bind the channel and another project's wait discards it",
+  () =>
+    Effect.gen(function* () {
+      const grants = makeGrants({ "member:bea": [["p2", "editor"]] });
+      const deleted = yield* Deferred.make<string>();
+      const store = makeStore((inner) => ({
+        mailDelete: (signalId, sender) =>
+          inner
+            .mailDelete(signalId, sender)
+            .pipe(
+              Effect.tap((discarded) =>
+                discarded && signalId === "member-buffer-p2"
+                  ? Deferred.succeed(deleted, signalId)
+                  : Effect.void,
+              ),
             ),
-          ),
-    }));
-    const logs: Array<string> = [];
-    const logger = Logger.make(({ logLevel, message }) => {
-      if (logLevel === "Warn") logs.push(JSON.stringify(message));
-    });
-    yield* runWorkflows(
-      [channelled(entered, release), channelGate],
-      grants,
-      Effect.gen(function* () {
-        const workflows = yield* Workflows.Workflows;
-        const run = yield* workflows.start(
-          "channelled",
-          {},
-          { idempotencyKey: "channel-project", subject: subjectOn("p1") },
-        );
-        yield* Deferred.await(entered);
-        assert.equal(
-          yield* workflows.signal({ workflow: "channelled", channel: "shared" }, "x", {
-            id: "channel-buffered",
-            caller: { kind: "member", memberId: "member:bea" },
-          }),
-          "buffered",
-        );
-        yield* Deferred.succeed(release, undefined);
-        assert.equal(yield* awaitDiscard(deleted), "channel-buffered");
-        assert.equal((yield* workflows.get(run.runId)).run.status, "waiting");
-        assert.isTrue(
-          logs.some(
-            (entry) => entry.includes("channel-buffered") && entry.includes("no_project_access"),
-          ),
-        );
+      }));
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      yield* runWorkflows(
+        [channelled(entered, release)],
+        grants,
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const sql = yield* SqlClient.SqlClient;
+          const run = yield* workflows.start(
+            "channelled",
+            {},
+            { idempotencyKey: "member-buffer-p2-run", subject: subjectOn("p1") },
+          );
+          yield* Deferred.await(entered);
+          assert.equal(
+            yield* workflows.signal({ workflow: "channelled", channel: "shared" }, "x", {
+              id: "member-buffer-p2",
+              caller: { kind: "member", memberId: "member:bea" },
+            }),
+            "buffered",
+          );
+          const before = yield* sql`
+            SELECT project_id FROM workflow_channels
+            WHERE workflow = 'channelled' AND channel = 'shared'
+          `;
+          assert.deepEqual(before, []);
+          yield* Deferred.succeed(release, undefined);
+          assert.equal(yield* awaitDiscard(deleted), "member-buffer-p2");
+          yield* workflows.waitFor(
+            run.runId,
+            (running) => running.status === "waiting" && running.detail === "go",
+          );
+          assert.deepEqual(yield* mailRows, []);
+          const [bound] = yield* sql<{ readonly project_id: string | null }>`
+            SELECT project_id FROM workflow_channels
+            WHERE workflow = 'channelled' AND channel = 'shared'
+          `;
+          assert.equal(bound!.project_id, "p1");
+        }),
+        { store },
+      );
+    }),
+);
 
-        const openRun = yield* workflows.start(
-          "channelGate",
-          {},
-          { idempotencyKey: "channel-open", subject: subjectOn("p1") },
-        );
-        yield* workflows.waitFor(
-          openRun.runId,
-          (running) => running.status === "waiting" && running.detail === "go",
-        );
-        const refused = yield* workflows
-          .signal({ workflow: "channelGate", channel: "shared" }, "x", {
-            id: "channel-open-signal",
-            caller: { kind: "member", memberId: "member:bea" },
-          })
-          .pipe(Effect.flip);
-        assert.equal(refused._tag, "WorkflowInputError");
-        assert.equal((yield* workflows.get(openRun.runId)).run.status, "waiting");
-      }),
-      { store, logger },
-    );
-  }),
+it.effect(
+  "buffered channel mail from a member without access to the destination project is discarded when the wait opens",
+  () =>
+    Effect.gen(function* () {
+      const grants = makeGrants({ "member:bea": [["p2", "editor"]] });
+      const deleted = yield* Deferred.make<string>();
+      let innerStore: WorkflowStore.WorkflowStore["Service"] | undefined;
+      const store = makeStore((inner) => {
+        innerStore = inner;
+        return {
+          mailDelete: (signalId, sender) =>
+            inner
+              .mailDelete(signalId, sender)
+              .pipe(
+                Effect.tap((discarded) =>
+                  discarded && signalId === "legacy-buffered"
+                    ? Deferred.succeed(deleted, signalId)
+                    : Effect.void,
+                ),
+              ),
+        };
+      });
+      const logs: Array<string> = [];
+      const logger = Logger.make(({ logLevel, message }) => {
+        if (logLevel === "Warn") logs.push(JSON.stringify(message));
+      });
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      yield* runWorkflows(
+        [channelled(entered, release)],
+        grants,
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const run = yield* workflows.start(
+            "channelled",
+            {},
+            { idempotencyKey: "legacy-buffered", subject: subjectOn("p1") },
+          );
+          yield* Deferred.await(entered);
+          yield* innerStore!.mailPut({
+            signalId: "legacy-buffered",
+            address: { workflow: "channelled", channel: "shared" },
+            valueJson: JSON.stringify("x"),
+            expiresAt: "9999-12-31T23:59:59.999Z",
+            sender: {
+              requestedByMemberId: "member:bea",
+              answeredAt: "2026-01-01T00:00:00.000Z",
+            },
+          });
+          yield* Deferred.succeed(release, undefined);
+          assert.equal(yield* awaitDiscard(deleted), "legacy-buffered");
+          yield* workflows.waitFor(
+            run.runId,
+            (running) => running.status === "waiting" && running.detail === "go",
+          );
+          assert.deepEqual(yield* mailRows, []);
+          assert.isTrue(
+            logs.some(
+              (entry) => entry.includes("legacy-buffered") && entry.includes("no_project_access"),
+            ),
+          );
+        }),
+        { store, logger },
+      );
+    }),
 );
 
 it.effect(
@@ -829,7 +893,7 @@ it.effect(
           const run = yield* workflows.start(
             "channelGate",
             {},
-            { idempotencyKey: "mail-put-race", subject: subjectOn("p1") },
+            { idempotencyKey: "mail-put-race", subject: subjectOn("p2") },
           );
           const done = yield* workflows.waitFor(run.runId, status("completed"));
           assert.equal(done.result, "owner-early");
@@ -949,7 +1013,7 @@ it.effect("a refused member signal deletes its own buffered signal", () =>
 );
 
 it.effect(
-  "a channel signal from another project's member fails closed instead of skipping to its own project's run",
+  "a channel opened in one project fails closed for another project's run and member signal",
   () =>
     Effect.gen(function* () {
       const grants = makeGrants({ "member:bea": [["p2", "editor"]] });
@@ -968,25 +1032,27 @@ it.effect(
             p1Run.runId,
             (running) => running.status === "waiting" && running.detail === "go",
           );
-          yield* TestClock.adjust("1 second");
           const p2Run = yield* workflows.start(
             "channelGate",
             {},
             { idempotencyKey: "channel-p2", subject: subjectOn("p2") },
           );
-          yield* workflows.waitFor(
-            p2Run.runId,
-            (running) => running.status === "waiting" && running.detail === "go",
+          const paused = yield* workflows.waitFor(p2Run.runId, pausedOrCompleted);
+          assert.equal(paused.status, "paused");
+          assert.include(
+            paused.detail ?? "",
+            "A workflow channel cannot span more than one project.",
           );
           const refused = yield* workflows
             .signal(address, "bea-value", {
-              id: "skip-p1",
+              id: "bea-other-project",
               caller: { kind: "member", memberId: "member:bea" },
             })
             .pipe(Effect.flip);
           assert.equal(refused._tag, "WorkflowInputError");
+          assert.include(refused.message, "A workflow channel cannot span more than one project.");
           assert.equal((yield* workflows.get(p1Run.runId)).run.status, "waiting");
-          assert.equal((yield* workflows.get(p2Run.runId)).run.status, "waiting");
+          assert.equal((yield* workflows.get(p2Run.runId)).run.status, "paused");
           assert.deepEqual(yield* mailRows, []);
 
           assert.equal(
@@ -1000,17 +1066,14 @@ it.effect(
             (yield* workflows.waitFor(p1Run.runId, status("completed"))).result,
             "owner-first",
           );
-          assert.equal(
-            yield* workflows.signal(address, "bea-own", {
-              id: "bea-own",
+          const afterClose = yield* workflows
+            .signal(address, "bea-after-close", {
+              id: "bea-after-close",
               caller: { kind: "member", memberId: "member:bea" },
-            }),
-            "delivered",
-          );
-          assert.equal(
-            (yield* workflows.waitFor(p2Run.runId, status("completed"))).result,
-            "bea-own",
-          );
+            })
+            .pipe(Effect.flip);
+          assert.equal(afterClose._tag, "WorkflowInputError");
+          assert.deepEqual(yield* mailRows, []);
         }),
       );
     }),
@@ -1168,4 +1231,1359 @@ it.effect("a member resume that queues for its place records the resumer", () =>
       }),
     );
   }),
+);
+
+it.effect("a member who edits more than one project cannot signal an unbound channel", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({
+      "member:bea": [
+        ["p1", "editor"],
+        ["p2", "editor"],
+      ],
+    });
+    const target = workflow(
+      "ambigTarget",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        wait("go", { returns: Schema.String, channel: "ambig" }).pipe(
+          Effect.map((value) => Option.getOrElse(value, () => "none")),
+        ),
+    );
+    yield* runWorkflows(
+      [target],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const refused = yield* workflows
+          .signal({ workflow: "ambigTarget", channel: "ambig" }, "x", {
+            id: "ambig-1",
+            caller: { kind: "member", memberId: "member:bea" },
+          })
+          .pipe(Effect.flip);
+        assert.equal(refused._tag, "WorkflowInputError");
+        assert.include(refused.message, "edit more than one project");
+        assert.deepEqual(yield* mailRows, []);
+        const run = yield* workflows.start(
+          "ambigTarget",
+          {},
+          { idempotencyKey: "ambig-p1", subject: subjectOn("p1") },
+        );
+        yield* workflows.waitFor(
+          run.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        assert.equal(
+          yield* workflows.signal({ workflow: "ambigTarget", channel: "ambig" }, "x", {
+            id: "ambig-2",
+            caller: { kind: "member", memberId: "member:bea" },
+          }),
+          "delivered",
+        );
+        assert.equal((yield* workflows.waitFor(run.runId, status("completed"))).result, "x");
+      }),
+    );
+  }),
+);
+
+it.effect(
+  "a member channel signal waits for a project wait to bind and refuses another project",
+  () =>
+    Effect.gen(function* () {
+      const grants = makeGrants({
+        "member:bea": [["p1", "editor"]],
+        "member:carol": [["p2", "editor"]],
+      });
+      const address = { workflow: "channelGate", channel: "shared" };
+      yield* runWorkflows(
+        [channelGate],
+        grants,
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const sql = yield* SqlClient.SqlClient;
+          assert.equal(
+            yield* workflows.signal(address, "bea-value", {
+              id: "bind-1",
+              caller: { kind: "member", memberId: "member:bea" },
+            }),
+            "buffered",
+          );
+          const before = yield* sql`
+          SELECT project_id FROM workflow_channels
+          WHERE workflow = 'channelGate' AND channel = 'shared'
+        `;
+          assert.deepEqual(before, []);
+          const p1Run = yield* workflows.start(
+            "channelGate",
+            {},
+            { idempotencyKey: "bind-p1", subject: subjectOn("p1") },
+          );
+          assert.equal(
+            (yield* workflows.waitFor(p1Run.runId, status("completed"))).result,
+            "bea-value",
+          );
+          const p2Run = yield* workflows.start(
+            "channelGate",
+            {},
+            { idempotencyKey: "bind-p2", subject: subjectOn("p2") },
+          );
+          const paused = yield* workflows.waitFor(p2Run.runId, pausedOrCompleted);
+          assert.equal(paused.status, "paused");
+          assert.include(
+            paused.detail ?? "",
+            "A workflow channel cannot span more than one project.",
+          );
+          const refused = yield* workflows
+            .signal(address, "carol-value", {
+              id: "bind-2",
+              caller: { kind: "member", memberId: "member:carol" },
+            })
+            .pipe(Effect.flip);
+          assert.equal(refused._tag, "WorkflowInputError");
+          assert.include(refused.message, "A workflow channel cannot span more than one project.");
+          const afterClose = yield* workflows
+            .signal(address, "carol-after", {
+              id: "bind-3",
+              caller: { kind: "member", memberId: "member:carol" },
+            })
+            .pipe(Effect.flip);
+          assert.equal(afterClose._tag, "WorkflowInputError");
+          assert.include(
+            afterClose.message,
+            "A workflow channel cannot span more than one project.",
+          );
+          assert.deepEqual(yield* mailRows, []);
+        }),
+      );
+    }),
+);
+
+it.effect("a step's channel signal binds the channel to the step's run project", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+    const sender = workflow(
+      "stepSender",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        Effect.gen(function* () {
+          yield* step(
+            "announce",
+            { returns: Schema.Void },
+            signal({ workflow: "stepTarget", channel: "step-shared" }, "from-step").pipe(
+              Effect.asVoid,
+            ),
+          );
+          return "sent";
+        }),
+    );
+    const target = workflow(
+      "stepTarget",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        wait("go", { returns: Schema.String, channel: "step-shared" }).pipe(
+          Effect.map((value) => Option.getOrElse(value, () => "none")),
+        ),
+    );
+    yield* runWorkflows(
+      [sender, target],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const sent = yield* workflows.start(
+          "stepSender",
+          {},
+          { idempotencyKey: "step-sender-p2", subject: subjectOn("p2") },
+        );
+        assert.equal((yield* workflows.waitFor(sent.runId, status("completed"))).result, "sent");
+        const p1Run = yield* workflows.start(
+          "stepTarget",
+          {},
+          { idempotencyKey: "step-target-p1", subject: subjectOn("p1") },
+        );
+        const paused = yield* workflows.waitFor(p1Run.runId, pausedOrCompleted);
+        assert.equal(paused.status, "paused");
+        assert.include(
+          paused.detail ?? "",
+          "A workflow channel cannot span more than one project.",
+        );
+        const p2Run = yield* workflows.start(
+          "stepTarget",
+          {},
+          { idempotencyKey: "step-target-p2", subject: subjectOn("p2") },
+        );
+        assert.equal(
+          (yield* workflows.waitFor(p2Run.runId, status("completed"))).result,
+          "from-step",
+        );
+      }),
+    );
+  }),
+);
+
+it.effect("signalAll checks the calling step's project against the channel's", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+    const target = workflow(
+      "allTarget",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        wait("go", { returns: Schema.String, channel: "all-shared" }).pipe(
+          Effect.map((value) => Option.getOrElse(value, () => "none")),
+        ),
+    );
+    const sender = workflow(
+      "allSender",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        Effect.gen(function* () {
+          yield* step(
+            "broadcast",
+            { returns: Schema.Void },
+            signalAll({ workflow: "allTarget", channel: "all-shared" }, "all-go").pipe(
+              Effect.asVoid,
+            ),
+          );
+          return "sent";
+        }),
+    );
+    yield* runWorkflows(
+      [target, sender],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const waiting = yield* workflows.start(
+          "allTarget",
+          {},
+          { idempotencyKey: "all-target-p1", subject: subjectOn("p1") },
+        );
+        yield* workflows.waitFor(
+          waiting.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        const refused = yield* workflows.start(
+          "allSender",
+          {},
+          { idempotencyKey: "all-sender-p2", subject: subjectOn("p2") },
+        );
+        const paused = yield* workflows.waitFor(refused.runId, pausedOrCompleted);
+        assert.equal(paused.status, "paused");
+        assert.include(
+          paused.detail ?? "",
+          "A workflow channel cannot span more than one project.",
+        );
+        assert.equal((yield* workflows.get(waiting.runId)).run.status, "waiting");
+        const sent = yield* workflows.start(
+          "allSender",
+          {},
+          { idempotencyKey: "all-sender-p1", subject: subjectOn("p1") },
+        );
+        assert.equal((yield* workflows.waitFor(sent.runId, status("completed"))).result, "sent");
+        assert.equal(
+          (yield* workflows.waitFor(waiting.runId, status("completed"))).result,
+          "all-go",
+        );
+      }),
+    );
+  }),
+);
+
+it.effect(
+  "a legacy channel spanning projects with an open wait fails closed for waits and signals",
+  () =>
+    Effect.gen(function* () {
+      const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+      const legacy = workflow(
+        "legacyChannel",
+        { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+        () =>
+          wait("go", { returns: Schema.String, channel: "legacy-shared" }).pipe(
+            Effect.map((value) => Option.getOrElse(value, () => "none")),
+          ),
+      );
+      yield* runWorkflows(
+        [legacy],
+        grants,
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const sql = yield* SqlClient.SqlClient;
+          const open = yield* workflows.start(
+            "legacyChannel",
+            {},
+            { idempotencyKey: "legacy-open", subject: subjectOn("p1") },
+          );
+          yield* workflows.waitFor(
+            open.runId,
+            (running) => running.status === "waiting" && running.detail === "go",
+          );
+          yield* sql`
+            UPDATE workflow_channels SET project_id = NULL, conflict_json = '["p1","p2"]'
+            WHERE workflow = 'legacyChannel' AND channel = 'legacy-shared'
+          `;
+          const run = yield* workflows.start(
+            "legacyChannel",
+            {},
+            { idempotencyKey: "legacy-run", subject: subjectOn("p2") },
+          );
+          const paused = yield* workflows.waitFor(run.runId, pausedOrCompleted);
+          assert.equal(paused.status, "paused");
+          assert.include(paused.detail ?? "", "already spans projects p1, p2");
+          const memberRefused = yield* workflows
+            .signal({ workflow: "legacyChannel", channel: "legacy-shared" }, "x", {
+              id: "legacy-member",
+              caller: { kind: "member", memberId: "member:bea" },
+            })
+            .pipe(Effect.flip);
+          assert.equal(memberRefused._tag, "WorkflowInputError");
+          assert.include(memberRefused.message, "already spans projects p1, p2");
+          const ownerRefused = yield* workflows
+            .signal({ workflow: "legacyChannel", channel: "legacy-shared" }, "x", {
+              id: "legacy-owner",
+              caller: { kind: "owner" },
+            })
+            .pipe(Effect.flip);
+          assert.equal(ownerRefused._tag, "WorkflowInputError");
+          assert.include(ownerRefused.message, "once its open waits are closed");
+          assert.equal((yield* workflows.get(open.runId)).run.status, "waiting");
+          assert.deepEqual(yield* mailRows, []);
+        }),
+      );
+    }),
+);
+
+it.effect("a project-scoped wait releases an empty conflicted channel", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+    yield* runWorkflows(
+      [channelGate],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          INSERT INTO workflow_channels (workflow, channel, project_id, conflict_json, created_at)
+          VALUES (
+            'channelGate', 'shared', NULL, '["p1","p2"]', '2026-01-01T00:00:00.000Z'
+          )
+        `;
+        const run = yield* workflows.start(
+          "channelGate",
+          {},
+          { idempotencyKey: "release-wait", subject: subjectOn("p1") },
+        );
+        yield* workflows.waitFor(
+          run.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        const rows = yield* sql<{
+          readonly project_id: string | null;
+          readonly conflict_json: string | null;
+        }>`
+          SELECT project_id, conflict_json FROM workflow_channels
+          WHERE workflow = 'channelGate' AND channel = 'shared'
+        `;
+        assert.deepStrictEqual(rows, [{ project_id: "p1", conflict_json: null }]);
+        assert.equal(
+          yield* workflows.signal({ workflow: "channelGate", channel: "shared" }, "released", {
+            id: "release-wait-signal",
+            caller: { kind: "owner" },
+          }),
+          "delivered",
+        );
+        assert.equal((yield* workflows.waitFor(run.runId, status("completed"))).result, "released");
+      }),
+    );
+  }),
+);
+
+it.effect("live mail keeps a conflicted channel blocked until the mail is gone", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+    yield* runWorkflows(
+      [channelGate],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          INSERT INTO workflow_channels (workflow, channel, project_id, conflict_json, created_at)
+          VALUES (
+            'channelGate', 'shared', NULL, '["p1","p2"]', '2026-01-01T00:00:00.000Z'
+          )
+        `;
+        yield* sql`
+          INSERT INTO workflow_mail (signal_id, address, value_json, expires_at, sender_json)
+          VALUES (
+            'live-blocker', ${JSON.stringify(["key", "channelGate", "shared"])}, '"kept"',
+            '9999-12-31T23:59:59.999Z', NULL
+          )
+        `;
+        const blocked = yield* workflows.start(
+          "channelGate",
+          {},
+          { idempotencyKey: "release-mail-blocked", subject: subjectOn("p1") },
+        );
+        const paused = yield* workflows.waitFor(blocked.runId, pausedOrCompleted);
+        assert.equal(paused.status, "paused");
+        assert.include(paused.detail ?? "", "already spans projects p1, p2");
+        const kept = yield* sql<{ readonly project_id: string | null }>`
+          SELECT project_id FROM workflow_channels
+          WHERE workflow = 'channelGate' AND channel = 'shared'
+        `;
+        assert.isNull(kept[0]!.project_id);
+        yield* sql`DELETE FROM workflow_mail WHERE signal_id = 'live-blocker'`;
+        const released = yield* workflows.start(
+          "channelGate",
+          {},
+          { idempotencyKey: "release-mail-gone", subject: subjectOn("p1") },
+        );
+        yield* workflows.waitFor(
+          released.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        assert.equal(
+          yield* workflows.signal({ workflow: "channelGate", channel: "shared" }, "after-mail", {
+            id: "release-mail-signal",
+            caller: { kind: "owner" },
+          }),
+          "delivered",
+        );
+        assert.equal(
+          (yield* workflows.waitFor(released.runId, status("completed"))).result,
+          "after-mail",
+        );
+      }),
+    );
+  }),
+);
+
+it.effect("a member channel signal cannot release an empty conflicted channel", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+    yield* runWorkflows(
+      [channelGate],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          INSERT INTO workflow_channels (workflow, channel, project_id, conflict_json, created_at)
+          VALUES (
+            'channelGate', 'shared', NULL, '["p1","p2"]', '2026-01-01T00:00:00.000Z'
+          )
+        `;
+        const refused = yield* workflows
+          .signal({ workflow: "channelGate", channel: "shared" }, "from-member", {
+            id: "release-member",
+            caller: { kind: "member", memberId: "member:bea" },
+          })
+          .pipe(Effect.flip);
+        assert.equal(refused._tag, "WorkflowInputError");
+        assert.include(refused.message, "already spans projects p1, p2");
+        const rows = yield* sql<{
+          readonly project_id: string | null;
+          readonly conflict_json: string | null;
+        }>`
+          SELECT project_id, conflict_json FROM workflow_channels
+          WHERE workflow = 'channelGate' AND channel = 'shared'
+        `;
+        assert.deepStrictEqual(rows, [{ project_id: null, conflict_json: '["p1","p2"]' }]);
+        assert.deepEqual(yield* mailRows, []);
+      }),
+    );
+  }),
+);
+
+it.effect("a step channel signal releases an empty conflicted channel", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+    const target = workflow(
+      "releaseStepTarget",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        wait("go", { returns: Schema.String, channel: "release-step" }).pipe(
+          Effect.map((value) => Option.getOrElse(value, () => "none")),
+        ),
+    );
+    const sender = workflow(
+      "releaseStepSender",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        Effect.gen(function* () {
+          yield* step(
+            "send",
+            { returns: Schema.Void },
+            signal({ workflow: "releaseStepTarget", channel: "release-step" }, "from-step").pipe(
+              Effect.asVoid,
+            ),
+          );
+          return "sent";
+        }),
+    );
+    yield* runWorkflows(
+      [sender, target],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          INSERT INTO workflow_channels (workflow, channel, project_id, conflict_json, created_at)
+          VALUES (
+            'releaseStepTarget', 'release-step', NULL, '["p1","p2"]',
+            '2026-01-01T00:00:00.000Z'
+          )
+        `;
+        const sent = yield* workflows.start(
+          "releaseStepSender",
+          {},
+          { idempotencyKey: "release-step-send", subject: subjectOn("p2") },
+        );
+        assert.equal((yield* workflows.waitFor(sent.runId, status("completed"))).result, "sent");
+        const rows = yield* sql<{
+          readonly project_id: string | null;
+          readonly conflict_json: string | null;
+        }>`
+          SELECT project_id, conflict_json FROM workflow_channels
+          WHERE workflow = 'releaseStepTarget' AND channel = 'release-step'
+        `;
+        assert.deepStrictEqual(rows, [{ project_id: "p2", conflict_json: null }]);
+        const run = yield* workflows.start(
+          "releaseStepTarget",
+          {},
+          { idempotencyKey: "release-step-run", subject: subjectOn("p2") },
+        );
+        assert.equal(
+          (yield* workflows.waitFor(run.runId, status("completed"))).result,
+          "from-step",
+        );
+      }),
+    );
+  }),
+);
+
+it.effect("a step channel signal from another project cannot reach a bound channel", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+    const target = workflow(
+      "guardStepTarget",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        wait("go", { returns: Schema.String, channel: "guard-step" }).pipe(
+          Effect.map((value) => Option.getOrElse(value, () => "none")),
+        ),
+    );
+    const sender = workflow(
+      "guardStepSender",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        Effect.gen(function* () {
+          yield* step(
+            "send",
+            { returns: Schema.Void },
+            signal({ workflow: "guardStepTarget", channel: "guard-step" }, "cross").pipe(
+              Effect.asVoid,
+            ),
+          );
+          return "sent";
+        }),
+    );
+    yield* runWorkflows(
+      [target, sender],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const waiting = yield* workflows.start(
+          "guardStepTarget",
+          {},
+          { idempotencyKey: "guard-step-target", subject: subjectOn("p1") },
+        );
+        yield* workflows.waitFor(
+          waiting.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        const refused = yield* workflows.start(
+          "guardStepSender",
+          {},
+          { idempotencyKey: "guard-step-sender", subject: subjectOn("p2") },
+        );
+        const paused = yield* workflows.waitFor(refused.runId, pausedOrCompleted);
+        assert.equal(paused.status, "paused");
+        assert.include(
+          paused.detail ?? "",
+          "A workflow channel cannot span more than one project.",
+        );
+        assert.equal((yield* workflows.get(waiting.runId)).run.status, "waiting");
+      }),
+    );
+  }),
+);
+
+it.effect("a project-free signalAll cannot wake a conflicted channel", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+    const target = workflow(
+      "guardAllConflictTarget",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        wait("go", { returns: Schema.String, channel: "guard-all-conflict" }).pipe(
+          Effect.map((value) => Option.getOrElse(value, () => "none")),
+        ),
+    );
+    const sender = workflow(
+      "guardAllConflictSender",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        Effect.gen(function* () {
+          yield* step(
+            "all",
+            { returns: Schema.Void },
+            signalAll(
+              { workflow: "guardAllConflictTarget", channel: "guard-all-conflict" },
+              "all",
+            ).pipe(Effect.asVoid),
+          );
+          return "sent";
+        }),
+    );
+    yield* runWorkflows(
+      [target, sender],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const sql = yield* SqlClient.SqlClient;
+        const waiting = yield* workflows.start(
+          "guardAllConflictTarget",
+          {},
+          { idempotencyKey: "guard-all-conflict-target", subject: subjectOn("p1") },
+        );
+        yield* workflows.waitFor(
+          waiting.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        yield* sql`
+          UPDATE workflow_channels SET project_id = NULL, conflict_json = '["p1","p2"]'
+          WHERE workflow = 'guardAllConflictTarget' AND channel = 'guard-all-conflict'
+        `;
+        const refused = yield* workflows.start(
+          "guardAllConflictSender",
+          {},
+          { idempotencyKey: "guard-all-conflict-sender" },
+        );
+        const paused = yield* workflows.waitFor(refused.runId, pausedOrCompleted);
+        assert.equal(paused.status, "paused");
+        assert.include(paused.detail ?? "", "already spans projects p1, p2");
+        assert.equal((yield* workflows.get(waiting.runId)).run.status, "waiting");
+        assert.deepEqual(yield* mailRows, []);
+      }),
+    );
+  }),
+);
+
+it.effect("signalAll refuses before waking a wait outside its channel's project", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+    const target = workflow(
+      "guardAllWaitTarget",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        wait("go", { returns: Schema.String, channel: "guard-all-wait" }).pipe(
+          Effect.map((value) => Option.getOrElse(value, () => "none")),
+        ),
+    );
+    const sender = workflow(
+      "guardAllWaitSender",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        Effect.gen(function* () {
+          yield* step(
+            "all",
+            { returns: Schema.Void },
+            signalAll({ workflow: "guardAllWaitTarget", channel: "guard-all-wait" }, "all").pipe(
+              Effect.asVoid,
+            ),
+          );
+          return "sent";
+        }),
+    );
+    yield* runWorkflows(
+      [target, sender],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const sql = yield* SqlClient.SqlClient;
+        const waiting = yield* workflows.start(
+          "guardAllWaitTarget",
+          {},
+          { idempotencyKey: "guard-all-wait-target", subject: subjectOn("p2") },
+        );
+        yield* workflows.waitFor(
+          waiting.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        yield* sql`
+          UPDATE workflow_channels SET project_id = 'p1'
+          WHERE workflow = 'guardAllWaitTarget' AND channel = 'guard-all-wait'
+        `;
+        const refused = yield* workflows.start(
+          "guardAllWaitSender",
+          {},
+          { idempotencyKey: "guard-all-wait-sender", subject: subjectOn("p1") },
+        );
+        const paused = yield* workflows.waitFor(refused.runId, pausedOrCompleted);
+        assert.equal(paused.status, "paused");
+        assert.include(paused.detail ?? "", "so a run for project p2 cannot wait on it");
+        assert.equal((yield* workflows.get(waiting.runId)).run.status, "waiting");
+        assert.deepEqual(yield* mailRows, []);
+      }),
+    );
+  }),
+);
+
+it.effect(
+  "a channel signal cannot deliver to a wait whose run is outside the channel's project",
+  () =>
+    Effect.gen(function* () {
+      const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+      yield* runWorkflows(
+        [channelGate],
+        grants,
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const run = yield* workflows.start(
+            "channelGate",
+            {},
+            { idempotencyKey: "guard-wait-none" },
+          );
+          yield* workflows.waitFor(
+            run.runId,
+            (running) => running.status === "waiting" && running.detail === "go",
+          );
+          const refused = yield* workflows
+            .signal({ workflow: "channelGate", channel: "shared" }, "bea-value", {
+              id: "guard-deliver-other",
+              caller: { kind: "member", memberId: "member:bea" },
+            })
+            .pipe(Effect.flip);
+          assert.equal(refused._tag, "WorkflowInputError");
+          assert.include(refused.message, "and this run has no project");
+          assert.equal((yield* workflows.get(run.runId)).run.status, "waiting");
+          assert.deepEqual(yield* mailRows, []);
+        }),
+      );
+    }),
+);
+
+it.effect("an owner signal on an empty conflicted channel is refused and cannot release it", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+    yield* runWorkflows(
+      [channelGate],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          INSERT INTO workflow_channels (workflow, channel, project_id, conflict_json, created_at)
+          VALUES (
+            'channelGate', 'shared', NULL, '["p1","p2"]', '2026-01-01T00:00:00.000Z'
+          )
+        `;
+        const refused = yield* workflows
+          .signal({ workflow: "channelGate", channel: "shared" }, "owner", {
+            id: "owner-empty-conflict",
+            caller: { kind: "owner" },
+          })
+          .pipe(Effect.flip);
+        assert.equal(refused._tag, "WorkflowInputError");
+        assert.include(refused.message, "once its open waits are closed");
+        const rows = yield* sql<{
+          readonly project_id: string | null;
+          readonly conflict_json: string | null;
+        }>`
+          SELECT project_id, conflict_json FROM workflow_channels
+          WHERE workflow = 'channelGate' AND channel = 'shared'
+        `;
+        assert.deepStrictEqual(rows, [{ project_id: null, conflict_json: '["p1","p2"]' }]);
+        assert.deepEqual(yield* mailRows, []);
+      }),
+    );
+  }),
+);
+
+it.effect("a channel signal that meets a conflict before buffering refuses to keep mail", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+    let reads = 0;
+    const store = makeStore((inner) => ({
+      channelBinding: (workflow, channel) => {
+        reads += 1;
+        return reads === 2
+          ? Effect.succeed({
+              kind: "conflicted" as const,
+              projectIds: [ProjectId.make("p1"), ProjectId.make("p2")],
+            })
+          : inner.channelBinding(workflow, channel);
+      },
+    }));
+    yield* runWorkflows(
+      [channelGate],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const refused = yield* workflows
+          .signal({ workflow: "channelGate", channel: "shared" }, "buffered", {
+            id: "buffer-race",
+            caller: { kind: "owner" },
+          })
+          .pipe(Effect.flip);
+        assert.equal(refused._tag, "WorkflowInputError");
+        assert.include(refused.message, "cannot keep signals until it is released");
+        assert.deepEqual(yield* mailRows, []);
+      }),
+      { store },
+    );
+  }),
+);
+
+it.effect("a member who edits two projects cannot signal an empty conflicted channel", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({
+      "member:bea": [
+        ["p1", "editor"],
+        ["p2", "editor"],
+      ],
+    });
+    let innerStore: WorkflowStore.WorkflowStore["Service"] | undefined;
+    const store = makeStore((inner) => {
+      innerStore = inner;
+      return {};
+    });
+    yield* runWorkflows(
+      [channelGate],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+            INSERT INTO workflow_channels (workflow, channel, project_id, conflict_json, created_at)
+            VALUES (
+              'channelGate', 'shared', NULL, '["p1","p2"]', '2026-01-01T00:00:00.000Z'
+            )
+          `;
+        const refused = yield* workflows
+          .signal({ workflow: "channelGate", channel: "shared" }, "bea-value", {
+            id: "r5-member-two-projects",
+            caller: { kind: "member", memberId: "member:bea" },
+          })
+          .pipe(Effect.flip);
+        assert.equal(refused._tag, "WorkflowInputError");
+        assert.include(refused.message, "already spans projects p1, p2");
+        assert.deepStrictEqual(yield* innerStore!.channelConflicts, [
+          {
+            workflow: "channelGate",
+            channel: "shared",
+            projectIds: [ProjectId.make("p1"), ProjectId.make("p2")],
+          },
+        ]);
+        assert.deepEqual(yield* mailRows, []);
+      }),
+      { store },
+    );
+  }),
+);
+
+it.effect(
+  "a project-free step signal is refused by an empty conflicted channel without crashing",
+  () =>
+    Effect.gen(function* () {
+      const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+      const target = workflow(
+        "r6Target",
+        { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+        () =>
+          wait("go", { returns: Schema.String, channel: "r6-shared" }).pipe(
+            Effect.map((value) => Option.getOrElse(value, () => "none")),
+          ),
+      );
+      const sender = workflow(
+        "r6Sender",
+        { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+        () =>
+          Effect.gen(function* () {
+            yield* step(
+              "send",
+              { returns: Schema.Void },
+              signal({ workflow: "r6Target", channel: "r6-shared" }, "projectless").pipe(
+                Effect.asVoid,
+              ),
+            );
+            return "sent";
+          }),
+      );
+      let innerStore: WorkflowStore.WorkflowStore["Service"] | undefined;
+      const store = makeStore((inner) => {
+        innerStore = inner;
+        return {};
+      });
+      yield* runWorkflows(
+        [target, sender],
+        grants,
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`
+            INSERT INTO workflow_channels (workflow, channel, project_id, conflict_json, created_at)
+            VALUES (
+              'r6Target', 'r6-shared', NULL, '["p1","p2"]', '2026-01-01T00:00:00.000Z'
+            )
+          `;
+          const run = yield* workflows.start(
+            "r6Sender",
+            {},
+            { idempotencyKey: "r6-project-free-step" },
+          );
+          const paused = yield* workflows.waitFor(run.runId, pausedOrCompleted);
+          assert.equal(paused.status, "paused");
+          assert.include(paused.detail ?? "", "already spans projects p1, p2");
+          assert.deepStrictEqual(yield* innerStore!.channelConflicts, [
+            {
+              workflow: "r6Target",
+              channel: "r6-shared",
+              projectIds: [ProjectId.make("p1"), ProjectId.make("p2")],
+            },
+          ]);
+          assert.deepEqual(yield* mailRows, []);
+        }),
+        { store },
+      );
+    }),
+);
+
+it.effect("a channel signal skips an older wait with no project and wakes the project's wait", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({});
+    yield* runWorkflows(
+      [channelGate],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const free = yield* workflows.start(
+          "channelGate",
+          {},
+          { idempotencyKey: "mixed-free-wait" },
+        );
+        yield* workflows.waitFor(
+          free.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        const p1 = yield* workflows.start(
+          "channelGate",
+          {},
+          { idempotencyKey: "mixed-p1-wait", subject: subjectOn("p1") },
+        );
+        yield* workflows.waitFor(
+          p1.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        assert.equal(
+          yield* workflows.signal({ workflow: "channelGate", channel: "shared" }, "for-p1", {
+            id: "mixed-owner-signal",
+            caller: { kind: "owner" },
+          }),
+          "delivered",
+        );
+        assert.equal((yield* workflows.waitFor(p1.runId, status("completed"))).result, "for-p1");
+        assert.equal((yield* workflows.get(free.runId)).run.status, "waiting");
+        assert.equal(
+          yield* workflows.signal({ runId: free.runId, wait: "go" }, "for-free", {
+            id: "mixed-free-signal",
+            caller: { kind: "owner" },
+          }),
+          "delivered",
+        );
+        assert.equal(
+          (yield* workflows.waitFor(free.runId, status("completed"))).result,
+          "for-free",
+        );
+      }),
+    );
+  }),
+);
+
+it.effect("a refused step channel signal leaves an unbound channel unbound", () =>
+  Effect.gen(function* () {
+    const target = workflow(
+      "failedBindTarget",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        wait("go", { returns: Schema.String, channel: "failed-bind" }).pipe(
+          Effect.map((value) => Option.getOrElse(value, () => "none")),
+        ),
+    );
+    const sender = workflow(
+      "failedBindSender",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        Effect.gen(function* () {
+          yield* step(
+            "send",
+            { returns: Schema.Void },
+            signal({ workflow: "failedBindTarget", channel: "failed-bind" }, "from-step").pipe(
+              Effect.asVoid,
+            ),
+          );
+          return "sent";
+        }),
+    );
+    const grants = makeGrants({});
+    yield* runWorkflows(
+      [target, sender],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const sql = yield* SqlClient.SqlClient;
+        const free = yield* workflows.start(
+          "failedBindTarget",
+          {},
+          { idempotencyKey: "failed-bind-free" },
+        );
+        yield* workflows.waitFor(
+          free.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        const denied = yield* workflows.start(
+          "failedBindSender",
+          {},
+          { idempotencyKey: "failed-bind-sender", subject: subjectOn("p1") },
+        );
+        const paused = yield* workflows.waitFor(denied.runId, pausedOrCompleted);
+        assert.equal(paused.status, "paused");
+        assert.include(paused.detail ?? "", "and this run has no project");
+        const channels = yield* sql<{
+          readonly project_id: string | null;
+          readonly conflict_json: string | null;
+        }>`
+          SELECT project_id, conflict_json FROM workflow_channels
+          WHERE workflow = 'failedBindTarget' AND channel = 'failed-bind'
+        `;
+        assert.deepEqual(channels, []);
+        assert.deepEqual(yield* mailRows, []);
+        assert.equal(
+          yield* workflows.signal({ workflow: "failedBindTarget", channel: "failed-bind" }, "ok", {
+            id: "failed-bind-owner",
+            caller: { kind: "owner" },
+          }),
+          "delivered",
+        );
+        assert.equal((yield* workflows.waitFor(free.runId, status("completed"))).result, "ok");
+      }),
+    );
+  }),
+);
+
+it.effect(
+  "signalAll refuses an unbound channel's project-free wait before claiming or waking",
+  () =>
+    Effect.gen(function* () {
+      const sender = workflow(
+        "unboundAllSender",
+        { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+        () =>
+          Effect.gen(function* () {
+            yield* step(
+              "all",
+              { returns: Schema.Void },
+              signalAll({ workflow: "channelGate", channel: "shared" }, "all").pipe(Effect.asVoid),
+            );
+            return "sent";
+          }),
+      );
+      const grants = makeGrants({});
+      yield* runWorkflows(
+        [channelGate, sender],
+        grants,
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const sql = yield* SqlClient.SqlClient;
+          const free = yield* workflows.start(
+            "channelGate",
+            {},
+            { idempotencyKey: "unbound-all-free" },
+          );
+          yield* workflows.waitFor(
+            free.runId,
+            (running) => running.status === "waiting" && running.detail === "go",
+          );
+          const denied = yield* workflows.start(
+            "unboundAllSender",
+            {},
+            { idempotencyKey: "unbound-all-sender", subject: subjectOn("p1") },
+          );
+          const paused = yield* workflows.waitFor(denied.runId, pausedOrCompleted);
+          assert.equal(paused.status, "paused");
+          assert.include(paused.detail ?? "", "and this run has no project");
+          const channels = yield* sql<{
+            readonly project_id: string | null;
+            readonly conflict_json: string | null;
+          }>`
+          SELECT project_id, conflict_json FROM workflow_channels
+          WHERE workflow = 'channelGate' AND channel = 'shared'
+        `;
+          assert.deepEqual(channels, []);
+          assert.equal((yield* workflows.get(free.runId)).run.status, "waiting");
+          assert.deepEqual(yield* mailRows, []);
+          assert.equal(
+            yield* workflows.signal({ workflow: "channelGate", channel: "shared" }, "ok", {
+              id: "unbound-all-owner",
+              caller: { kind: "owner" },
+            }),
+            "delivered",
+          );
+          assert.equal((yield* workflows.waitFor(free.runId, status("completed"))).result, "ok");
+        }),
+      );
+    }),
+);
+
+it.effect("signalAll validates every target wait before waking any of them", () =>
+  Effect.gen(function* () {
+    const sender = workflow(
+      "mixedAllSender",
+      { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+      () =>
+        Effect.gen(function* () {
+          yield* step(
+            "all",
+            { returns: Schema.Void },
+            signalAll({ workflow: "channelGate", channel: "shared" }, "all").pipe(Effect.asVoid),
+          );
+          return "sent";
+        }),
+    );
+    const grants = makeGrants({});
+    yield* runWorkflows(
+      [channelGate, sender],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const sql = yield* SqlClient.SqlClient;
+        const p1 = yield* workflows.start(
+          "channelGate",
+          {},
+          { idempotencyKey: "mixed-all-p1", subject: subjectOn("p1") },
+        );
+        yield* workflows.waitFor(
+          p1.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        const free = yield* workflows.start(
+          "channelGate",
+          {},
+          { idempotencyKey: "mixed-all-free" },
+        );
+        const pausedFree = yield* workflows.waitFor(free.runId, pausedOrCompleted);
+        assert.equal(pausedFree.status, "paused");
+        yield* sql`
+          INSERT INTO workflow_waits (
+            run_id, name, workflow, token, key, schema_json, request_json, watch_json, deadline,
+            opened_at
+          )
+          SELECT ${free.runId}, 'go', 'channelGate', 'mixed-free-token', 'shared', schema_json,
+            NULL, NULL, NULL, '9999-12-31T23:59:58.000Z'
+          FROM workflow_waits WHERE run_id = ${p1.runId} AND name = 'go'
+        `;
+        const denied = yield* workflows.start(
+          "mixedAllSender",
+          {},
+          { idempotencyKey: "mixed-all-sender", subject: subjectOn("p1") },
+        );
+        const paused = yield* workflows.waitFor(denied.runId, pausedOrCompleted);
+        assert.equal(paused.status, "paused");
+        assert.include(paused.detail ?? "", "and this run has no project");
+        const [held] = yield* sql<{ readonly signalled_at: string | null }>`
+          SELECT signalled_at FROM workflow_waits
+          WHERE run_id = ${p1.runId} AND name = 'go'
+        `;
+        assert.isNull(held!.signalled_at);
+        assert.equal((yield* workflows.get(p1.runId)).run.status, "waiting");
+        assert.deepEqual(yield* mailRows, []);
+      }),
+    );
+  }),
+);
+
+it.effect("a late channel delivery checks the binding before waking a newly opened wait", () =>
+  Effect.gen(function* () {
+    const put = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    let blockMailNext = false;
+    const store = makeStore((inner) => ({
+      mailPut: (mail) =>
+        inner
+          .mailPut(mail)
+          .pipe(
+            Effect.tap(() =>
+              mail.signalId === "late-bind-race"
+                ? Deferred.succeed(put, undefined).pipe(Effect.andThen(Deferred.await(release)))
+                : Effect.void,
+            ),
+          ),
+      mailNext: (addresses, passed) =>
+        blockMailNext ? Effect.undefined : inner.mailNext(addresses, passed),
+    }));
+    const grants = makeGrants({});
+    yield* runWorkflows(
+      [channelGate],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const signalFiber = yield* Effect.forkChild(
+          workflows.signal({ workflow: "channelGate", channel: "shared" }, "late-value", {
+            id: "late-bind-race",
+            caller: { kind: "owner" },
+          }),
+        );
+        yield* Deferred.await(put);
+        blockMailNext = true;
+        const free = yield* workflows.start(
+          "channelGate",
+          {},
+          { idempotencyKey: "late-bind-free" },
+        );
+        yield* workflows.waitFor(
+          free.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        const p1 = yield* workflows.start(
+          "channelGate",
+          {},
+          { idempotencyKey: "late-bind-p1", subject: subjectOn("p1") },
+        );
+        yield* workflows.waitFor(
+          p1.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        blockMailNext = false;
+        yield* Deferred.succeed(release, undefined);
+        assert.equal(yield* Fiber.join(signalFiber), "delivered");
+        assert.equal(
+          (yield* workflows.waitFor(p1.runId, status("completed"))).result,
+          "late-value",
+        );
+        assert.equal((yield* workflows.get(free.runId)).run.status, "waiting");
+        assert.deepEqual(yield* mailRows, []);
+      }),
+      { store },
+    );
+  }),
+);
+
+it.effect("a late channel delivery removes its mail when the channel became conflicted", () =>
+  Effect.gen(function* () {
+    const put = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    let blockMailNext = false;
+    const store = makeStore((inner) => ({
+      mailPut: (mail) =>
+        inner
+          .mailPut(mail)
+          .pipe(
+            Effect.tap(() =>
+              mail.signalId === "late-conflict-race"
+                ? Deferred.succeed(put, undefined).pipe(Effect.andThen(Deferred.await(release)))
+                : Effect.void,
+            ),
+          ),
+      mailNext: (addresses, passed) =>
+        blockMailNext ? Effect.undefined : inner.mailNext(addresses, passed),
+    }));
+    const grants = makeGrants({});
+    yield* runWorkflows(
+      [channelGate],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const sql = yield* SqlClient.SqlClient;
+        const signalFiber = yield* Effect.forkChild(
+          workflows.signal({ workflow: "channelGate", channel: "shared" }, "late-value", {
+            id: "late-conflict-race",
+            caller: { kind: "owner" },
+          }),
+        );
+        yield* Deferred.await(put);
+        blockMailNext = true;
+        const free = yield* workflows.start(
+          "channelGate",
+          {},
+          { idempotencyKey: "late-conflict-free" },
+        );
+        yield* workflows.waitFor(
+          free.runId,
+          (running) => running.status === "waiting" && running.detail === "go",
+        );
+        yield* sql`
+          INSERT INTO workflow_channels (workflow, channel, project_id, conflict_json, created_at)
+          VALUES (
+            'channelGate', 'shared', NULL, '["p1","p2"]', '2026-01-01T00:00:00.000Z'
+          )
+        `;
+        blockMailNext = false;
+        yield* Deferred.succeed(release, undefined);
+        const refused = yield* Effect.flip(Fiber.join(signalFiber));
+        assert.equal(refused._tag, "WorkflowInputError");
+        assert.include(refused.message, "cannot keep signals until it is released");
+        assert.equal((yield* workflows.get(free.runId)).run.status, "waiting");
+        assert.deepEqual(yield* mailRows, []);
+      }),
+      { store },
+    );
+  }),
+);
+
+it.effect(
+  "a member signal is refused when another project's wait binds the channel before delivery",
+  () =>
+    Effect.gen(function* () {
+      const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+      const looked = yield* Deferred.make<void>();
+      const opened = yield* Deferred.make<void>();
+      let firstWait = true;
+      const store = makeStore((inner) => ({
+        waitAt: (address) => {
+          if (!firstWait || "runId" in address) return inner.waitAt(address);
+          firstWait = false;
+          return Deferred.succeed(looked, undefined).pipe(
+            Effect.andThen(Deferred.await(opened)),
+            Effect.andThen(inner.waitAt(address)),
+          );
+        },
+      }));
+      yield* runWorkflows(
+        [channelGate],
+        grants,
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const signalFiber = yield* Effect.forkChild(
+            workflows.signal({ workflow: "channelGate", channel: "shared" }, "bea-value", {
+              id: "direct-sender-check",
+              caller: { kind: "member", memberId: "member:bea" },
+            }),
+          );
+          yield* Deferred.await(looked);
+          const p2Run = yield* workflows.start(
+            "channelGate",
+            {},
+            { idempotencyKey: "direct-sender-check-p2", subject: subjectOn("p2") },
+          );
+          yield* workflows.waitFor(
+            p2Run.runId,
+            (running) => running.status === "waiting" && running.detail === "go",
+          );
+          yield* Deferred.succeed(opened, undefined);
+          const refused = yield* Effect.flip(Fiber.join(signalFiber));
+          assert.equal(refused._tag, "WorkflowInputError");
+          assert.equal((yield* workflows.get(p2Run.runId)).run.status, "waiting");
+          assert.deepEqual(yield* mailRows, []);
+        }),
+        { store },
+      );
+    }),
 );

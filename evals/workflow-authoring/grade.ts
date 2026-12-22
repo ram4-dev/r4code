@@ -24,6 +24,7 @@ import WorkflowRunReferenceLookupMigration from "../../apps/server/src/persisten
 import WorkflowRunResultPreviewsMigration from "../../apps/server/src/persistence/Migrations/131_WorkflowRunResultPreviews.ts";
 import WorkflowRunProvenanceMigration from "../../apps/server/src/persistence/Migrations/137_WorkflowRunProvenance.ts";
 import WorkflowActionProvenanceMigration from "../../apps/server/src/persistence/Migrations/139_WorkflowActionProvenance.ts";
+import WorkflowChannelProjectsMigration from "../../apps/server/src/persistence/Migrations/140_WorkflowChannelProjects.ts";
 import type { WorkflowDefinition } from "../../apps/server/src/workflows/workflow.ts";
 import {
   type AgentResult,
@@ -100,6 +101,7 @@ const world = Effect.fn("gradeWorkflow.world")(function* (
       Effect.andThen(WorkflowRunResultPreviewsMigration),
       Effect.andThen(WorkflowRunProvenanceMigration),
       Effect.andThen(WorkflowActionProvenanceMigration),
+      Effect.andThen(WorkflowChannelProjectsMigration),
     ),
     database,
   );

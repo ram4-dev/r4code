@@ -179,6 +179,42 @@ it.effect("the real t3_workflow tool passes owner provenance for a threadless ow
   }),
 );
 
+it.effect(
+  "the real t3_workflow tool returns a channel project refusal as a clear invalid_request",
+  () =>
+    Effect.gen(function* () {
+      const recorded = recordingWorkflows();
+      const workflows = {
+        ...recorded.workflows,
+        signal: () =>
+          Effect.fail(
+            new Workflows.WorkflowInputError({
+              problem:
+                'Channel "shared" of workflow "e2e-channel" belongs to project p1, so a run for project p2 cannot wait on it. A workflow channel cannot span more than one project.',
+            }),
+          ),
+      };
+      const result = yield* callTool(
+        {
+          action: "signal",
+          workflow: "e2e-channel",
+          channel: "shared",
+          value: "x",
+        },
+        baseScope,
+      ).pipe(Effect.provide(realToolkitLayer(workflows)));
+      expect(result.isError).toBe(true);
+      const part = result.content[0];
+      expect(part?.type).toBe("text");
+      const failure =
+        part?.type === "text" ? (JSON.parse(part.text) as Record<string, unknown>) : {};
+      expect(failure.code).toBe("invalid_request");
+      expect(String(failure.message)).toContain(
+        "A workflow channel cannot span more than one project.",
+      );
+    }),
+);
+
 it.effect("a threadless MCP call without a client is refused before changing workflows", () =>
   Effect.gen(function* () {
     const recorded = recordingWorkflows();

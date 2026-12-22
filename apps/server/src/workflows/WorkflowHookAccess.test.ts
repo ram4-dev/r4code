@@ -43,6 +43,7 @@ import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_Workflow
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
 import WorkflowAnswerReceiptsMigration from "../persistence/Migrations/135_WorkflowAnswerReceipts.ts";
 import WorkflowRunProvenanceMigration from "../persistence/Migrations/137_WorkflowRunProvenance.ts";
+import WorkflowChannelProjectsMigration from "../persistence/Migrations/140_WorkflowChannelProjects.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
@@ -93,6 +94,7 @@ const prepareDatabase = (dbPath: string) =>
       Effect.andThen(WorkflowRunResultPreviewsMigration),
       Effect.andThen(WorkflowAnswerReceiptsMigration),
       Effect.andThen(WorkflowRunProvenanceMigration),
+      Effect.andThen(WorkflowChannelProjectsMigration),
       Effect.asVoid,
       Effect.provide(NodeSqliteClient.layer({ filename: dbPath })),
     ),

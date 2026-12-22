@@ -2537,3 +2537,53 @@ it.effect("a late channel delivery removes its mail when the channel became conf
     );
   }),
 );
+
+it.effect(
+  "a member signal is refused when another project's wait binds the channel before delivery",
+  () =>
+    Effect.gen(function* () {
+      const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+      const looked = yield* Deferred.make<void>();
+      const opened = yield* Deferred.make<void>();
+      let firstWait = true;
+      const store = makeStore((inner) => ({
+        waitAt: (address) => {
+          if (!firstWait || "runId" in address) return inner.waitAt(address);
+          firstWait = false;
+          return Deferred.succeed(looked, undefined).pipe(
+            Effect.andThen(Deferred.await(opened)),
+            Effect.andThen(inner.waitAt(address)),
+          );
+        },
+      }));
+      yield* runWorkflows(
+        [channelGate],
+        grants,
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const signalFiber = yield* Effect.forkChild(
+            workflows.signal({ workflow: "channelGate", channel: "shared" }, "bea-value", {
+              id: "direct-sender-check",
+              caller: { kind: "member", memberId: "member:bea" },
+            }),
+          );
+          yield* Deferred.await(looked);
+          const p2Run = yield* workflows.start(
+            "channelGate",
+            {},
+            { idempotencyKey: "direct-sender-check-p2", subject: subjectOn("p2") },
+          );
+          yield* workflows.waitFor(
+            p2Run.runId,
+            (running) => running.status === "waiting" && running.detail === "go",
+          );
+          yield* Deferred.succeed(opened, undefined);
+          const refused = yield* Effect.flip(Fiber.join(signalFiber));
+          assert.equal(refused._tag, "WorkflowInputError");
+          assert.equal((yield* workflows.get(p2Run.runId)).run.status, "waiting");
+          assert.deepEqual(yield* mailRows, []);
+        }),
+        { store },
+      );
+    }),
+);

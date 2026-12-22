@@ -2015,3 +2015,117 @@ it.effect("a channel signal that meets a conflict before buffering refuses to ke
     );
   }),
 );
+
+it.effect("a member who edits two projects cannot signal an empty conflicted channel", () =>
+  Effect.gen(function* () {
+    const grants = makeGrants({
+      "member:bea": [
+        ["p1", "editor"],
+        ["p2", "editor"],
+      ],
+    });
+    let innerStore: WorkflowStore.WorkflowStore["Service"] | undefined;
+    const store = makeStore((inner) => {
+      innerStore = inner;
+      return {};
+    });
+    yield* runWorkflows(
+      [channelGate],
+      grants,
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+            INSERT INTO workflow_channels (workflow, channel, project_id, conflict_json, created_at)
+            VALUES (
+              'channelGate', 'shared', NULL, '["p1","p2"]', '2026-01-01T00:00:00.000Z'
+            )
+          `;
+        const refused = yield* workflows
+          .signal({ workflow: "channelGate", channel: "shared" }, "bea-value", {
+            id: "r5-member-two-projects",
+            caller: { kind: "member", memberId: "member:bea" },
+          })
+          .pipe(Effect.flip);
+        assert.equal(refused._tag, "WorkflowInputError");
+        assert.include(refused.message, "already spans projects p1, p2");
+        assert.deepStrictEqual(yield* innerStore!.channelConflicts, [
+          {
+            workflow: "channelGate",
+            channel: "shared",
+            projectIds: [ProjectId.make("p1"), ProjectId.make("p2")],
+          },
+        ]);
+        assert.deepEqual(yield* mailRows, []);
+      }),
+      { store },
+    );
+  }),
+);
+
+it.effect(
+  "a project-free step signal is refused by an empty conflicted channel without crashing",
+  () =>
+    Effect.gen(function* () {
+      const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
+      const target = workflow(
+        "r6Target",
+        { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+        () =>
+          wait("go", { returns: Schema.String, channel: "r6-shared" }).pipe(
+            Effect.map((value) => Option.getOrElse(value, () => "none")),
+          ),
+      );
+      const sender = workflow(
+        "r6Sender",
+        { version: 1, payload: Schema.Struct({}), returns: Schema.String },
+        () =>
+          Effect.gen(function* () {
+            yield* step(
+              "send",
+              { returns: Schema.Void },
+              signal({ workflow: "r6Target", channel: "r6-shared" }, "projectless").pipe(
+                Effect.asVoid,
+              ),
+            );
+            return "sent";
+          }),
+      );
+      let innerStore: WorkflowStore.WorkflowStore["Service"] | undefined;
+      const store = makeStore((inner) => {
+        innerStore = inner;
+        return {};
+      });
+      yield* runWorkflows(
+        [target, sender],
+        grants,
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`
+            INSERT INTO workflow_channels (workflow, channel, project_id, conflict_json, created_at)
+            VALUES (
+              'r6Target', 'r6-shared', NULL, '["p1","p2"]', '2026-01-01T00:00:00.000Z'
+            )
+          `;
+          const run = yield* workflows.start(
+            "r6Sender",
+            {},
+            { idempotencyKey: "r6-project-free-step" },
+          );
+          const paused = yield* workflows.waitFor(run.runId, pausedOrCompleted);
+          assert.equal(paused.status, "paused");
+          assert.include(paused.detail ?? "", "already spans projects p1, p2");
+          assert.deepStrictEqual(yield* innerStore!.channelConflicts, [
+            {
+              workflow: "r6Target",
+              channel: "r6-shared",
+              projectIds: [ProjectId.make("p1"), ProjectId.make("p2")],
+            },
+          ]);
+          assert.deepEqual(yield* mailRows, []);
+        }),
+        { store },
+      );
+    }),
+);

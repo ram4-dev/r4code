@@ -7,7 +7,7 @@ import { runMigrations } from "../Migrations.ts";
 
 it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))("140_WorkflowChannelProjects", (it) => {
   it.effect(
-    "binds single-project channels, records conflicts, and keeps existing waits and mail",
+    "binds only channels with project waits, records conflicts, and keeps existing waits and mail",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -61,9 +61,14 @@ it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))("140_WorkflowChannelP
         yield* wait("r-p2", "shared-p2", "w", "shared");
         yield* wait("r-none", "none", "w", "none");
         yield* wait("r-p1", "mail-wait", "w", "mixed");
-        const mail = (signalId: string, address: string, senderJson: string | null) => sql`
+        const mail = (
+          signalId: string,
+          address: string,
+          senderJson: string | null,
+          expiresAt = "9999-12-31T23:59:59.999Z",
+        ) => sql`
           INSERT INTO workflow_mail (signal_id, address, value_json, expires_at, sender_json)
-          VALUES (${signalId}, ${address}, '"x"', '9999-12-31T23:59:59.999Z', ${senderJson})
+          VALUES (${signalId}, ${address}, '"x"', ${expiresAt}, ${senderJson})
         `;
         const sender = (memberId: string) =>
           JSON.stringify({ requestedByMemberId: memberId, answeredAt: "2026-01-01T00:00:00.000Z" });
@@ -72,6 +77,12 @@ it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))("140_WorkflowChannelP
         yield* mail("mail-viewer", '["key","w","viewer"]', sender("m3"));
         yield* mail("mail-none-wait", '["key","w","none"]', sender("m1"));
         yield* mail("mail-mixed", '["key","w","mixed"]', sender("m4"));
+        yield* mail(
+          "mail-expired",
+          '["key","w","expired"]',
+          sender("m1"),
+          "2026-01-01T00:00:00.000Z",
+        );
         yield* mail("mail-run", '["run","r-p1","one"]', sender("m4"));
         const before = yield* sql<{ readonly waits: number; readonly mails: number }>`
           SELECT
@@ -86,9 +97,7 @@ it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))("140_WorkflowChannelP
           readonly conflict_json: string | null;
         }>`SELECT workflow, channel, project_id, conflict_json FROM workflow_channels ORDER BY channel`;
         assert.deepStrictEqual(rows, [
-          { workflow: "w", channel: "mail", project_id: "p1", conflict_json: null },
-          { workflow: "w", channel: "mixed", project_id: null, conflict_json: '["p1","p2"]' },
-          { workflow: "w", channel: "none", project_id: "p1", conflict_json: null },
+          { workflow: "w", channel: "mixed", project_id: "p1", conflict_json: null },
           { workflow: "w", channel: "one", project_id: "p1", conflict_json: null },
           { workflow: "w", channel: "shared", project_id: null, conflict_json: '["p1","p2"]' },
         ]);

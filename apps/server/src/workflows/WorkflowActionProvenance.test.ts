@@ -2427,7 +2427,7 @@ it.effect("a late channel delivery checks the binding before waking a newly open
             ),
           ),
       mailNext: (addresses, passed) =>
-        blockMailNext ? Effect.succeed(undefined) : inner.mailNext(addresses, passed),
+        blockMailNext ? Effect.undefined : inner.mailNext(addresses, passed),
     }));
     const grants = makeGrants({});
     yield* runWorkflows(
@@ -2493,7 +2493,7 @@ it.effect("a late channel delivery removes its mail when the channel became conf
             ),
           ),
       mailNext: (addresses, passed) =>
-        blockMailNext ? Effect.succeed(undefined) : inner.mailNext(addresses, passed),
+        blockMailNext ? Effect.undefined : inner.mailNext(addresses, passed),
     }));
     const grants = makeGrants({});
     yield* runWorkflows(

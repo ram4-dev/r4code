@@ -1394,31 +1394,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     const binding = yield* store.channelBinding(workflow, channel);
     if (caller.kind === "member") {
       if (binding?.kind === "conflicted") {
-        const editors = yield* memberEditorProjects(grants, caller.memberId);
-        if (editors.length !== 1) {
-          return refuse(
-            new WorkflowInputError({
-              problem: channelConflictedMessage(workflow, channel, binding.projectIds),
-            }),
-          );
-        }
-        const claimed = yield* store.channelClaim(workflow, channel, editors[0]!);
-        if (claimed.kind === "conflicted") {
-          return refuse(
-            new WorkflowInputError({
-              problem: channelConflictedMessage(workflow, channel, claimed.projectIds),
-            }),
-          );
-        }
-        if (claimed.projectId !== editors[0]) {
-          return refuse(
-            new WorkflowInputError({
-              problem: channelMemberOtherProjectMessage(workflow, channel),
-            }),
-            "no_project_access",
-          );
-        }
-        return { ok: true as const };
+        return refuse(
+          new WorkflowInputError({
+            problem: channelConflictedMessage(workflow, channel, binding.projectIds),
+          }),
+        );
       }
       if (binding?.kind === "bound") {
         const check = yield* memberMayActOnWorkflow(grants, caller.memberId, binding.projectId);
@@ -1443,20 +1423,6 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       }
       const waitConflict = yield* channelWaitConflict(workflow, channel, editors[0]!);
       if (waitConflict !== undefined) return refuse(waitConflict, "no_project_access");
-      const claimed = yield* store.channelClaim(workflow, channel, editors[0]!);
-      if (claimed.kind === "conflicted") {
-        return refuse(
-          new WorkflowInputError({
-            problem: channelConflictedMessage(workflow, channel, claimed.projectIds),
-          }),
-        );
-      }
-      if (claimed.projectId !== editors[0]) {
-        return refuse(
-          new WorkflowInputError({ problem: channelMemberOtherProjectMessage(workflow, channel) }),
-          "no_project_access",
-        );
-      }
       return { ok: true as const };
     }
     if (sender === undefined) return { ok: true as const };

@@ -518,10 +518,23 @@ it.effect("signal and resume member checks use the destination run's project whe
 );
 
 it.effect(
-  "a buffered channel signal binds its channel to the sender's project and refuses another project's wait",
+  "a buffered member channel signal does not bind the channel and another project's wait discards it",
   () =>
     Effect.gen(function* () {
       const grants = makeGrants({ "member:bea": [["p2", "editor"]] });
+      const deleted = yield* Deferred.make<string>();
+      const store = makeStore((inner) => ({
+        mailDelete: (signalId, sender) =>
+          inner
+            .mailDelete(signalId, sender)
+            .pipe(
+              Effect.tap((discarded) =>
+                discarded && signalId === "member-buffer-p2"
+                  ? Deferred.succeed(deleted, signalId)
+                  : Effect.void,
+              ),
+            ),
+      }));
       const entered = yield* Deferred.make<void>();
       const release = yield* Deferred.make<void>();
       yield* runWorkflows(
@@ -529,30 +542,39 @@ it.effect(
         grants,
         Effect.gen(function* () {
           const workflows = yield* Workflows.Workflows;
+          const sql = yield* SqlClient.SqlClient;
           const run = yield* workflows.start(
             "channelled",
             {},
-            { idempotencyKey: "channel-project", subject: subjectOn("p1") },
+            { idempotencyKey: "member-buffer-p2-run", subject: subjectOn("p1") },
           );
           yield* Deferred.await(entered);
           assert.equal(
             yield* workflows.signal({ workflow: "channelled", channel: "shared" }, "x", {
-              id: "channel-buffered",
+              id: "member-buffer-p2",
               caller: { kind: "member", memberId: "member:bea" },
             }),
             "buffered",
           );
+          const before = yield* sql`
+            SELECT project_id FROM workflow_channels
+            WHERE workflow = 'channelled' AND channel = 'shared'
+          `;
+          assert.deepEqual(before, []);
           yield* Deferred.succeed(release, undefined);
-          const paused = yield* workflows.waitFor(run.runId, status("paused"));
-          assert.include(
-            paused.detail ?? "",
-            "A workflow channel cannot span more than one project.",
+          assert.equal(yield* awaitDiscard(deleted), "member-buffer-p2");
+          yield* workflows.waitFor(
+            run.runId,
+            (running) => running.status === "waiting" && running.detail === "go",
           );
-          assert.equal((yield* workflows.get(run.runId)).run.status, "paused");
-          const kept = yield* mailRows;
-          assert.equal(kept.length, 1);
-          assert.equal(kept[0]!.signal_id, "channel-buffered");
+          assert.deepEqual(yield* mailRows, []);
+          const [bound] = yield* sql<{ readonly project_id: string | null }>`
+            SELECT project_id FROM workflow_channels
+            WHERE workflow = 'channelled' AND channel = 'shared'
+          `;
+          assert.equal(bound!.project_id, "p1");
         }),
+        { store },
       );
     }),
 );
@@ -1263,65 +1285,76 @@ it.effect("a member who edits more than one project cannot signal an unbound cha
   }),
 );
 
-it.effect("a member channel signal binds the channel to its only editor project", () =>
-  Effect.gen(function* () {
-    const grants = makeGrants({
-      "member:bea": [["p1", "editor"]],
-      "member:carol": [["p2", "editor"]],
-    });
-    const address = { workflow: "channelGate", channel: "shared" };
-    yield* runWorkflows(
-      [channelGate],
-      grants,
-      Effect.gen(function* () {
-        const workflows = yield* Workflows.Workflows;
-        assert.equal(
-          yield* workflows.signal(address, "bea-value", {
-            id: "bind-1",
-            caller: { kind: "member", memberId: "member:bea" },
-          }),
-          "buffered",
-        );
-        const refused = yield* workflows
-          .signal(address, "carol-value", {
-            id: "bind-2",
-            caller: { kind: "member", memberId: "member:carol" },
-          })
-          .pipe(Effect.flip);
-        assert.equal(refused._tag, "WorkflowInputError");
-        assert.include(refused.message, "A workflow channel cannot span more than one project.");
-        const p2Run = yield* workflows.start(
-          "channelGate",
-          {},
-          { idempotencyKey: "bind-p2", subject: subjectOn("p2") },
-        );
-        const paused = yield* workflows.waitFor(p2Run.runId, pausedOrCompleted);
-        assert.equal(paused.status, "paused");
-        assert.include(
-          paused.detail ?? "",
-          "A workflow channel cannot span more than one project.",
-        );
-        const p1Run = yield* workflows.start(
-          "channelGate",
-          {},
-          { idempotencyKey: "bind-p1", subject: subjectOn("p1") },
-        );
-        assert.equal(
-          (yield* workflows.waitFor(p1Run.runId, status("completed"))).result,
-          "bea-value",
-        );
-        const afterClose = yield* workflows
-          .signal(address, "carol-after", {
-            id: "bind-3",
-            caller: { kind: "member", memberId: "member:carol" },
-          })
-          .pipe(Effect.flip);
-        assert.equal(afterClose._tag, "WorkflowInputError");
-        assert.include(afterClose.message, "A workflow channel cannot span more than one project.");
-        assert.deepEqual(yield* mailRows, []);
-      }),
-    );
-  }),
+it.effect(
+  "a member channel signal waits for a project wait to bind and refuses another project",
+  () =>
+    Effect.gen(function* () {
+      const grants = makeGrants({
+        "member:bea": [["p1", "editor"]],
+        "member:carol": [["p2", "editor"]],
+      });
+      const address = { workflow: "channelGate", channel: "shared" };
+      yield* runWorkflows(
+        [channelGate],
+        grants,
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const sql = yield* SqlClient.SqlClient;
+          assert.equal(
+            yield* workflows.signal(address, "bea-value", {
+              id: "bind-1",
+              caller: { kind: "member", memberId: "member:bea" },
+            }),
+            "buffered",
+          );
+          const before = yield* sql`
+          SELECT project_id FROM workflow_channels
+          WHERE workflow = 'channelGate' AND channel = 'shared'
+        `;
+          assert.deepEqual(before, []);
+          const p1Run = yield* workflows.start(
+            "channelGate",
+            {},
+            { idempotencyKey: "bind-p1", subject: subjectOn("p1") },
+          );
+          assert.equal(
+            (yield* workflows.waitFor(p1Run.runId, status("completed"))).result,
+            "bea-value",
+          );
+          const p2Run = yield* workflows.start(
+            "channelGate",
+            {},
+            { idempotencyKey: "bind-p2", subject: subjectOn("p2") },
+          );
+          const paused = yield* workflows.waitFor(p2Run.runId, pausedOrCompleted);
+          assert.equal(paused.status, "paused");
+          assert.include(
+            paused.detail ?? "",
+            "A workflow channel cannot span more than one project.",
+          );
+          const refused = yield* workflows
+            .signal(address, "carol-value", {
+              id: "bind-2",
+              caller: { kind: "member", memberId: "member:carol" },
+            })
+            .pipe(Effect.flip);
+          assert.equal(refused._tag, "WorkflowInputError");
+          assert.include(refused.message, "A workflow channel cannot span more than one project.");
+          const afterClose = yield* workflows
+            .signal(address, "carol-after", {
+              id: "bind-3",
+              caller: { kind: "member", memberId: "member:carol" },
+            })
+            .pipe(Effect.flip);
+          assert.equal(afterClose._tag, "WorkflowInputError");
+          assert.include(
+            afterClose.message,
+            "A workflow channel cannot span more than one project.",
+          );
+          assert.deepEqual(yield* mailRows, []);
+        }),
+      );
+    }),
 );
 
 it.effect("a step's channel signal binds the channel to the step's run project", () =>
@@ -1622,7 +1655,7 @@ it.effect("live mail keeps a conflicted channel blocked until the mail is gone",
   }),
 );
 
-it.effect("a member channel signal releases an empty conflicted channel", () =>
+it.effect("a member channel signal cannot release an empty conflicted channel", () =>
   Effect.gen(function* () {
     const grants = makeGrants({ "member:bea": [["p1", "editor"]] });
     yield* runWorkflows(
@@ -1637,13 +1670,14 @@ it.effect("a member channel signal releases an empty conflicted channel", () =>
             'channelGate', 'shared', NULL, '["p1","p2"]', '2026-01-01T00:00:00.000Z'
           )
         `;
-        assert.equal(
-          yield* workflows.signal({ workflow: "channelGate", channel: "shared" }, "from-member", {
+        const refused = yield* workflows
+          .signal({ workflow: "channelGate", channel: "shared" }, "from-member", {
             id: "release-member",
             caller: { kind: "member", memberId: "member:bea" },
-          }),
-          "buffered",
-        );
+          })
+          .pipe(Effect.flip);
+        assert.equal(refused._tag, "WorkflowInputError");
+        assert.include(refused.message, "already spans projects p1, p2");
         const rows = yield* sql<{
           readonly project_id: string | null;
           readonly conflict_json: string | null;
@@ -1651,16 +1685,8 @@ it.effect("a member channel signal releases an empty conflicted channel", () =>
           SELECT project_id, conflict_json FROM workflow_channels
           WHERE workflow = 'channelGate' AND channel = 'shared'
         `;
-        assert.deepStrictEqual(rows, [{ project_id: "p1", conflict_json: null }]);
-        const run = yield* workflows.start(
-          "channelGate",
-          {},
-          { idempotencyKey: "release-member-run", subject: subjectOn("p1") },
-        );
-        assert.equal(
-          (yield* workflows.waitFor(run.runId, status("completed"))).result,
-          "from-member",
-        );
+        assert.deepStrictEqual(rows, [{ project_id: null, conflict_json: '["p1","p2"]' }]);
+        assert.deepEqual(yield* mailRows, []);
       }),
     );
   }),

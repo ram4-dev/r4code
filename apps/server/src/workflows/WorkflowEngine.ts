@@ -1344,6 +1344,33 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     const run = yield* store.run(runId);
     return projectIdOfRunSubject(run?.subject_json ?? null);
   });
+  const waitKey = (wait: Pick<WorkflowStore.WaitRow, "run_id" | "name">) =>
+    `${wait.run_id}\u0000${wait.name}`;
+  const nextWait = Effect.fnUntraced(function* (
+    address: Parameters<Workflows["Service"]["signal"]>[0],
+    skipped: ReadonlySet<string>,
+  ) {
+    if ("runId" in address || skipped.size === 0) return yield* store.waitAt(address);
+    const waits = yield* store.waitsOn(address.channel, address.workflow);
+    return waits.find((candidate) => !skipped.has(waitKey(candidate)));
+  });
+  const channelWaitConflict = Effect.fnUntraced(function* (
+    workflow: string,
+    channel: string,
+    channelProject: ProjectId,
+  ) {
+    for (const wait of yield* store.waitsOn(channel, workflow)) {
+      const waitProject = yield* runProjectId(wait.run_id);
+      if (waitProject === channelProject) continue;
+      return new WorkflowInputError({
+        problem:
+          waitProject === undefined
+            ? channelWaitWithoutProjectMessage(workflow, channel, channelProject)
+            : channelWaitOtherProjectMessage(workflow, channel, channelProject, waitProject),
+      });
+    }
+    return undefined;
+  });
   type ChannelSignalFailure = {
     readonly error: WorkflowInputError;
     readonly discardReason?: string;
@@ -1414,6 +1441,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           new WorkflowInputError({ problem: channelAmbiguousMemberMessage(workflow, channel) }),
         );
       }
+      const waitConflict = yield* channelWaitConflict(workflow, channel, editors[0]!);
+      if (waitConflict !== undefined) return refuse(waitConflict, "no_project_access");
       const claimed = yield* store.channelClaim(workflow, channel, editors[0]!);
       if (claimed.kind === "conflicted") {
         return refuse(
@@ -1484,6 +1513,8 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       return { ok: true as const };
     }
     if (sender.projectId !== undefined) {
+      const waitConflict = yield* channelWaitConflict(workflow, channel, sender.projectId);
+      if (waitConflict !== undefined) return refuse(waitConflict);
       const claimed = yield* store.channelClaim(workflow, channel, sender.projectId);
       if (claimed.kind === "conflicted") {
         return refuse(
@@ -1582,9 +1613,13 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       }
     }
     const sender = arrived;
+    const skippedWaits = new Set<string>();
+    let channelRefusal:
+      | { readonly problem: string; readonly wait: WorkflowStore.WaitRow }
+      | undefined;
     // One signal per wait: a wait another signal took first sends this one to the next.
     while (true) {
-      const wait = yield* store.waitAt(address);
+      const wait = yield* nextWait(address, skippedWaits);
       if (wait === undefined) break;
       // Looked at on the wait itself: a queue step is written before its wait opens, so one
       // that opened since the sender was checked is still seen here.
@@ -1604,16 +1639,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           });
         }
         if (binding?.kind === "bound" && waitProject !== binding.projectId) {
-          if (caller.kind === "member") {
-            yield* discardBuffered(
-              options.id,
-              wait.run_id,
-              wait.name,
-              caller.memberId,
-              "no_project_access",
-            );
-          }
-          return yield* new WorkflowInputError({
+          channelRefusal ??= {
             problem:
               waitProject === undefined
                 ? channelWaitWithoutProjectMessage(
@@ -1627,7 +1653,10 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
                     binding.projectId,
                     waitProject,
                   ),
-          });
+            wait,
+          };
+          skippedWaits.add(waitKey(wait));
+          continue;
         }
       }
       const senderCheck = yield* signalSenderMayAct(grants, sender, waitProject);
@@ -1663,6 +1692,18 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           problem: "This wait is no longer open: its deadline passed.",
         });
       }
+    }
+    if (channelRefusal !== undefined) {
+      if (caller.kind === "member") {
+        yield* discardBuffered(
+          options.id,
+          channelRefusal.wait.run_id,
+          channelRefusal.wait.name,
+          caller.memberId,
+          "no_project_access",
+        );
+      }
+      return yield* new WorkflowInputError({ problem: channelRefusal.problem });
     }
     const ttl = Duration.fromInputUnsafe(options.ttl ?? DEFAULT_SIGNAL_TTL);
     const now = yield* DateTime.now;
@@ -1705,15 +1746,34 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       });
     }
     // The wait may have opened and looked for mail between the look above and this write.
+    const skippedLate = new Set<string>();
     while (true) {
-      const late = yield* store.waitAt(address);
+      const late = yield* nextWait(address, skippedLate);
       if (late === undefined) return "buffered" as const;
       // A queue that opened while this was being kept: the signal is dropped, not left for it.
       if (yield* store.queuesForPlace(late.run_id, late.name)) {
         yield* store.mailDelete(options.id);
         return yield* notForQueue(late.name);
       }
-      const lateCheck = yield* signalSenderMayAct(grants, sender, yield* runProjectId(late.run_id));
+      const lateProject = yield* runProjectId(late.run_id);
+      if (!("runId" in address)) {
+        const binding = yield* store.channelBinding(address.workflow, address.channel);
+        if (binding?.kind === "conflicted") {
+          yield* store.mailDelete(options.id);
+          return yield* new WorkflowInputError({
+            problem: channelBufferConflictedMessage(
+              address.workflow,
+              address.channel,
+              binding.projectIds,
+            ),
+          });
+        }
+        if (binding?.kind === "bound" && lateProject !== binding.projectId) {
+          skippedLate.add(waitKey(late));
+          continue;
+        }
+      }
+      const lateCheck = yield* signalSenderMayAct(grants, sender, lateProject);
       if (!lateCheck.allowed) {
         yield* discardBuffered(
           options.id,
@@ -1918,13 +1978,15 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     const waiting = new Set(waits.map((wait) => wait.workflow));
     const targets = new Set<string>(address.workflow === undefined ? waiting : [address.workflow]);
     const bindings = new Map<string, ProjectId | undefined>();
+    const claims: Array<{ readonly workflow: string; readonly projectId: ProjectId }> = [];
     for (const workflow of targets) {
-      let binding = yield* store.channelBinding(workflow, address.channel);
+      const binding = yield* store.channelBinding(workflow, address.channel);
       if (binding?.kind === "conflicted") {
         return yield* new WorkflowInputError({
           problem: channelConflictedMessage(workflow, address.channel, binding.projectIds),
         });
       }
+      let channelProject = binding?.kind === "bound" ? binding.projectId : undefined;
       if (channelSender !== undefined) {
         if (binding?.kind === "bound") {
           if (channelSender.projectId === undefined) {
@@ -1943,57 +2005,53 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             });
           }
         } else if (channelSender.projectId !== undefined && waiting.has(workflow)) {
-          const claimed = yield* store.channelClaim(
-            workflow,
-            address.channel,
-            channelSender.projectId,
-          );
-          if (claimed.kind === "conflicted") {
-            return yield* new WorkflowInputError({
-              problem: channelConflictedMessage(workflow, address.channel, claimed.projectIds),
-            });
-          }
-          if (claimed.projectId !== channelSender.projectId) {
-            return yield* new WorkflowInputError({
-              problem: channelSenderOtherProjectMessage(
-                workflow,
-                address.channel,
-                claimed.projectId,
-                channelSender.projectId,
-              ),
-            });
-          }
-          binding = claimed;
+          channelProject = channelSender.projectId;
+          claims.push({ workflow, projectId: channelSender.projectId });
         }
       }
-      bindings.set(workflow, binding?.kind === "bound" ? binding.projectId : undefined);
+      bindings.set(workflow, channelProject);
+    }
+    for (const wait of waits) {
+      const channelProject = bindings.get(wait.workflow);
+      if (channelProject === undefined) continue;
+      const waitProject = yield* runProjectId(wait.run_id);
+      if (waitProject === undefined) {
+        return yield* new WorkflowInputError({
+          problem: channelWaitWithoutProjectMessage(wait.workflow, address.channel, channelProject),
+        });
+      }
+      if (waitProject !== channelProject) {
+        return yield* new WorkflowInputError({
+          problem: channelWaitOtherProjectMessage(
+            wait.workflow,
+            address.channel,
+            channelProject,
+            waitProject,
+          ),
+        });
+      }
+    }
+    for (const claim of claims) {
+      const claimed = yield* store.channelClaim(claim.workflow, address.channel, claim.projectId);
+      if (claimed.kind === "conflicted") {
+        return yield* new WorkflowInputError({
+          problem: channelConflictedMessage(claim.workflow, address.channel, claimed.projectIds),
+        });
+      }
+      if (claimed.projectId !== claim.projectId) {
+        return yield* new WorkflowInputError({
+          problem: channelSenderOtherProjectMessage(
+            claim.workflow,
+            address.channel,
+            claimed.projectId,
+            claim.projectId,
+          ),
+        });
+      }
     }
     const valueJson = WorkflowStore.jsonText(value);
     let woken = 0;
     for (const wait of waits) {
-      const channelProject = bindings.get(wait.workflow);
-      if (channelProject !== undefined) {
-        const waitProject = yield* runProjectId(wait.run_id);
-        if (waitProject === undefined) {
-          return yield* new WorkflowInputError({
-            problem: channelWaitWithoutProjectMessage(
-              wait.workflow,
-              address.channel,
-              channelProject,
-            ),
-          });
-        }
-        if (waitProject !== channelProject) {
-          return yield* new WorkflowInputError({
-            problem: channelWaitOtherProjectMessage(
-              wait.workflow,
-              address.channel,
-              channelProject,
-              waitProject,
-            ),
-          });
-        }
-      }
       const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
       // A wait this value does not fit was not waiting for it; the others are still woken.
       if (Result.isFailure(yield* checkOutput(schema, valueJson))) continue;
